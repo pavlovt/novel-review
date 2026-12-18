@@ -1,0 +1,18 @@
+# STARTER calibration set: provisional, NOT your taste, and too small to tune thresholds with.
+# Labels come from public site ratings on 2026-12-18: the most-popular listings of novelfull.com
+# and freewebnovel.com (60 novels), Bayesian-adjusted to 0-10, keeping fantasy / sci-fi with
+# >= 50 chapters and no Harem/Smut/Yaoi (13 left). good = rated >= 8.7, bad = rated <= 8.2;
+# the ones in between are left out. Popular lists have almost no truly bad novels, so the "bad"
+# side is only "less liked", and there are just 2 of them.
+# Use it to try `novel-review calibrate` end to end. For real tuning, write your own ~20 good and
+# ~20 bad in calibration/calibration.yaml.
+# Run:  novel-review calibrate calibration/starter.yaml
+novels:
+  - {url: "https://freewebnovel.com/novel/prodigiously-amazing-weaponsmith", verdict: good, category: fantasy, note: "Prodigiously Amazing Weaponsmith - site rating 9.2/10, 833 votes"}
+  - {url: "https://novelfull.com/release-that-witch.html", verdict: good, category: fantasy, note: "Release that Witch - site rating 8.8/10, 19659 votes"}
+  - {url: "https://novelfull.com/the-legendary-mechanic.html", verdict: good, category: sci-fi, note: "The Legendary Mechanic - site rating 8.8/10, 18663 votes"}
+  - {url: "https://novelfull.com/genius-doctor-black-belly-miss.html", verdict: good, category: fantasy, note: "Genius Doctor: Black Belly Miss - site rating 8.8/10, 18177 votes"}
+  - {url: "https://novelfull.com/lord-of-the-mysteries.html", verdict: good, category: fantasy, note: "Lord of the Mysteries - site rating 8.8/10, 13750 votes"}
+  - {url: "https://novelfull.com/library-of-heavens-path.html", verdict: good, category: fantasy, note: "Library of Heaven’s Path - site rating 8.7/10, 40059 votes"}
+  - {url: "https://freewebnovel.com/novel/godly-empress-doctor", verdict: bad, category: fantasy, note: "Godly Empress Doctor - site rating 8.2/10, 268 votes"}
+  - {url: "https://freewebnovel.com/novel/necropolis-immortal", verdict: bad, category: fantasy, note: "Necropolis Immortal - site rating 7.2/10, 104 votes"}
