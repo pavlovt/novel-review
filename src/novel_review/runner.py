@@ -18,7 +18,7 @@ from .dedup import check_duplicate, normalize_url, pick_preferred
 from .discovery import lncrawl_search
 from .filters import Candidate, bayesian_rating, matching_categories
 from .pipeline import review_novel
-from .sources_index import SourceIndex, host_of
+from .sources_index import SourceIndex, default_index_path, host_of
 from .state import State
 
 _FIELDS = ("title", "author", "alt_names", "synopsis", "genres", "tags", "status", "chapters",
@@ -140,8 +140,11 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     only = {host_of(h) for h in sites} if sites else None
     index = None
     if cfg.search.enabled:
+        path = cfg.lncrawl_index or default_index_path()
         try:
-            index = SourceIndex.load(cfg.lncrawl_index or Path.home() / ".lncrawl" / "sources" / "_index.json")
+            if not path:
+                raise OSError("none found; set lncrawl_index in config.yaml")
+            index = SourceIndex.load(path)
         except (OSError, ValueError) as e:
             sm.errors.append(f"search: no lncrawl source index ({e}); mirrors are not filtered")
 

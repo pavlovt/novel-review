@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -11,6 +12,26 @@ def host_of(url: str) -> str:
     """Lower-case host without 'www.'; accepts bare hosts too."""
     host = urlsplit(url if "://" in url else "//" + url).hostname or ""
     return host.lower().removeprefix("www.")
+
+
+def default_index_path(home: Path | None = None, env=None) -> Path | None:
+    """The newest _index.json of an installed lncrawl, or None. Looks inside the pipx venv of
+    lightnovel-crawler (the index that matches the installed crawlers) and in ~/.lncrawl, where
+    older lncrawl versions kept it."""
+    home = Path(home) if home else Path.home()
+    env = os.environ if env is None else env
+    pipx_homes = [home / "pipx", home / ".local" / "pipx"]
+    if env.get("PIPX_HOME"):
+        pipx_homes.append(Path(env["PIPX_HOME"]))
+    if env.get("LOCALAPPDATA"):
+        pipx_homes.append(Path(env["LOCALAPPDATA"]) / "pipx" / "pipx")
+    found = [home / ".lncrawl" / "sources" / "_index.json"]
+    for p in pipx_homes:
+        venv = p / "venvs" / "lightnovel-crawler"
+        found += venv.glob("Lib/site-packages/sources/_index.json")       # Windows
+        found += venv.glob("lib/python*/site-packages/sources/_index.json")
+    found = [f for f in found if f.is_file()]
+    return max(found, key=lambda f: f.stat().st_mtime) if found else None
 
 
 @dataclass

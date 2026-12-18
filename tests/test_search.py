@@ -111,3 +111,62 @@ def test_discover_works_for_unlisted_sister_host():
     got = list(discovery.discover("novelbin.example", "novelfull", ["Fantasy"], limit=1, scraper=fake))
     assert got and got[0].site == "novelbin.example"
     assert fake.urls[0].startswith("https://novelbin.example/")
+
+
+def test_search_candidates_try_every_mirror_until_one_works():
+    index = SourceIndex.from_data([{"base_urls": [
+        "https://novelbuddy.com/", "https://novelbuddy.io/", "https://novelbuddy.me/",
+        "https://novelfrance.fr/"]}])
+    tried = []
+
+    def info(url):
+        tried.append(url)
+        if "novelbuddy" in url:
+            raise EngineError("404")
+        return NovelInfo(title="T", url=url, chapter_count=10)
+
+    hits = parse_search(OUT)[:1]   # one hit: three novelbuddy mirrors, then novelfrance.fr
+    cs = lncrawl_search.search_candidates("apocalypse", index, search_fn=lambda q, **kw: hits,
+                                          info_fn=info)
+    assert len(tried) == 4 and [c.site for c in cs] == ["novelfrance.fr"]
+
+
+def test_default_index_path_prefers_the_newest_installed_index(tmp_path):
+    import os
+
+    from novel_review.sources_index import default_index_path
+    home, local = tmp_path / "home", tmp_path / "local"
+    assert default_index_path(home, {"LOCALAPPDATA": str(local)}) is None
+    old = home / ".lncrawl" / "sources" / "_index.json"
+    new = (local / "pipx" / "pipx" / "venvs" / "lightnovel-crawler" / "Lib" / "site-packages"
+           / "sources" / "_index.json")
+    for f, mtime in ((old, 1_000_000), (new, 2_000_000)):
+        f.parent.mkdir(parents=True)
+        f.write_text("[]", encoding="utf-8")
+        os.utime(f, (mtime, mtime))
+    assert default_index_path(home, {"LOCALAPPDATA": str(local)}) == new
+    assert default_index_path(home, {}) == old
+    custom = tmp_path / "px" / "venvs" / "lightnovel-crawler" / "lib" / "python3.13" / "site-packages" / "sources"
+    custom.mkdir(parents=True)
+    (custom / "_index.json").write_text("[]", encoding="utf-8")
+    assert default_index_path(home, {"PIPX_HOME": str(tmp_path / "px")}) == custom / "_index.json"
+
+
+def test_run_uses_the_default_index_when_config_has_none(world, tmp_path, monkeypatch):
+    import json
+
+    from novel_review import runner
+    idx = tmp_path / "_index.json"
+    idx.write_text(json.dumps([{"base_urls": ["https://only-here.example/"]}]), encoding="utf-8")
+    monkeypatch.setattr(runner, "default_index_path", lambda: idx)
+    world.cfg.categories["apocalypse"].keywords = ["zombie"]
+    world.cfg.sites = {}
+    world.cfg.search.enabled = True
+    seen = []
+    summary = world.run({"apocalypse": 1}, FakeReviewer(),
+                        search_fn=lambda kw, index=None, **k: seen.append(index) or [])
+    assert seen[0].can_download("https://only-here.example/n/1") and not summary.errors
+    monkeypatch.setattr(runner, "default_index_path", lambda: None)
+    summary = world.run({"apocalypse": 1}, FakeReviewer(),
+                        search_fn=lambda kw, index=None, **k: [])
+    assert any("lncrawl_index" in e for e in summary.errors)

@@ -21,11 +21,12 @@ def search_candidates(query: str, index: SourceIndex | None = None, limit: int =
                       search_fn: Callable = engine.search,
                       info_fn: Callable = engine.info) -> list[Candidate]:
     """Candidates for one keyword. Mirrors on disabled or unknown sources are skipped when an
-    index is given; hits with no usable URL or whose metadata fetch fails are dropped."""
+    index is given. Each hit's mirrors are tried in order until one returns metadata; a hit
+    with no usable URL, or whose every mirror fails, is dropped."""
     out: list[Candidate] = []
     for hit in search_fn(query, limit=limit, concurrency=concurrency)[:limit]:
         urls = [u for u in hit.urls if index is None or index.can_download(u)]
-        for url in urls[:2]:   # first mirror, then one fallback
+        for url in urls:
             try:
                 i = info_fn(url)
             except engine.EngineError:
