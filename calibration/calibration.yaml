@@ -1,0 +1,9 @@
+# Calibration set (PLAN §3 "Calibration set"): about 20 novels you know are good and 20 you know
+# are bad. Fill this in with titles YOU have an opinion on; the AI is tuned to match your taste.
+# Run:  novel-review calibrate calibration/calibration.yaml
+# Each entry: url (any lncrawl-supported site), verdict (good | bad), category (a key from
+# config.yaml), note (optional, why you hold that opinion).
+novels: []
+# novels:
+#   - {url: "https://novelfull.com/example-good.html", verdict: good, category: fantasy, note: "loved it"}
+#   - {url: "https://freewebnovel.com/novel/example-bad", verdict: bad, category: fantasy, note: "padded, awful translation"}

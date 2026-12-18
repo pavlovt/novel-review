@@ -42,6 +42,26 @@ def cmd_add(args, cfg) -> int:
     return 0
 
 
+def cmd_calibrate(args, cfg) -> int:
+    import anthropic
+
+    from . import calibrate
+    from .ai_review import Reviewer
+    try:
+        entries = calibrate.load_set(args.file, cfg)
+    except (OSError, calibrate.CalibrationError) as e:
+        print(f"calibration file: {e}")
+        return 2
+    if not entries:
+        print("the calibration file has no novels yet; add about 20 good and 20 bad ones")
+        return 2
+    with State(args.db) as state:
+        results = calibrate.run_calibration(state, cfg, entries, Reviewer(anthropic.Anthropic(), cfg),
+                                            force=args.force)
+    print(calibrate.report(results, cfg))
+    return 0
+
+
 def cmd_serve(args, cfg) -> int:
     import uvicorn
 
@@ -130,6 +150,10 @@ def main(argv: list[str] | None = None) -> int:
     im = sub.add_parser("import-library", help="register existing EPUBs so they count as duplicates")
     im.add_argument("dir")
     im.set_defaults(fn=cmd_import_library)
+    k = sub.add_parser("calibrate", help="compare the AI with your verdicts on a calibration set")
+    k.add_argument("file", nargs="?", default="calibration/calibration.yaml")
+    k.add_argument("--force", action="store_true", help="re-review entries that already have scores")
+    k.set_defaults(fn=cmd_calibrate)
     args = p.parse_args(argv)
     return args.fn(args, load_config(args.config))
 
