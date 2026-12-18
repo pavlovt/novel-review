@@ -144,7 +144,7 @@ def _reason_key(row: dict) -> str:
 def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
         discover_fn: Callable = discovery.discover, sample_fn: Callable = engine.sample,
         download_fn: Callable = engine.download, hcfg=None, lock_path: str | Path | None = None,
-        pages: int = 2, limit: int | None = 30, sites: list[str] | None = None,
+        pages: int = 5, limit: int | None = 30, sites: list[str] | None = None,
         search_fn: Callable = lncrawl_search.search_candidates) -> RunSummary:
     unknown = [c for c in quotas if c not in cfg.categories]
     if unknown:
@@ -211,8 +211,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         state.add_to_quota(run_id, cat)
         sm.downloaded.append(row["title"])
 
-    def consider(c: Candidate, cat: str):
-        nid = adding.store(state, c)
+    def consider(c: Candidate, cat: str, nid: int | None = None):
+        nid = nid or adding.store(state, c)
         row = state.get_novel(nid)
         if row["state"] in _DONE:
             return
@@ -260,6 +260,15 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         else:
             sm.held += 1
 
+    skipped = [0]
+
+    def skip(url: str) -> bool:
+        """Decided novels need neither a page fetch nor a review."""
+        row = state.find_by_url(normalize_url(url))
+        done = row is not None and row["state"] in _DONE
+        skipped[0] += done
+        return done
+
     fatal = False
     try:
         for cat in order:
@@ -269,39 +278,54 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                     fetch(r["id"], cat)
             if not needs(cat):
                 continue
-            found: list[Candidate] = []
-            for host, site in cfg.sites.items():
-                if not site.adapter or (only is not None and host_of(host) not in only):
-                    continue
-                try:
-                    found += discover_fn(host, site.adapter, cfg.categories[cat].genres,
-                                         pages=pages, limit=limit)
-                except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-                    sm.errors.append(f"discovery {host}: {e}")
-
-            if cfg.search.enabled and only is None:
-                for kw in cfg.categories[cat].keywords:
-                    try:
-                        found += search_fn(kw, index=index, limit=cfg.search.per_query_limit,
-                                           concurrency=cfg.search.sources_limit)
-                    except Exception as e:  # noqa: BLE001 - a failed search must not stop the run
-                        sm.errors.append(f"search {kw!r}: {e}")
-
             def best(c: Candidate) -> float:
                 if c.rating is None or c.votes is None:
                     return -1.0
                 return bayesian_rating(c.rating, c.votes, c.rating_scale,
                                        cfg.filters.default_site_mean, cfg.filters.vote_prior)
 
-            for c in sorted(found, key=best, reverse=True):
-                if not needs(cat):
-                    break
-                try:
-                    consider(c, cat)
-                except AIFatal:
-                    raise
-                except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-                    sm.errors.append(f"{c.url}: {e}")
+            for page in range(1, pages + 1):
+                # url -> (candidate, novel id if it is already stored); a freshly discovered
+                # copy replaces the stored one, which refreshes its metadata
+                found: dict[str, tuple[Candidate, int | None]] = {}
+                if page == 1:  # queued with `add`, discovered earlier but never reviewed, re-reviews
+                    for r in state.all_novels("candidate"):
+                        c = Candidate.from_row(r)
+                        if cat in matching_categories(c, cfg):
+                            found[c.url] = (c, r["id"])
+                listed, skipped_before = 0, skipped[0]
+                for host, site in cfg.sites.items():
+                    if not site.adapter or (only is not None and host_of(host) not in only):
+                        continue
+                    try:
+                        new = discover_fn(host, site.adapter, cfg.categories[cat].genres, pages=1,
+                                          limit=limit, start_page=page, skip=skip)
+                    except Exception as e:  # noqa: BLE001 - one bad site must not stop the run
+                        sm.errors.append(f"discovery {host}: {e}")
+                        continue
+                    for c in new:
+                        listed += 1
+                        found[normalize_url(c.url)] = (c, None)
+                if page == 1 and cfg.search.enabled and only is None:
+                    for kw in cfg.categories[cat].keywords:
+                        try:
+                            for c in search_fn(kw, index=index, limit=cfg.search.per_query_limit,
+                                               concurrency=cfg.search.sources_limit):
+                                found[normalize_url(c.url)] = (c, None)
+                        except Exception as e:  # noqa: BLE001 - a failed search must not stop the run
+                            sm.errors.append(f"search {kw!r}: {e}")
+
+                for c, nid in sorted(found.values(), key=lambda x: best(x[0]), reverse=True):
+                    if not needs(cat):
+                        break
+                    try:
+                        consider(c, cat, nid)
+                    except AIFatal:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+                        sm.errors.append(f"{c.url}: {e}")
+                if not needs(cat) or (not listed and skipped[0] == skipped_before):
+                    break  # quota filled, or every listing has run out of novels
     except AIFatal as e:  # no AI call can succeed: stop instead of failing on every novel
         fatal = True
         sm.errors.append(f"run stopped: {e}")

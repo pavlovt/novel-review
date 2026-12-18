@@ -2,7 +2,7 @@
 lncrawl-scraper so requests get its pacing and Retry-After handling."""
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from urllib.parse import quote, urljoin
 
@@ -38,21 +38,32 @@ def make_scraper(base_url: str):
 
 
 def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
-             limit: int | None = None, scraper=None) -> Iterator[Candidate]:
-    """Yield full candidates for every novel in the given genre listings.
-    `site` is a host such as novelfull.com. Listing order is kept (best first)."""
+             limit: int | None = None, scraper=None, start_page: int = 1,
+             skip: Callable[[str], bool] | None = None) -> Iterator[Candidate]:
+    """Yield full candidates for the novels in the given genre listings.
+    `site` is a host such as novelfull.com. Listing order is kept (best first). Per genre it
+    reads `pages` listing pages from `start_page` and yields at most `limit` novels. A novel
+    whose url `skip` accepts is passed over without fetching its page and does not count toward
+    the limit; a listing page with no novels ends that genre."""
     layout = LAYOUTS[adapter]
     base = f"https://{site}"
     scraper = scraper or make_scraper(base)
-    n = 0
     for genre in genres or ["most-popular"]:
-        for page in range(1, pages + 1):
+        n = 0
+        for page in range(start_page, start_page + pages):
             html = str(scraper.get_soup(layout.listing_url(base, genre, page)))
-            for item in layout.parse_listing(html, base):
+            items = layout.parse_listing(html, base)
+            if not items:
+                break
+            for item in items:
+                if skip and skip(item.url):
+                    continue
                 yield layout.parse_novel(str(scraper.get_soup(item.url)), item.url)
                 n += 1
                 if limit and n >= limit:
-                    return
+                    break
+            if limit and n >= limit:
+                break
 
 
 def fetch_novel(url: str, adapter: str, scraper=None) -> Candidate:

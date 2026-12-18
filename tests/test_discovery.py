@@ -78,3 +78,30 @@ def test_freewebnovel_novel_update_date():
     c = freewebnovel.parse_novel(read("freewebnovel_novel.html"), "https://freewebnovel.com/novel/i-am-zeus")
     assert c.last_update == datetime(2026, 12, 18, 8, 19, 52)
     assert novelfull.parse_novel(read("novelfull_novel.html"), "https://novelfull.com/x.html").last_update is None
+
+
+def test_limit_applies_per_genre():
+    fake = FakeScraper("novelfull_genre.html", "novelfull_novel.html")
+    got = list(discovery.discover("novelfull.com", "novelfull", ["Fantasy", "Xianxia"], limit=2, scraper=fake))
+    assert len(got) == 4 and len([u for u in fake.fetched if "genre" in u]) == 2
+
+
+def test_skipped_urls_are_not_fetched_and_do_not_count():
+    fake = FakeScraper("novelfull_genre.html", "novelfull_novel.html")
+    first_two = {i.url for i in novelfull.parse_listing(read("novelfull_genre.html"),
+                                                        "https://novelfull.com")[:2]}
+    got = list(discovery.discover("novelfull.com", "novelfull", ["Fantasy"], limit=3, scraper=fake,
+                                  skip=lambda u: u in first_two))
+    assert len(got) == 3 and not first_two & set(fake.fetched)
+
+
+def test_start_page_and_empty_listing_ends_the_genre():
+    class Scraper(FakeScraper):
+        def get_soup(self, url):
+            self.fetched.append(url)
+            return read(self.novel) if "page=1" in url or "page=2" not in url else "<html></html>"
+
+    fake = Scraper("novelfull_genre.html", "novelfull_novel.html")
+    got = list(discovery.discover("novelfull.com", "novelfull", ["Fantasy"], pages=5, limit=1,
+                                  scraper=fake, start_page=2))
+    assert got == [] and fake.fetched == ["https://novelfull.com/genre/Fantasy?page=2"]

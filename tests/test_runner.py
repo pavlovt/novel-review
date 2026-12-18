@@ -49,12 +49,13 @@ class World:
         self.cfg = load_config("config.yaml")
         self.cfg.download.library_dir = str(tmp_path / "lib")
         self.cfg.sites = {"novelfull.com": Site(adapter="novelfull")}
-        self.books, self.downloads = books, []
+        self.books, self.downloads, self.discovered = books, [], []
         self.state = State(tmp_path / "s.db")
         self.lock = tmp_path / "run.lock"
 
-    def discover(self, host, adapter, genres, pages=1, limit=None):
-        return [c for c in self.books if set(c.genres) & set(genres)]
+    def discover(self, host, adapter, genres, pages=1, limit=None, start_page=1, skip=None):
+        self.discovered.append((start_page, skip))
+        return [c for c in self.books if set(c.genres) & set(genres)] if start_page == 1 else []
 
     def sample(self, url, first=3, last=1):
         return None, [SimpleNamespace(text=good(0)), SimpleNamespace(text=good(1))]
@@ -251,3 +252,41 @@ def test_download_uses_the_original_url(world):
     world.books[0].url = "http://www.novelfull.com/dragon-throne-saga.html"
     world.run({"fantasy": 1}, FakeReviewer())
     assert world.downloads == ["http://www.novelfull.com/dragon-throne-saga.html"]
+
+
+def test_run_keeps_paging_until_the_quota_is_filled(world):
+    by = {1: world.books[:2], 2: world.books[2:5]}
+
+    def by_page(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None):
+        world.discovered.append(start_page)
+        return by.get(start_page, []) if "Fantasy" in genres else []
+
+    rv = FakeReviewer(reject=FANTASY[:2])                 # page 1 is all rejected
+    s = world.run({"fantasy": 2}, rv, discover=by_page)
+    assert s.quotas["fantasy"] == (2, 2) and world.discovered == [1, 2]
+    assert rv.reviewed == FANTASY[:4]
+
+
+def test_run_stops_paging_when_a_listing_is_exhausted(world):
+    world.books = []
+    world.run({"fantasy": 2}, FakeReviewer())
+    assert [p for p, _ in world.discovered] == [1]
+
+
+def test_run_skips_decided_novels_before_their_page_is_fetched(world):
+    world.run({"fantasy": 1}, FakeReviewer(reject=FANTASY[:1]))
+    skip = world.discovered[0][1]
+    assert skip("https://novelfull.com/dragon-throne-saga.html") is True   # rejected earlier
+    assert skip("https://novelfull.com/never-seen.html") is False
+
+
+def test_run_reviews_queued_candidates_without_discovering_them(world):
+    world.books = []
+    world.state.add_novel(url="novelfull.com/queued-tale.html", site="novelfull.com",
+                          title="Queued Tale", author="Q", genres=["Fantasy"], chapters=100,
+                          source_url="http://www.novelfull.com/queued-tale.html")
+    rv = FakeReviewer()
+    s = world.run({"fantasy": 1}, rv)
+    assert rv.reviewed == ["Queued Tale"] and s.quotas["fantasy"] == (1, 1)
+    assert world.downloads == ["http://www.novelfull.com/queued-tale.html"]   # the original url survives
+    assert world.state.find_by_url("novelfull.com/queued-tale.html")["source_url"].startswith("http://www.")

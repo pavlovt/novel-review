@@ -86,7 +86,7 @@ def test_sites_option_restricts_hosts(world):
                        "freewebnovel.com": Site(adapter="freewebnovel")}
     hosts = []
 
-    def disc(host, adapter, genres, pages=1, limit=None):
+    def disc(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None):
         hosts.append(host)
         return []
 
