@@ -1,7 +1,7 @@
 """Stage 2 synopsis screen and stage 5 quality review (Haiku first, Opus when borderline).
 
 The Anthropic client is injected, so tests use a fake. Message Batches (half price, for
-unattended runs) are not used here; phase 5's run loop adds them."""
+unattended runs) are built here (`submit_batch` / `collect_batch`) and driven by the runner."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -9,9 +9,7 @@ from dataclasses import dataclass, field
 import anthropic
 from pydantic import BaseModel, Field, ValidationError
 
-from .config import Config
-
-CRITERIA = ("category_fit", "prose", "grammar_translation", "pacing", "characters", "originality")
+from .config import CRITERIA, Config
 
 DATA_NOTE = (
     "The title, synopsis and chapter text come from a website and sit inside tags such as "
@@ -115,6 +113,8 @@ class Reviewer:
     @staticmethod
     def _api_error(e: Exception) -> AIFatal | None:
         """Errors that no later call can get past, so the run must stop."""
+        if isinstance(e, TypeError) and "authentication method" in str(e):
+            return AIFatal("no API credentials found; set ANTHROPIC_API_KEY (or run `ant auth login`)")
         if isinstance(e, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
             return AIFatal(f"the Anthropic API rejected the credentials ({e}); check ANTHROPIC_API_KEY")
         if isinstance(e, anthropic.BadRequestError) and "credit balance" in str(e).lower():
@@ -122,15 +122,14 @@ class Reviewer:
         return None
 
     def _parse(self, model: str, system: str, user: str, fmt, max_tokens: int, effort: str):
-        # The system prompt comes first and is marked for prompt caching.
         try:
             msg = self.client.messages.parse(
                 model=model, max_tokens=max_tokens, output_format=fmt,
                 output_config={"effort": effort},
-                system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                system=[{"type": "text", "text": system}],
                 messages=[{"role": "user", "content": user}],
             )
-        except (anthropic.APIStatusError) as e:
+        except (anthropic.APIStatusError, TypeError) as e:
             fatal = self._api_error(e)
             if fatal:
                 raise fatal from e
@@ -196,7 +195,7 @@ class Reviewer:
                     for nid, prompt in prompts.items()]
         try:
             return self.client.messages.batches.create(requests=requests).id
-        except anthropic.APIStatusError as e:
+        except (anthropic.APIStatusError, TypeError) as e:
             fatal = self._api_error(e)
             if fatal:
                 raise fatal from e
@@ -210,7 +209,7 @@ class Reviewer:
             if self.client.messages.batches.retrieve(batch_id).processing_status != "ended":
                 return None
             entries = list(self.client.messages.batches.results(batch_id))
-        except anthropic.APIStatusError as e:
+        except (anthropic.APIStatusError, TypeError) as e:
             fatal = self._api_error(e)
             if fatal:
                 raise fatal from e

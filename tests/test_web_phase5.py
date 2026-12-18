@@ -193,7 +193,7 @@ def test_default_run_starter_passes_the_ticked_sites(env, tmp_path, monkeypatch)
     import anthropic
 
     from novel_review import runner
-    from novel_review.web import screens
+    from novel_review.web import run_screens as screens
     calls = []
     monkeypatch.setattr(anthropic, "Anthropic", lambda: object())
     monkeypatch.setattr(runner, "run", lambda st, cfg, quotas, reviewer, **kw: calls.append((quotas, kw)))

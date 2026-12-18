@@ -1,4 +1,4 @@
-"""Phase 5 screens: dashboard, new run, review inbox, shelves, possible duplicates.
+"""Screens for runs: dashboard, new run, review inbox, shelves, possible duplicates.
 Plain forms, POST-redirect-GET; messages travel in the ?msg= / ?err= query (escaped on output)."""
 from __future__ import annotations
 

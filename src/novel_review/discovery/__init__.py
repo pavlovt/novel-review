@@ -2,6 +2,7 @@
 lncrawl-scraper so requests get its pacing and Retry-After handling."""
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from urllib.parse import quote, urljoin
@@ -10,6 +11,8 @@ from bs4 import BeautifulSoup
 
 from ..filters import Candidate
 from . import freewebnovel, novelfull
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -44,21 +47,34 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
     `site` is a host such as novelfull.com. Listing order is kept (best first). Per genre it
     reads `pages` listing pages from `start_page` and yields at most `limit` novels. A novel
     whose url `skip` accepts is passed over without fetching its page and does not count toward
-    the limit; a listing page with no novels ends that genre."""
+    the limit; a listing page with no novels, or one that fails, ends that genre; a novel page
+    that fails or has no title is passed over."""
     layout = LAYOUTS[adapter]
     base = f"https://{site}"
     scraper = scraper or make_scraper(base)
     for genre in genres or ["most-popular"]:
         n = 0
         for page in range(start_page, start_page + pages):
-            html = str(scraper.get_soup(layout.listing_url(base, genre, page)))
-            items = layout.parse_listing(html, base)
+            try:
+                html = str(scraper.get_soup(layout.listing_url(base, genre, page)))
+                items = layout.parse_listing(html, base)
+            except Exception as e:  # noqa: BLE001 - a bad listing ends this genre, not the site
+                log.warning("%s: listing %r page %s failed: %s", site, genre, page, e)
+                break
             if not items:
                 break
             for item in items:
                 if skip and skip(item.url):
                     continue
-                yield layout.parse_novel(str(scraper.get_soup(item.url)), item.url)
+                try:
+                    novel = layout.parse_novel(str(scraper.get_soup(item.url)), item.url)
+                except Exception as e:  # noqa: BLE001 - one bad page must not end the listing
+                    log.warning("%s: novel page failed: %s", item.url, e)
+                    continue
+                if not novel.title:  # a block or error page, not a novel
+                    log.warning("%s: page has no title, ignored", item.url)
+                    continue
+                yield novel
                 n += 1
                 if limit and n >= limit:
                     break

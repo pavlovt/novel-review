@@ -15,7 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from ..config import load_config
 from ..filters import Candidate, matching_categories
 from ..state import State
-from .screens import pipeline_stages
+from .run_screens import pipeline_stages
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -32,6 +32,7 @@ ALLOWED = {"approve": ("Approve", ("candidate", "rejected")),
            "re-review": ("Re-review", ("rejected", "approved")),
            "download": ("Download now", ("candidate", "approved"))}
 VERDICTS = ["pass", "reject", "hold"]
+PAGE_SIZE = 200
 
 
 def _stage_results(state: State, novel_id: int) -> list[dict]:
@@ -100,7 +101,7 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
 
     @app.get("/")
     def candidates(request: Request, state: str = "", site: str = "", q: str = "",
-                   category: str = "", stage: str = "", verdict: str = ""):
+                   category: str = "", stage: str = "", verdict: str = "", page: int = 1):
         try:
             cfg = load_config(config_path or "config.yaml")
         except Exception:  # noqa: BLE001 - without a config there is just no category filter
@@ -117,9 +118,10 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
             if category and cfg:
                 novels = [n for n in novels
                           if category in matching_categories(Candidate.from_row(n), cfg)]
+            by_novel = st.stage_rows_by_novel()
             shown = []
             for n in novels:
-                stages = _stage_results(st, n["id"])
+                stages = by_novel.get(n["id"], [])
                 # the stage filter and the verdict filter look at the last stage the novel reached
                 last = stages[-1] if stages else {"stage": "", "verdict": ""}
                 if (stage and last["stage"] != stage) or (verdict and last["verdict"] != verdict):
@@ -128,7 +130,14 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
                     f"{s['stage']}: {s['verdict']}" + (f" ({s['reason']})" if s["reason"] else "")
                     for s in stages)
                 shown.append(n)
+        pages = max(1, -(-len(shown) // PAGE_SIZE))
+        page = min(max(page, 1), pages)
+        shown = shown[(page - 1) * PAGE_SIZE: page * PAGE_SIZE]
+        link = lambda n: str(request.url.include_query_params(page=n))
         return templates.TemplateResponse(request, "candidates.html", {
+            "page": page, "pages": pages, "total": len(novels),
+            "prev_url": link(page - 1) if page > 1 else None,
+            "next_url": link(page + 1) if page < pages else None,
             "novels": shown, "states": STATES, "sites": sites, "stages": stage_names,
             "categories": list(cfg.categories) if cfg else [], "verdicts": VERDICTS,
             "f_state": state, "f_site": site, "q": q, "f_category": category,
@@ -172,10 +181,10 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
                     st.set_stage(novel_id, "error", "hold", f"#{novel_id} download: {e}")
         return RedirectResponse(f"/novel/{novel_id}", status_code=303)
 
-    from .screens import register
+    from .run_screens import register
     register(app, templates, db_path, config_path, run_starter, missing, opener)
-    from .screens6 import register6
+    from .config_screens import register6
     register6(app, templates, config_path, db_path, fetch)
-    from .screens7 import register7
+    from .insight_screens import register7
     register7(app, templates, db_path, config_path)
     return app

@@ -1,5 +1,5 @@
 """Runs stages 1-5 for one stored novel and records every decision in the state DB.
-Library code: no CLI or HTTP here. Stage 6 (full download) comes in phase 5."""
+Library code: no CLI or HTTP here. Stage 6 (full download) is in the runner."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -28,7 +28,7 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
     row = state.get_novel(nid)
     c = Candidate.from_row(row)
 
-    r1 = stage1(c, cfg)
+    r1 = stage1(c, cfg, site_means=state.site_means())
     if not r1.passed:
         return _reject(state, nid, "stage1", r1.reasons)
     state.set_stage(nid, "stage1", "pass")
@@ -37,16 +37,18 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
     if not r2.passed:
         return _reject(state, nid, "stage2_keywords", r2.reasons)
 
-    try:
-        s = reviewer.screen(c.title, c.synopsis, category)
-    except AIError as e:
-        state.set_stage(nid, "stage2_ai", "hold", str(e))
-        return "candidate"
-    data = s.model_dump()
-    if s.exclusions_hit or (not s.fits_category and not s.unsure):
-        why = s.exclusions_hit or [f"does not fit {category}"]
-        return _reject(state, nid, "stage2_ai", [*why, s.reason], data)
-    state.set_stage(nid, "stage2_ai", "pass", s.reason, data)
+    passed = state.get_stage(nid, "stage2_ai")
+    if not (passed and passed["verdict"] == "pass"):  # a retry after a hold keeps the earlier pass
+        try:
+            s = reviewer.screen(c.title, c.synopsis, category)
+        except AIError as e:
+            state.set_stage(nid, "stage2_ai", "hold", str(e))
+            return "candidate"
+        data = s.model_dump()
+        if s.exclusions_hit or (not s.fits_category and not s.unsure):
+            why = s.exclusions_hit or [f"does not fit {category}"]
+            return _reject(state, nid, "stage2_ai", [*why, s.reason], data)
+        state.set_stage(nid, "stage2_ai", "pass", s.reason, data)
 
     sm = cfg.review.sample
     meta, chapters = sample_fn(fetch_url(row), first=sm.get("first", 3), last=sm.get("last", 1))

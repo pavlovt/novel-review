@@ -2,17 +2,38 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from collections import Counter
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+import yaml
 
 from . import discovery
 from .adding import adapter_for, queue_url, store
-from .config import load_config
+from .config import ConfigError, load_config
 from .dedup import normalize_url
+from .engine import EngineError
 from .filters import stage1
+from .library import LibraryError
 from .state import State
 
 _store, _adapter_for = store, adapter_for
+log = logging.getLogger(__name__)
+
+
+def setup_logging(db: str) -> Path:
+    """Log to novel_review.log next to the database (1 MB, three old files kept)."""
+    path = Path(db).resolve().with_name("novel_review.log")
+    logger = logging.getLogger("novel_review")
+    logger.setLevel(logging.INFO)
+    if not any(isinstance(h, RotatingFileHandler) and h.baseFilename == str(path)
+               for h in logger.handlers):
+        handler = RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logger.addHandler(handler)
+    return path
 
 
 def cmd_discover(args, cfg) -> int:
@@ -66,7 +87,11 @@ def cmd_calibrate(args, cfg) -> int:
 def cmd_serve(args, cfg) -> int:
     import uvicorn
 
+    from . import runner
     from .web import create_app
+    if cfg is not None:
+        with State(args.db) as state:
+            runner.recover_interrupted(state, cfg)
     loopback = args.host in ("127.0.0.1", "localhost", "::1")
     if not loopback:
         print(f"warning: serving on {args.host} with no password; anyone who can reach this "
@@ -98,6 +123,9 @@ def cmd_run(args, cfg) -> int:
 
     from . import runner
     from .ai_review import Reviewer
+    if not cfg.download.library_dir:
+        print("download.library_dir is not set in config.yaml")
+        return 2
     quotas = dict(cfg.default_quota)
     if args.want:
         quotas = {}
@@ -114,12 +142,16 @@ def cmd_run(args, cfg) -> int:
         except (runner.RunLocked, ValueError) as e:
             print(e)
             return 2
+        run = state.get_run(summary.run_id)
     print(summary.text())
-    return 0
+    log.info("run #%s %s\n%s", run["id"], run["status"], summary.text())
+    return 1 if run["status"] == "failed" else 0
 
 
 def cmd_status(args, cfg) -> int:
+    from . import runner
     with State(args.db) as state:
+        runner.recover_interrupted(state, cfg)
         row = state.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 1").fetchone()
         if row is None:
             print("no runs yet")
@@ -185,7 +217,27 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--force", action="store_true", help="re-review entries that already have scores")
     k.set_defaults(fn=cmd_calibrate)
     args = p.parse_args(argv)
-    return args.fn(args, load_config(args.config))
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as e:
+        print(f"{args.config}:\n{e}")
+        return 2
+    except yaml.YAMLError as e:
+        print(f"{args.config}: invalid YAML: {e}")
+        return 2
+    except OSError as e:
+        print(f"cannot read config {args.config}: {e}")
+        return 2
+    if args.cmd in ("run", "serve"):
+        setup_logging(args.db)
+    try:
+        return args.fn(args, cfg)
+    except LibraryError as e:
+        print(e)
+        return 2
+    except EngineError as e:
+        print(e)
+        return 1
 
 
 if __name__ == "__main__":

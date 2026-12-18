@@ -1,4 +1,4 @@
-"""Phase 6 screens: add a URL, edit the configuration (with the lncrawl site list)."""
+"""Screens for configuration: add a URL, edit the configuration (with the lncrawl site list)."""
 from __future__ import annotations
 
 import os

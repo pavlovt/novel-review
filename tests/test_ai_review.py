@@ -47,11 +47,10 @@ def test_weighted_score():
     assert weighted_score({"a": 4, "b": 8}, {}) == 6
 
 
-def test_haiku_accepts_without_opus_and_caches_prompt():
+def test_haiku_accepts_without_opus():
     c = FakeClient({"claude-haiku-5-5": [review_result(8)]})
     v = Reviewer(c, CFG).review("T", "fantasy", ["ch1"])
     assert v.decision == "accept" and len(v.results) == 1 and len(c.calls) == 1
-    assert c.calls[0]["system"][0]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_haiku_rejects_clear_failure_without_opus():

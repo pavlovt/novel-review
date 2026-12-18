@@ -12,7 +12,7 @@ from rapidfuzz import fuzz
 from .config import Dedup, Site
 from .sources_index import host_of
 
-_TRACKING = ("utm_", "fbclid", "gclid", "ref", "source")
+_TRACKING = {"fbclid", "gclid", "ref", "source"}   # plus anything starting with utm_
 _ARTICLES = {"a", "an", "the"}
 SYNOPSIS_SAME = 90
 
@@ -21,7 +21,7 @@ def normalize_url(url: str) -> str:
     """Drop scheme, www., fragment, trailing slash and tracking params; lower-case the host."""
     parts = urlsplit(url.strip() if "://" in url else "//" + url.strip())
     query = [(k, v) for k, v in parse_qsl(parts.query)
-             if not k.lower().startswith(_TRACKING)]
+             if k.lower() not in _TRACKING and not k.lower().startswith("utm_")]
     path = parts.path.rstrip("/")
     q = "?" + urlencode(query) if query else ""
     return f"{host_of(url)}{path}{q}"

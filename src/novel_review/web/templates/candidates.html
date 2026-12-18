@@ -34,4 +34,11 @@
 <tr><td colspan="4">No novels match.</td></tr>
 {% endfor %}
 </table>
+{% if pages > 1 %}
+<p class="pager">
+  {% if prev_url %}<a href="{{ prev_url }}">&larr; previous</a>{% endif %}
+  page {{ page }} of {{ pages }}
+  {% if next_url %}<a href="{{ next_url }}">next &rarr;</a>{% endif %}
+</p>
+{% endif %}
 {% endblock %}

@@ -8,6 +8,9 @@ from typing import Any
 
 import yaml
 
+CRITERIA = ("category_fit", "prose", "grammar_translation", "pacing", "characters", "originality")
+ADAPTERS = ("novelfull", "freewebnovel")   # the site layouts in discovery.LAYOUTS
+
 
 class ConfigError(ValueError):
     """Raised with all problems found, one per line."""
@@ -137,6 +140,7 @@ def parse_config(raw: Any) -> Config:
     errors: list[str] = []
     if not isinstance(raw, dict):
         raise ConfigError("config must be a YAML mapping")
+    _unknown(errors, "config", raw, set(Config.__dataclass_fields__))
 
     categories: dict[str, Category] = {}
     for name, c in _section(errors, raw, "categories").items():
@@ -181,6 +185,11 @@ def parse_config(raw: Any) -> Config:
         errors.append("filters.status: must be a non-empty list of completed/ongoing")
     if not isinstance(filters.reject_mtl, bool):
         errors.append("filters.reject_mtl: must be true or false")
+    if not isinstance(filters.min_rating_by_genre, dict):
+        errors.append("filters.min_rating_by_genre: must be a mapping")
+    else:
+        for genre, need in filters.min_rating_by_genre.items():
+            _num(errors, f"filters.min_rating_by_genre.{genre}", need, 0, 10)
 
     rv = _section(errors, raw, "review")
     _unknown(errors, "review", rv, set(Review.__dataclass_fields__))
@@ -194,10 +203,23 @@ def parse_config(raw: Any) -> Config:
         errors.append("review.weights: must be a mapping")
     else:
         for k, w in review.weights.items():
-            _num(errors, f"review.weights.{k}", w, 0)
+            if k not in CRITERIA:
+                errors.append(f"review.weights: unknown criterion '{k}' (known: {', '.join(CRITERIA)})")
+            else:
+                _num(errors, f"review.weights.{k}", w, 0)
     if not isinstance(review.sample, dict) or not all(
-            isinstance(v, int) and v >= 0 for v in review.sample.values()):
+            isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in review.sample.values()):
         errors.append("review.sample: must map first/last to non-negative integers")
+    else:
+        _unknown(errors, "review.sample", review.sample, {"first", "last"})
+        if not review.sample.get("first", 3) and not review.sample.get("last", 1):
+            errors.append("review.sample: first and last cannot both be 0")
+    for k in ("screen_model", "borderline_model"):
+        v = getattr(review, k)
+        if not isinstance(v, str) or not v.strip():
+            errors.append(f"review.{k}: must be a model name")
+    if not isinstance(review.use_batches, bool):
+        errors.append("review.use_batches: must be true or false")
 
     sites: dict[str, Site] = {}
     for host, s in _section(errors, raw, "sites").items():
@@ -207,6 +229,9 @@ def parse_config(raw: Any) -> Config:
             continue
         _unknown(errors, f"sites.{host}", s, set(Site.__dataclass_fields__))
         sites[str(host).lower()] = _build(Site, s)
+        if s.get("adapter") is not None and s["adapter"] not in ADAPTERS:
+            errors.append(f"sites.{host}.adapter: unknown adapter '{s['adapter']}' "
+                          f"(known: {', '.join(ADAPTERS)})")
         if s.get("preferred") is not None:
             _num(errors, f"sites.{host}.preferred", s["preferred"], 1)
         if s.get("rate_limit") is not None:

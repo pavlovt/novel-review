@@ -10,7 +10,7 @@ from novel_review import cli, library, runner
 from novel_review.config import load_config
 from novel_review.state import State
 from novel_review.web import create_app
-from novel_review.web.screens7 import ai_vs_you
+from novel_review.web.insight_screens import ai_vs_you
 
 H = {"content-type": "application/x-www-form-urlencoded"}
 
@@ -193,6 +193,8 @@ def test_cli_status(env, capsys):
         st.add_to_quota(rid, "fantasy", 2)
         nid = st.add_novel(url="https://x.com/1", site="x.com", title="One")
         st.set_state(nid, "inbox")
+    env.lib.mkdir(parents=True, exist_ok=True)
+    (env.lib / "_run.lock").write_text(str(os.getpid()))     # the run is really going
     assert cli.main(args) == 0
     out = capsys.readouterr().out
     assert f"run #{rid}: running" in out and "fantasy: 2 / 3" in out

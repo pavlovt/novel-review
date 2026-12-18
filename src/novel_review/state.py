@@ -77,6 +77,10 @@ MIGRATIONS = [
     ("CREATE TABLE pending_reviews ("
      " novel_id INTEGER PRIMARY KEY REFERENCES novels(id), prompt TEXT NOT NULL,"
      " batch_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);"),
+    # 3: indexes for the lookups that grow with the library
+    ("CREATE INDEX idx_novels_state ON novels(state);"
+     " CREATE INDEX idx_scores_novel ON scores(novel_id);"
+     " CREATE INDEX idx_decisions_novel ON decisions(novel_id);"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -155,6 +159,15 @@ class State:
             )
         return cur.lastrowid
 
+    def site_means(self, min_novels: int = 10) -> dict[str, float]:
+        """Mean rating per site on a 0-10 scale (the prior of the Bayesian rating), for sites
+        with at least `min_novels` rated novels."""
+        rows = self.db.execute(
+            "SELECT site, AVG(rating * 10.0 / rating_scale) AS mean FROM novels "
+            "WHERE rating IS NOT NULL AND rating_scale > 0 GROUP BY site HAVING COUNT(*) >= ?",
+            (min_novels,))
+        return {r["site"]: r["mean"] for r in rows}
+
     def refresh_candidate(self, novel_id: int, **fields) -> None:
         """Update the discovered metadata of a novel that is still a candidate (the site's
         rating, chapter count and so on change). Decided novels are left as they are."""
@@ -175,6 +188,30 @@ class State:
         else:
             rows = self.db.execute("SELECT * FROM novels ORDER BY id")
         return [_novel(r) for r in rows]
+
+    def novels_in_states(self, states: tuple[str, ...]) -> list[dict]:
+        rows = self.db.execute(
+            f"SELECT * FROM novels WHERE state IN ({','.join('?' * len(states))}) ORDER BY id",
+            states)
+        return [_novel(r) for r in rows]
+
+    def known_for_dedup(self, novel_id: int) -> list[dict]:
+        """Every other novel except those already rejected as duplicates."""
+        rows = self.db.execute(
+            "SELECT n.* FROM novels n LEFT JOIN stage_results s "
+            "ON s.novel_id = n.id AND s.stage = 'dedup' "
+            "WHERE n.id != ? AND (s.verdict IS NULL OR s.verdict != 'reject') ORDER BY n.id",
+            (novel_id,))
+        return [_novel(r) for r in rows]
+
+    def stage_rows_by_novel(self) -> dict[int, list[dict]]:
+        """All stage rows, per novel in the order they were recorded."""
+        out: dict[int, list[dict]] = {}
+        for r in self.db.execute("SELECT * FROM stage_results ORDER BY ts, stage"):
+            d = dict(r)
+            d["data"] = json.loads(d["data"] or "{}")
+            out.setdefault(d["novel_id"], []).append(d)
+        return out
 
     def set_state(self, novel_id: int, state: str, reason: str | None = None,
                   file_path: str | None = None, shelf_id: int | None = None) -> None:

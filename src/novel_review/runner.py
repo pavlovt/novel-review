@@ -64,6 +64,20 @@ class RunSummary:
         return "\n".join(lines)
 
 
+def recover_interrupted(state: State, cfg: Config, lock_path: str | Path | None = None) -> bool:
+    """Close runs still marked 'running' when no live process holds the lock (a crash, a reboot,
+    a killed task). Returns True when it closed any."""
+    lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
+    try:
+        if _pid_alive(int(lock.read_text().strip())):
+            return False
+    except (OSError, ValueError):
+        pass  # no lock, or an unreadable one: nothing is running that we can see
+    before = state.db.execute("SELECT COUNT(*) FROM runs WHERE status='running'").fetchone()[0]
+    state.fail_running_runs("interrupted: the run stopped before it finished")
+    return bool(before)
+
+
 def missing(state: State, run_id: int) -> dict[str, int]:
     """Category -> how many books the run is short of (for a 'top up' run)."""
     return {c: w - g for c, (g, w) in state.quota_status(run_id).items() if g < w}
@@ -233,7 +247,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         """Stage 6 for an approved novel: re-check duplicates, download, move to the inbox."""
         row = state.get_novel(nid)
         cand = Candidate.from_row(row)
-        taken = [Candidate.from_row(r) for r in state.all_novels() if r["state"] in _TAKEN]
+        taken = [Candidate.from_row(r) for r in state.novels_in_states(_TAKEN)]
         v = check_duplicate(cand, taken, cfg.dedup, state.decided_pairs())
         if v.kind != "new":
             other = state.find_by_url(normalize_url(v.match.url))
@@ -273,8 +287,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             return  # belongs to another category; considered when that one is processed
         # stage 1 duplicate check, before any AI money is spent
         me = Candidate.from_row(row)
-        known = [Candidate.from_row(r) for r in state.all_novels()
-                 if r["id"] != nid and (state.get_stage(r["id"], "dedup") or {}).get("verdict") != "reject"]
+        known = [Candidate.from_row(r) for r in state.known_for_dedup(nid)]
         v = check_duplicate(me, known, cfg.dedup, state.decided_pairs())
         if v.kind == "duplicate":
             other = state.find_by_url(normalize_url(v.match.url))
@@ -289,10 +302,11 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 return
         elif v.kind == "uncertain":
             other = state.find_by_url(normalize_url(v.match.url))
-            state.link_duplicates(nid, other["id"], "possible", v.score)
-            state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}: {v.reason}")
-            sm.held += 1
-            return
+            if other["state"] != "rejected":  # a mere look-alike of a rejected book is not worth asking about
+                state.link_duplicates(nid, other["id"], "possible", v.score)
+                state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}: {v.reason}")
+                sm.held += 1
+                return
         this_run.add(nid)
         try:
             out = review_novel(state, nid, cat, cfg, reviewer, sample_fn, hcfg,
@@ -312,6 +326,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             sm.held += 1
 
     skipped = [0]
+    means = state.site_means()   # each site's own mean rating, for ordering candidates
 
     def skip(url: str) -> bool:
         """Decided novels need neither a page fetch nor a review."""
@@ -334,7 +349,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 if c.rating is None or c.votes is None:
                     return -1.0
                 return bayesian_rating(c.rating, c.votes, c.rating_scale,
-                                       cfg.filters.default_site_mean, cfg.filters.vote_prior)
+                                       means.get(c.site, cfg.filters.default_site_mean),
+                                       cfg.filters.vote_prior)
 
             for page in range(1, pages + 1):
                 # url -> (candidate, novel id if it is already stored); a freshly discovered
