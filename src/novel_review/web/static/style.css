@@ -1,15 +1,26 @@
-body { font: 15px/1.5 system-ui, sans-serif; max-width: 70rem; margin: 1rem auto; padding: 0 1rem; color: #222; }
-table { border-collapse: collapse; width: 100%; }
-th, td { border-bottom: 1px solid #ddd; padding: .35rem .5rem; text-align: left; vertical-align: top; }
-form.filters { display: flex; gap: .5rem; margin-bottom: 1rem; flex-wrap: wrap; }
-.state { padding: 0 .4rem; border-radius: .3rem; background: #eee; }
-.state-approved, .state-shelved { background: #cfe8cf; }
-.state-rejected, .state-discarded { background: #f0cccc; }
-.actions form { display: inline; }
-pre { background: #f6f6f6; padding: .5rem; overflow-x: auto; }
-nav a { margin-right: 1rem; }
-.msg { background: #cfe8cf; padding: .3rem .6rem; }
-.err { background: #f0cccc; padding: .3rem .6rem; }
-.card { border: 1px solid #ddd; padding: .5rem; margin-bottom: .5rem; }
+/* Small additions on top of Pico.css (pico.min.css is loaded first). */
+:root { --pico-font-size: 93.75%; --pico-spacing: .75rem; --pico-form-element-spacing-vertical: .35rem; --pico-form-element-spacing-horizontal: .7rem; }
+h1 { --pico-font-size: 1.6rem; }
+h2 { --pico-font-size: 1.2rem; margin-top: 1.5rem; }
+nav.top { display: block; margin: 1rem 0; }
+nav.top a { margin-right: 1rem; }
+th, td { vertical-align: top; }
+/* Pico makes form controls full width; these forms are rows of small controls */
+button[type=submit] { width: auto; }
+form.filters, .actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-bottom: 1rem; }
+form.filters select, form.filters input, form.filters button,
+.actions select, .actions input, .actions button, td form button, td form input { width: auto; margin-bottom: 0; }
+.actions form, td form { display: inline; margin: 0; }
+.state { padding: 0 .4rem; border-radius: .3rem; background: var(--pico-code-background-color); }
+.state-approved, .state-shelved { background: #cfe8cf; color: #1d3b1d; }
+.state-rejected, .state-discarded { background: #f0cccc; color: #4a1c1c; }
+.msg { background: #cfe8cf; color: #1d3b1d; padding: .3rem .6rem; }
+.err { background: #f0cccc; color: #4a1c1c; padding: .3rem .6rem; }
+.card { border: 1px solid var(--pico-muted-border-color); padding: .5rem; margin-bottom: .5rem; overflow: auto; }
+.card .cover { float: left; height: 7rem; margin-right: .75rem; border-radius: .2rem; }
 .pair { display: flex; gap: 1rem; }
-.pair > div { flex: 1; border: 1px solid #ddd; padding: .5rem; }
+.pair > div { flex: 1; border: 1px solid var(--pico-muted-border-color); padding: .5rem; }
+svg.plot { width: 100%; max-width: 45rem; }
+svg.plot circle { opacity: .6; }
+svg.plot .kept { fill: #2e8b57; }
+svg.plot .dropped { fill: #c0392b; }

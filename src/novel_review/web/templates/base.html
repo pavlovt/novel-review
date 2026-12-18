@@ -3,14 +3,19 @@
 <head>
 <meta charset="utf-8">
 <title>{% block title %}novel-review{% endblock %}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/pico.min.css">
 <link rel="stylesheet" href="/static/style.css">
-{# htmx would be loaded here once added (needs user approval to download) #}
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/sse.js" defer></script>
 </head>
 <body>
-<nav><a href="/dashboard">Dashboard</a> <a href="/run">New run</a> <a href="/inbox">Inbox</a>
-<a href="/shelves">Shelves</a> <a href="/duplicates">Duplicates</a> <a href="/">Candidates</a> <a href="/add">Add URL</a> <a href="/config">Config</a></nav>
+<main class="container">
+<nav class="top"><a href="/dashboard">Dashboard</a> <a href="/run">New run</a> <a href="/inbox">Inbox</a>
+<a href="/shelves">Shelves</a> <a href="/duplicates">Duplicates</a> <a href="/">Candidates</a> <a href="/ai-vs-you">AI vs you</a> <a href="/add">Add URL</a> <a href="/config">Config</a></nav>
 {% if msg %}<p class="msg">{{ msg }}</p>{% endif %}
 {% if err %}<p class="err">{{ err }}</p>{% endif %}
 {% block body %}{% endblock %}
+</main>
 </body>
 </html>

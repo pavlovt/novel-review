@@ -1,6 +1,8 @@
 """FastAPI app: candidates list and novel detail. Plain forms, POST-redirect-GET."""
 from __future__ import annotations
 
+import logging
+import threading
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -9,13 +11,20 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from ..config import load_config
+from ..filters import Candidate, matching_categories
 from ..state import State
 
+log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
 STATES = ["candidate", "rejected", "approved", "downloaded", "inbox", "shelved", "discarded"]
 # action -> (new state, decision recorded)
 ACTIONS = {"approve": ("approved", "approve"), "reject": ("rejected", "reject"),
-           "re-review": ("candidate", None)}
+           "re-review": ("candidate", None),
+           # download now counts as your approval; the file arrives in the inbox
+           "download": ("approved", "approve")}
+DOWNLOADABLE = ("candidate", "approved")
+VERDICTS = ["pass", "reject", "hold"]
 
 
 def _stage_results(state: State, novel_id: int) -> list[dict]:
@@ -24,8 +33,24 @@ def _stage_results(state: State, novel_id: int) -> list[dict]:
     return [state.get_stage(novel_id, r["stage"]) for r in rows]
 
 
+def default_downloader(db_path, config_path, novel_id: int) -> None:
+    """Download one novel to the inbox in a background thread."""
+    from .. import runner
+    cfg = load_config(config_path or "config.yaml")
+
+    def work() -> None:
+        try:
+            with State(db_path) as st:
+                runner.download_now(st, cfg, novel_id)
+        except Exception:
+            log.exception("download of #%s failed", novel_id)
+
+    threading.Thread(target=work, daemon=True).start()
+
+
 def create_app(db_path, config_path=None, run_starter=None, missing=None, opener=None,
-               fetch=None) -> FastAPI:
+               fetch=None, downloader=None) -> FastAPI:
+    downloader = downloader or default_downloader
     app = FastAPI(title="novel-review")
     app.state.db_path = db_path
     app.state.config_path = config_path
@@ -33,22 +58,40 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
     templates = Jinja2Templates(directory=HERE / "templates")  # autoescape on for .html
 
     @app.get("/")
-    def candidates(request: Request, state: str = "", site: str = "", q: str = ""):
+    def candidates(request: Request, state: str = "", site: str = "", q: str = "",
+                   category: str = "", stage: str = "", verdict: str = ""):
+        try:
+            cfg = load_config(config_path or "config.yaml")
+        except Exception:  # noqa: BLE001 - without a config there is just no category filter
+            cfg = None
         with State(db_path) as st:
             novels = st.all_novels(state or None)
             sites = sorted({n["site"] for n in st.all_novels()})
+            stage_names = [r[0] for r in st.db.execute(
+                "SELECT DISTINCT stage FROM stage_results ORDER BY stage")]
             if site:
                 novels = [n for n in novels if n["site"] == site]
             if q:
                 novels = [n for n in novels if q.lower() in n["title"].lower()]
+            if category and cfg:
+                novels = [n for n in novels
+                          if category in matching_categories(Candidate.from_row(n), cfg)]
+            shown = []
             for n in novels:
                 stages = _stage_results(st, n["id"])
+                # the stage filter and the verdict filter look at the last stage the novel reached
+                last = stages[-1] if stages else {"stage": "", "verdict": ""}
+                if (stage and last["stage"] != stage) or (verdict and last["verdict"] != verdict):
+                    continue
                 n["stage_reason"] = "; ".join(
                     f"{s['stage']}: {s['verdict']}" + (f" ({s['reason']})" if s["reason"] else "")
                     for s in stages)
+                shown.append(n)
         return templates.TemplateResponse(request, "candidates.html", {
-            "novels": novels, "states": STATES, "sites": sites,
-            "f_state": state, "f_site": site, "q": q})
+            "novels": shown, "states": STATES, "sites": sites, "stages": stage_names,
+            "categories": list(cfg.categories) if cfg else [], "verdicts": VERDICTS,
+            "f_state": state, "f_site": site, "q": q, "f_category": category,
+            "f_stage": stage, "f_verdict": verdict})
 
     @app.get("/novel/{novel_id}")
     def detail(request: Request, novel_id: int):
@@ -68,16 +111,27 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
             raise HTTPException(400, "unknown action")
         new_state, decision = ACTIONS[act]
         with State(db_path) as st:
-            if st.get_novel(novel_id) is None:
+            novel = st.get_novel(novel_id)
+            if novel is None:
                 raise HTTPException(404, "no such novel")
+            if act == "download" and (novel["state"] not in DOWNLOADABLE or novel["file_path"]):
+                raise HTTPException(400, "this novel is already downloaded or was rejected")
             scores = st.get_scores(novel_id)
             st.set_state(novel_id, new_state, reason=f"{act} by user")
             if decision:
                 st.add_decision(novel_id, decision, ai_total=scores[-1]["total"] if scores else None)
+        if act == "download":
+            try:
+                downloader(db_path, config_path, novel_id)
+            except Exception as e:  # noqa: BLE001 - shown to the user
+                with State(db_path) as st:
+                    st.set_stage(novel_id, "error", "hold", f"#{novel_id} download: {e}")
         return RedirectResponse(f"/novel/{novel_id}", status_code=303)
 
     from .screens import register
     register(app, templates, db_path, config_path, run_starter, missing, opener)
     from .screens6 import register6
     register6(app, templates, config_path, db_path, fetch)
+    from .screens7 import register7
+    register7(app, templates, db_path, config_path)
     return app

@@ -76,6 +76,37 @@ def _store(state: State, c: Candidate) -> int:
     return state.add_novel(url=normalize_url(c.url), site=c.site, **{k: getattr(c, k) for k in _FIELDS})
 
 
+def _download(state: State, cfg: Config, row: dict, download_fn: Callable) -> None:
+    """Download the novel's EPUB and move it to the inbox."""
+    tmp = library.inbox_dir(cfg) / f".tmp-{row['id']}"
+    try:
+        site = cfg.sites.get(row["site"])
+        url = row["url"] if "://" in row["url"] else "https://" + row["url"]  # stored normalised
+        path = download_fn(url, tmp, rate_limit=site.rate_limit if site else None)
+        library.add_to_inbox(state, cfg, row["id"], path)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = engine.download,
+                 lock_path: str | Path | None = None) -> None:
+    """'Download now' from the novel detail screen: one book straight to the inbox, without a
+    review or a duplicate check. Takes the run lock; a failure is recorded as an 'error' stage."""
+    row = state.get_novel(nid)
+    if row is None:
+        raise ValueError(f"no novel with id {nid}")
+    try:
+        lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
+        _acquire(lock)
+        try:
+            _download(state, cfg, row, download_fn)
+        finally:
+            lock.unlink(missing_ok=True)
+    except Exception as e:
+        state.set_stage(nid, "error", "hold", f"#{nid} download: {e}")
+        raise
+
+
 def _reason_key(row: dict) -> str:
     stage, _, rest = (row.get("reason") or "unknown").partition(": ")
     first = rest.split("; ")[0] if rest else stage
@@ -140,17 +171,11 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}")
                 sm.held += 1
             return
-        tmp = library.inbox_dir(cfg) / f".tmp-{nid}"
         try:
-            site = cfg.sites.get(row["site"])
-            url = row["url"] if "://" in row["url"] else "https://" + row["url"]  # stored normalised
-            path = download_fn(url, tmp, rate_limit=site.rate_limit if site else None)
-            library.add_to_inbox(state, cfg, nid, path)
+            _download(state, cfg, row, download_fn)
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
             err(nid, "download", e)
             return
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
         state.add_to_quota(run_id, cat)
         sm.downloaded.append(row["title"])
 

@@ -2,6 +2,7 @@
 Plain forms, POST-redirect-GET; messages travel in the ?msg= / ?err= query (escaped on output)."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import threading
@@ -9,7 +10,7 @@ from collections import Counter
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 
 from .. import library
 from ..config import load_config
@@ -89,17 +90,40 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             **ctx, "msg": q.get("msg", ""), "err": q.get("err", "")})
 
     # dashboard ---------------------------------------------------------------
-    @app.get("/dashboard")
-    def dashboard(request: Request):
+    def dashboard_ctx() -> dict:
         with State(db_path) as st:
             ids = [r[0] for r in st.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 10")]
             runs = [{**st.get_run(i), "quotas": st.quota_status(i)} for i in ids]
             counts = Counter(n["state"] for n in st.all_novels())
             latest = runs[0] if runs else None
             short = missing(st, latest["id"]) if latest else None
-        return page(request, "dashboard.html", {
-            "latest": latest, "runs": runs, "counts": sorted(counts.items()),
-            "inbox": counts.get("inbox", 0), "short": short})
+        return {"latest": latest, "runs": runs, "counts": sorted(counts.items()),
+                "inbox": counts.get("inbox", 0), "short": short}
+
+    @app.get("/dashboard")
+    def dashboard(request: Request):
+        return page(request, "dashboard.html", dashboard_ctx())
+
+    @app.get("/dashboard/events")
+    async def dashboard_events(poll_seconds: float = 2.0):
+        """Server-sent events: the live part of the dashboard, re-sent whenever it changes while
+        a run is going. With no run going the stream ends after one event and the browser
+        reconnects after `retry` ms, so a run started later is picked up too."""
+        async def stream():
+            last = None
+            yield "retry: 5000\n\n"
+            while True:
+                ctx = dashboard_ctx()
+                html = templates.get_template("_dashboard_live.html").render(ctx)
+                if html != last:
+                    last = html
+                    yield "event: dashboard\n" + "".join(
+                        f"data: {line}\n" for line in html.splitlines()) + "\n"
+                if not ctx["latest"] or ctx["latest"]["status"] != "running":
+                    return
+                await asyncio.sleep(poll_seconds)
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
 
     # new run -----------------------------------------------------------------
     @app.get("/run")

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}AI vs you{% endblock %}
+{% block body %}
+<h1>AI vs you</h1>
+{% if note %}<p class="err">{{ note }}</p>{% endif %}
+{% if not points %}
+<p>No decisions with an AI score yet. Accept, discard, approve or reject some reviewed novels first.</p>
+{% else %}
+<p>At the current <code>review.accept_at</code> of {{ accept_at }} the AI agrees with you on
+<strong>{{ agree }} of {{ total }}</strong> novels.</p>
+<svg class="plot" viewBox="0 0 600 120" role="img" aria-label="Your decisions by AI score">
+  <line x1="20" y1="100" x2="580" y2="100" stroke="currentColor"/>
+  <text x="20" y="115" font-size="10" fill="currentColor">0</text>
+  <text x="580" y="115" font-size="10" fill="currentColor" text-anchor="end">{{ top }}</text>
+  <line x1="{{ accept_x }}" y1="10" x2="{{ accept_x }}" y2="100" stroke="currentColor" stroke-dasharray="4"/>
+  <text x="{{ accept_x }}" y="115" font-size="10" fill="currentColor" text-anchor="middle">accept at {{ accept_at }}</text>
+  <text x="2" y="38" font-size="10" fill="currentColor">kept</text>
+  <text x="2" y="78" font-size="10" fill="currentColor">dropped</text>
+  {% for p in points %}<circle cx="{{ p.x }}" cy="{{ 35 if p.kept else 75 }}" r="5" class="{{ 'kept' if p.kept else 'dropped' }}"><title>{{ p.title }}: {{ p.score }}, {{ p.decision }}</title></circle>
+  {% endfor %}
+</svg>
+<h2>Agreement by threshold</h2>
+<table><tr><th>accept_at</th><th>Agrees with you</th></tr>
+{% for t in thresholds %}<tr><td>{% if t.current %}<strong>{{ t.at }} (current)</strong>{% else %}{{ t.at }}{% endif %}</td><td>{{ t.agree }} of {{ total }}</td></tr>
+{% endfor %}</table>
+<h2>Decisions</h2>
+<table><tr><th>Title</th><th>AI score</th><th>Your decision</th><th>AI agrees</th></tr>
+{% for p in points %}<tr><td><a href="/novel/{{ p.id }}">{{ p.title }}</a></td><td>{{ p.score }}</td><td>{{ p.decision }}</td>
+<td>{{ "yes" if p.kept == (p.score >= accept_at) else "no" }}</td></tr>
+{% endfor %}</table>
+{% endif %}
+{% endblock %}

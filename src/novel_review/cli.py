@@ -1,8 +1,9 @@
-"""Command line: discover and add (phase 2). Later phases add run, review, serve, ..."""
+"""Command line: discover, add, review, run, status, serve, import-library, calibrate."""
 from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 
 from . import discovery
 from .adding import adapter_for, queue_url, store
@@ -111,6 +112,23 @@ def cmd_run(args, cfg) -> int:
     return 0
 
 
+def cmd_status(args, cfg) -> int:
+    with State(args.db) as state:
+        row = state.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        if row is None:
+            print("no runs yet")
+        else:
+            run = state.get_run(row["id"])
+            print(f"run #{run['id']}: {run['status']}, started {run['started']}"
+                  + (f", finished {run['finished']}" if run["finished"] else ""))
+            for cat, (got, wanted) in state.quota_status(run["id"]).items():
+                print(f"  {cat}: {got} / {wanted}")
+        counts = Counter(n["state"] for n in state.all_novels())
+    print("novels: " + (", ".join(f"{s} {n}" for s, n in sorted(counts.items())) or "none"))
+    print(f"inbox: {counts.get('inbox', 0)} waiting for your review")
+    return 0
+
+
 def cmd_import_library(args, cfg) -> int:
     from . import library
     with State(args.db) as state:
@@ -150,6 +168,8 @@ def main(argv: list[str] | None = None) -> int:
     im = sub.add_parser("import-library", help="register existing EPUBs so they count as duplicates")
     im.add_argument("dir")
     im.set_defaults(fn=cmd_import_library)
+    stt = sub.add_parser("status", help="latest run, novels per state and inbox size")
+    stt.set_defaults(fn=cmd_status)
     k = sub.add_parser("calibrate", help="compare the AI with your verdicts on a calibration set")
     k.add_argument("file", nargs="?", default="calibration/calibration.yaml")
     k.add_argument("--force", action="store_true", help="re-review entries that already have scores")

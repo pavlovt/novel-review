@@ -9,6 +9,15 @@
   <select name="site"><option value="">any site</option>
     {% for s in sites %}<option value="{{ s }}" {% if s == f_site %}selected{% endif %}>{{ s }}</option>{% endfor %}
   </select>
+  <select name="category"><option value="">any category</option>
+    {% for s in categories %}<option value="{{ s }}" {% if s == f_category %}selected{% endif %}>{{ s }}</option>{% endfor %}
+  </select>
+  <select name="stage"><option value="">any last stage</option>
+    {% for s in stages %}<option value="{{ s }}" {% if s == f_stage %}selected{% endif %}>{{ s }}</option>{% endfor %}
+  </select>
+  <select name="verdict"><option value="">any verdict</option>
+    {% for s in verdicts %}<option value="{{ s }}" {% if s == f_verdict %}selected{% endif %}>{{ s }}</option>{% endfor %}
+  </select>
   <input type="search" name="q" value="{{ q }}" placeholder="title">
   <button type="submit">Filter</button>
 </form>

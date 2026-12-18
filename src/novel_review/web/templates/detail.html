@@ -10,6 +10,11 @@
     <input type="hidden" name="action" value="{{ act }}"><button type="submit">{{ label }}</button>
   </form>
 {% endfor %}
+{% if novel.state in ("candidate", "approved") and not novel.file_path %}
+  <form method="post" action="/novel/{{ novel.id }}/action">
+    <input type="hidden" name="action" value="download"><button type="submit">Download now</button>
+  </form>
+{% endif %}
 </div>
 <h2>Metadata</h2>
 <dl>

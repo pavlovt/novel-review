@@ -278,3 +278,22 @@ def _shelf_for(state: State, root: Path | None, path: Path) -> int | None:
         if s["name"] == path.resolve().parent.name:
             return s["id"]
     return None
+
+
+# covers ---------------------------------------------------------------------
+_IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                ".gif": "image/gif", ".webp": "image/webp"}
+
+
+def cover_image(epub_path: str | Path) -> tuple[bytes, str] | None:
+    """(bytes, mime type) of the EPUB's cover: the first image named like a cover, else the
+    first image in the file. None when the file is missing, unreadable or has no image."""
+    try:
+        with zipfile.ZipFile(epub_path) as z:
+            images = [n for n in z.namelist() if Path(n).suffix.lower() in _IMAGE_TYPES]
+            if not images:
+                return None
+            name = next((n for n in images if "cover" in Path(n).name.lower()), images[0])
+            return z.read(name), _IMAGE_TYPES[Path(name).suffix.lower()]
+    except (OSError, zipfile.BadZipFile):
+        return None
