@@ -37,7 +37,7 @@ class FakeReviewer:
         self.screened.append(title)
         return ScreenResult(fits_category=True, reason="ok")
 
-    def review(self, title, category, chapters):
+    def review(self, title, category, chapters, defer=False):
         self.reviewed.append(title)
         if title in self.reject:
             return Verdict("reject", 3.0, "fake", "weak prose")

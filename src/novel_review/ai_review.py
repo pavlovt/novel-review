@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import anthropic
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from .config import Config
 
@@ -61,13 +61,20 @@ class ReviewResult(BaseModel):
         return {k: getattr(self, k) for k in CRITERIA}
 
 
+SCREEN_TOKENS, REVIEW_TOKENS = 2000, 4000   # the models think by default and that counts too
+# Effort per call: a synopsis screen is routine, the borderline pass is where depth pays.
+SCREEN_EFFORT = "low"
+REVIEW_EFFORT = {"default": "medium", "borderline": "high"}
+
+
 @dataclass
 class Verdict:
-    decision: str                       # accept / reject
+    decision: str                       # accept / reject, or pending (waiting for the Opus batch)
     total: float
     model: str                          # the model whose result decided
     reason: str
     results: list[tuple[str, ReviewResult, float]] = field(default_factory=list)  # (model, r, total)
+    prompt: str = ""                    # for pending: the review prompt to send in the batch
 
 
 def weighted_score(criteria: dict[str, float], weights: dict[str, float]) -> float:
@@ -88,18 +95,47 @@ class AIFatal(RuntimeError):
 class Reviewer:
     def __init__(self, client, cfg: Config):
         self.client, self.cfg = client, cfg
+        self.usage: dict[str, dict[str, int]] = {}     # model -> input / output / cached tokens
 
-    def _parse(self, model: str, system: str, user: str, fmt, max_tokens: int):
+    def _count(self, model: str, usage) -> None:
+        if usage is None:
+            return
+        u = self.usage.setdefault(model, {"input": 0, "output": 0, "cached": 0})
+        u["input"] += getattr(usage, "input_tokens", 0) or 0
+        u["output"] += getattr(usage, "output_tokens", 0) or 0
+        u["cached"] += getattr(usage, "cache_read_input_tokens", 0) or 0
+
+    def usage_text(self) -> str:
+        if not self.usage:
+            return ""
+        return "AI tokens: " + "; ".join(
+            f"{m} in {u['input']:,} / out {u['output']:,}" + (f" (cached {u['cached']:,})" if u["cached"] else "")
+            for m, u in self.usage.items())
+
+    @staticmethod
+    def _api_error(e: Exception) -> AIFatal | None:
+        """Errors that no later call can get past, so the run must stop."""
+        if isinstance(e, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
+            return AIFatal(f"the Anthropic API rejected the credentials ({e}); check ANTHROPIC_API_KEY")
+        if isinstance(e, anthropic.BadRequestError) and "credit balance" in str(e).lower():
+            return AIFatal(f"the Anthropic account is out of credit ({e})")
+        return None
+
+    def _parse(self, model: str, system: str, user: str, fmt, max_tokens: int, effort: str):
         # The system prompt comes first and is marked for prompt caching.
         try:
             msg = self.client.messages.parse(
                 model=model, max_tokens=max_tokens, output_format=fmt,
+                output_config={"effort": effort},
                 system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
                 messages=[{"role": "user", "content": user}],
             )
-        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
-            raise AIFatal(f"the Anthropic API rejected the credentials ({e}); "
-                          "check ANTHROPIC_API_KEY") from e
+        except (anthropic.APIStatusError) as e:
+            fatal = self._api_error(e)
+            if fatal:
+                raise fatal from e
+            raise
+        self._count(model, getattr(msg, "usage", None))
         if getattr(msg, "stop_reason", None) == "refusal" or msg.parsed_output is None:
             raise AIError(f"{model} gave no usable answer (stop_reason={msg.stop_reason})")
         return msg.parsed_output
@@ -109,15 +145,25 @@ class Reviewer:
         rules = "\n".join(f"- {r}" for r in self.cfg.exclude.rules) or "(none)"
         user = (f"Category: {category}. {cat.describe}\n\nExclusion rules:\n{rules}\n\n"
                 f"Title: {title}\n\n<synopsis>\n{synopsis}\n</synopsis>")
-        return self._parse(self.cfg.review.screen_model, SCREEN_SYSTEM, user, ScreenResult, 600)
+        return self._parse(self.cfg.review.screen_model, SCREEN_SYSTEM, user, ScreenResult,
+                           SCREEN_TOKENS, SCREEN_EFFORT)
 
-    def _review_once(self, model: str, user: str) -> tuple[ReviewResult, float]:
-        r = self._parse(model, REVIEW_SYSTEM, user, ReviewResult, 2000)
+    def _review_once(self, model: str, user: str, effort: str) -> tuple[ReviewResult, float]:
+        r = self._parse(model, REVIEW_SYSTEM, user, ReviewResult, REVIEW_TOKENS, effort)
         return r, weighted_score(r.criteria(), self.cfg.review.weights)
 
-    def review(self, title: str, category: str, chapters: list[str]) -> Verdict:
+    def decide(self, model: str, r: ReviewResult, total: float,
+               results: list[tuple[str, ReviewResult, float]]) -> Verdict:
+        """The verdict of the model that ran last."""
+        if r.exclusions_hit:
+            return Verdict("reject", total, model, "exclusion: " + "; ".join(r.exclusions_hit), results)
+        decision = "accept" if total >= self.cfg.review.accept_at else "reject"
+        return Verdict(decision, total, model, r.reason, results)
+
+    def review(self, title: str, category: str, chapters: list[str], defer: bool = False) -> Verdict:
         """Haiku reviews; Opus re-reviews when the score is between reject_at and accept_at or
-        Haiku is unsure about an exclusion. Whichever model ran last decides."""
+        Haiku is unsure about an exclusion. Whichever model ran last decides. With `defer` the
+        Opus pass is not run: the verdict is "pending" and carries the prompt for a batch."""
         rv, cat = self.cfg.review, self.cfg.categories[category]
         rules = "\n".join(f"- {r}" for r in self.cfg.exclude.rules) or "(none)"
         sample = "\n\n".join(f'<sample_chapter number="{i}">\n{c}\n</sample_chapter>'
@@ -125,14 +171,66 @@ class Reviewer:
         user = (f"Category: {category}. {cat.describe}\n\nExclusion rules:\n{rules}\n\n"
                 f"Title: {title}\n\n{sample}")
         results = []
-        r, total = self._review_once(rv.screen_model, user)
+        r, total = self._review_once(rv.screen_model, user, REVIEW_EFFORT["default"])
         results.append((rv.screen_model, r, total))
-        borderline = rv.reject_at <= total < rv.accept_at
-        if borderline or r.unsure_exclusions:
-            r, total = self._review_once(rv.borderline_model, user)
+        if rv.reject_at <= total < rv.accept_at or r.unsure_exclusions:
+            if defer:
+                return Verdict("pending", total, rv.screen_model, "borderline: waiting for the Opus "
+                               "batch review", results, prompt=user)
+            r, total = self._review_once(rv.borderline_model, user, REVIEW_EFFORT["borderline"])
             results.append((rv.borderline_model, r, total))
-        model = results[-1][0]
-        if r.exclusions_hit:
-            return Verdict("reject", total, model, "exclusion: " + "; ".join(r.exclusions_hit), results)
-        decision = "accept" if total >= rv.accept_at else "reject"
-        return Verdict(decision, total, model, r.reason, results)
+        return self.decide(results[-1][0], r, total, results)
+
+    # Opus through the Message Batches API: half price, answers within 24 hours ------------
+    def submit_batch(self, prompts: dict[int, str]) -> str:
+        """One Opus review request per novel id; returns the batch id."""
+        model = self.cfg.review.borderline_model
+        params = {
+            "model": model, "max_tokens": REVIEW_TOKENS, "system": REVIEW_SYSTEM,
+            "output_config": {"effort": REVIEW_EFFORT["borderline"],
+                              "format": {"type": "json_schema",
+                                         "schema": anthropic.transform_schema(ReviewResult)}},
+        }
+        requests = [{"custom_id": str(nid),
+                     "params": {**params, "messages": [{"role": "user", "content": prompt}]}}
+                    for nid, prompt in prompts.items()]
+        try:
+            return self.client.messages.batches.create(requests=requests).id
+        except anthropic.APIStatusError as e:
+            fatal = self._api_error(e)
+            if fatal:
+                raise fatal from e
+            raise
+
+    def collect_batch(self, batch_id: str) -> dict[int, Verdict | str] | None:
+        """None while the batch is still running; then novel id -> Verdict, or a reason string
+        when that entry gave no usable answer (to be retried)."""
+        model = self.cfg.review.borderline_model
+        try:
+            if self.client.messages.batches.retrieve(batch_id).processing_status != "ended":
+                return None
+            entries = list(self.client.messages.batches.results(batch_id))
+        except anthropic.APIStatusError as e:
+            fatal = self._api_error(e)
+            if fatal:
+                raise fatal from e
+            raise
+        out: dict[int, Verdict | str] = {}
+        for entry in entries:
+            nid, res = int(entry.custom_id), entry.result
+            if res.type != "succeeded":
+                out[nid] = f"the batch entry {res.type}"
+                continue
+            msg = res.message
+            self._count(f"{model} (batch)", getattr(msg, "usage", None))
+            text = next((b.text for b in msg.content if b.type == "text"), "")
+            try:
+                if getattr(msg, "stop_reason", None) in ("refusal", "max_tokens"):
+                    raise ValueError(f"stop_reason={msg.stop_reason}")
+                r = ReviewResult.model_validate_json(text)
+            except (ValueError, ValidationError) as e:
+                out[nid] = f"{model} gave no usable batch answer ({e.__class__.__name__})"
+                continue
+            total = weighted_score(r.criteria(), self.cfg.review.weights)
+            out[nid] = self.decide(model, r, total, [(model, r, total)])
+        return out

@@ -4,7 +4,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.9.2). All build phases from the plan are coded and tested
+**Status:** early development (0.10.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -42,6 +42,14 @@ to change).
 
 The web UI has these screens: dashboard (live run progress), new run, review inbox, shelves,
 possible duplicates, candidates, novel detail, AI vs you, add URL and configuration.
+
+With `review.use_batches: true` (the default) a borderline novel is not sent to Opus at once. It
+is queued, and at the end of the run all queued novels go to Opus as one Message Batch (half
+price, answered within 24 hours). Books waiting for Opus count toward the run's quota, so a big
+job such as `--want fantasy=100` does not review more candidates than it needs. The next run (or
+the dashboard's "Top up") applies the answers first, downloads the accepted books and carries on
+discovering for what is still missing. `status` shows how many are waiting. Set it to `false` to
+review everything at once at full price.
 
 A daily run with Windows Task Scheduler is described in [docs/scheduling.md](docs/scheduling.md).
 

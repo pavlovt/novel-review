@@ -130,8 +130,12 @@ def cmd_status(args, cfg) -> int:
             for cat, (got, wanted) in state.quota_status(run["id"]).items():
                 print(f"  {cat}: {got} / {wanted}")
         counts = Counter(n["state"] for n in state.all_novels())
+        waiting = state.pending_count()
     print("novels: " + (", ".join(f"{s} {n}" for s, n in sorted(counts.items())) or "none"))
     print(f"inbox: {counts.get('inbox', 0)} waiting for your review")
+    if waiting:
+        print(f"{waiting} borderline novels waiting for the Opus batch review "
+              "(applied at the start of the next run)")
     return 0
 
 

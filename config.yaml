@@ -39,7 +39,7 @@ review:
   reject_at: 5.0
   screen_model: claude-haiku-5-5
   borderline_model: claude-opus-5-5
-  use_batches: true
+  use_batches: true                              # borderline novels go to Opus as a half-price batch; answers are applied by the next run
 
 sites:
   novelfull.com:      {adapter: novelfull,    preferred: 1}

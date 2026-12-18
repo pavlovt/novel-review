@@ -18,10 +18,11 @@ from .config import Config
 from .dedup import check_duplicate, fetch_url, normalize_url, pick_preferred
 from .discovery import lncrawl_search
 from .filters import Candidate, bayesian_rating, matching_categories
-from .pipeline import review_novel
+from .pipeline import apply_batch_answer, review_novel
 from .sources_index import SourceIndex, default_index_path, host_of
 from .state import State
 
+BATCH_SIZE = 500   # Opus requests per batch (the API allows far more; prompts are large)
 _TAKEN = ("inbox", "shelved", "downloaded", "discarded")
 _DONE = ("rejected", *_TAKEN)
 
@@ -38,6 +39,8 @@ class RunSummary:
     downloaded: list[str] = field(default_factory=list)
     duplicates: int = 0
     held: int = 0
+    pending: dict[str, int] = field(default_factory=dict)             # category -> waiting for Opus
+    usage: str = ""
     errors: list[str] = field(default_factory=list)
 
     def text(self) -> str:
@@ -47,11 +50,16 @@ class RunSummary:
             if got < wanted and self.rejections.get(cat):
                 top = ", ".join(f"{r} x{n}" for r, n in self.rejections[cat].most_common(3))
                 line += f" (main rejection reasons: {top})"
+            if self.pending.get(cat):
+                line += (f" ({self.pending[cat]} waiting for the Opus batch review; top up once "
+                         "it has finished)")
             lines.append(line)
         if self.duplicates:
             lines.append(f"{self.duplicates} duplicates skipped")
         if self.held:
             lines.append(f"{self.held} held (possible duplicate or AI unavailable)")
+        if self.usage:
+            lines.append(self.usage)
         lines += [f"error: {e}" for e in self.errors]
         return "\n".join(lines)
 
@@ -178,8 +186,43 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             sm.errors.append(f"search: no lncrawl source index ({e}); mirrors are not filtered")
 
     def needs(cat):
+        # books waiting for their Opus answer count as expected, or a big job would review
+        # (and pay for) far more candidates than it needs
         got, wanted = state.quota_status(run_id)[cat]
-        return got < wanted
+        return got + sm.pending.get(cat, 0) < wanted
+
+    gave_up: set[int] = set()   # batch failed for good: not reviewed again before the next run
+
+    def collect_batches():
+        """Apply the Opus answers of finished batches (the previous runs' borderline novels)."""
+        for bid in state.batches_in_flight():
+            try:
+                answers = reviewer.collect_batch(bid)
+            except AIFatal:
+                raise
+            except Exception as e:  # noqa: BLE001 - try again at the next run
+                sm.errors.append(f"batch {bid}: {e}")
+                continue
+            if answers is None:
+                continue                       # still running
+            waiting = state.pending_in_batch(bid)
+            for nid in waiting:
+                if apply_batch_answer(state, nid, answers.get(nid, "missing from the batch results")) == "dropped":
+                    gave_up.add(nid)
+
+    def submit_batches():
+        """Send the borderline novels queued in this run (and earlier failures) to Opus."""
+        waiting = list(state.pending_unsubmitted().items())
+        for i in range(0, len(waiting), BATCH_SIZE):
+            chunk = dict(waiting[i:i + BATCH_SIZE])
+            try:
+                bid = reviewer.submit_batch(chunk)
+            except AIFatal:
+                raise
+            except Exception as e:  # noqa: BLE001 - they stay queued for the next run
+                sm.errors.append(f"batch submit: {e}")
+                return
+            state.set_batch(list(chunk), bid)
 
     def err(nid, stage, e):
         msg = f"#{nid} {stage}: {e}"
@@ -220,6 +263,11 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             if not row["file_path"]:
                 fetch(nid, cat)
             return
+        if nid in gave_up:
+            return
+        if state.is_pending(nid):
+            sm.pending[cat] = sm.pending.get(cat, 0) + 1   # its answer comes with a batch
+            return
         cands = matching_categories(Candidate.from_row(row), cfg)
         if cands and cat not in cands:
             return  # belongs to another category; considered when that one is processed
@@ -247,7 +295,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             return
         this_run.add(nid)
         try:
-            out = review_novel(state, nid, cat, cfg, reviewer, sample_fn, hcfg)
+            out = review_novel(state, nid, cat, cfg, reviewer, sample_fn, hcfg,
+                               defer=cfg.review.use_batches)
         except AIFatal:
             raise
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
@@ -257,6 +306,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             sm.rejections.setdefault(cat, Counter())[_reason_key(state.get_novel(nid))] += 1
         elif out == "approved":
             fetch(nid, cat)
+        elif out == "pending":
+            sm.pending[cat] = sm.pending.get(cat, 0) + 1
         else:
             sm.held += 1
 
@@ -271,6 +322,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
 
     fatal = False
     try:
+        collect_batches()
         for cat in order:
             # approved earlier but never downloaded: no new review
             for r in state.all_novels("approved"):
@@ -326,6 +378,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                         sm.errors.append(f"{c.url}: {e}")
                 if not needs(cat) or (not listed and skipped[0] == skipped_before):
                     break  # quota filled, or every listing has run out of novels
+        submit_batches()
     except AIFatal as e:  # no AI call can succeed: stop instead of failing on every novel
         fatal = True
         sm.errors.append(f"run stopped: {e}")
@@ -334,6 +387,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         raise
 
     sm.quotas = state.quota_status(run_id)
+    sm.usage = getattr(reviewer, "usage_text", lambda: "")()
     short = any(g < w for g, w in sm.quotas.values())
     state.finish_run(run_id, "failed" if fatal else "short" if short else "finished", sm.text())
     return sm

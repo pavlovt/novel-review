@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from . import engine, heuristics
-from .ai_review import AIError, Reviewer
+from .ai_review import AIError, Reviewer, Verdict
 from .config import Config
 from .dedup import fetch_url
 from .filters import Candidate, stage1, stage2_keywords
@@ -21,9 +21,10 @@ def _reject(state: State, nid: int, stage: str, reasons: list[str], data: dict |
 
 def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: Reviewer,
                  sample_fn: Callable = engine.sample,
-                 hcfg: heuristics.HeuristicsConfig | None = None) -> str:
+                 hcfg: heuristics.HeuristicsConfig | None = None, defer: bool = False) -> str:
     """Returns the novel's resulting state: rejected, approved, or candidate (AI unavailable;
-    nothing is decided, so a later run retries)."""
+    nothing is decided, so a later run retries). With `defer`, a borderline novel is queued for
+    the Opus batch and the result is "pending": it stays a candidate until the answer is applied."""
     row = state.get_novel(nid)
     c = Candidate.from_row(row)
 
@@ -58,12 +59,16 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
     state.set_stage(nid, "stage4", "pass", data={"metrics": h.metrics})
 
     try:
-        v = reviewer.review(c.title, category, texts)
+        v = reviewer.review(c.title, category, texts, defer=defer)
     except AIError as e:
         state.set_stage(nid, "stage5", "hold", str(e))
         return "candidate"
     for model, r, total in v.results:
         state.add_score(nid, model, r.criteria(), total, r.reason)
+    if v.decision == "pending":
+        state.set_stage(nid, "stage5", "hold", v.reason, {"total": v.total, "model": v.model})
+        state.add_pending(nid, v.prompt)
+        return "pending"
     state.set_stage(nid, "stage5", "pass" if v.decision == "accept" else "reject", v.reason,
                     {"total": v.total, "model": v.model})
     if v.decision == "accept":
@@ -71,3 +76,31 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
         return "approved"
     state.set_state(nid, "rejected", f"stage5: {v.reason}")
     return "rejected"
+
+
+MAX_BATCH_ATTEMPTS = 3
+
+
+def apply_batch_answer(state: State, nid: int, outcome: Verdict | str) -> str:
+    """Apply one Opus batch answer to a novel that was waiting for it. `outcome` is a Verdict, or
+    a reason string when the entry gave no usable answer: it goes into the next batch, and after
+    MAX_BATCH_ATTEMPTS failures it is dropped and the stage is left on hold. A novel you decided
+    yourself in the meantime keeps your decision; the score is still recorded."""
+    if isinstance(outcome, str):
+        if state.retry_pending(nid, MAX_BATCH_ATTEMPTS):
+            return "retry"
+        state.set_stage(nid, "stage5", "hold", f"Opus batch review failed: {outcome}")
+        return "dropped"
+    for model, r, total in outcome.results:
+        state.add_score(nid, model, r.criteria(), total, r.reason)
+    state.drop_pending(nid)
+    accepted = outcome.decision == "accept"
+    state.set_stage(nid, "stage5", "pass" if accepted else "reject", outcome.reason,
+                    {"total": outcome.total, "model": outcome.model})
+    novel = state.get_novel(nid)
+    if novel and novel["state"] == "candidate":
+        if accepted:
+            state.set_state(nid, "approved", f"AI {outcome.total:.1f} ({outcome.model}, batch)")
+        else:
+            state.set_state(nid, "rejected", f"stage5: {outcome.reason}")
+    return outcome.decision

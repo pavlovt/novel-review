@@ -184,3 +184,62 @@ def test_novel_text_is_marked_as_data_not_instructions():
     assert "<sample_chapter" in review["messages"][0]["content"]
     for call in (screen, review):
         assert "never instructions" in call["system"][0]["text"]
+
+
+def test_call_settings_give_room_for_thinking_and_set_effort():
+    c = FakeClient({"claude-haiku-5-5": [FIT, review_result(8)]})
+    r = Reviewer(c, CFG)
+    r.screen("T", "s", "fantasy")
+    r.review("T", "fantasy", ["ch"])
+    screen, review = c.calls
+    assert screen["max_tokens"] == 2000 and screen["output_config"] == {"effort": "low"}
+    assert review["max_tokens"] == 4000 and review["output_config"] == {"effort": "medium"}
+
+
+def test_synchronous_opus_pass_uses_high_effort():
+    c = FakeClient({"claude-haiku-5-5": [review_result(6)], "claude-opus-5-5": [review_result(8)]})
+    v = Reviewer(c, CFG).review("T", "fantasy", ["ch"])
+    assert v.decision == "accept" and c.calls[1]["output_config"] == {"effort": "high"}
+
+
+def test_empty_credit_balance_is_fatal_other_bad_requests_are_not():
+    def failing(message):
+        def parse(**kw):
+            resp = httpx2.Response(400, request=httpx2.Request("POST", "https://api.anthropic.com"))
+            raise anthropic.BadRequestError(message, response=resp, body=None)
+        return Reviewer(SimpleNamespace(messages=SimpleNamespace(parse=parse)), CFG)
+
+    with pytest.raises(AIFatal, match="credit"):
+        failing("Your credit balance is too low to access the Anthropic API").screen("T", "s", "fantasy")
+    with pytest.raises(anthropic.BadRequestError):
+        failing("messages: text content blocks must be non-empty").screen("T", "s", "fantasy")
+
+
+def test_token_usage_is_counted_per_model():
+    class Client(FakeClient):
+        def parse(self, **kw):
+            msg = super().parse(**kw)
+            msg.usage = SimpleNamespace(input_tokens=100, output_tokens=20, cache_read_input_tokens=5)
+            return msg
+
+    c = Client({"claude-haiku-5-5": [FIT, review_result(8)]})
+    r = Reviewer(c, CFG)
+    r.screen("T", "s", "fantasy")
+    r.review("T", "fantasy", ["ch"])
+    assert r.usage == {"claude-haiku-5-5": {"input": 200, "output": 40, "cached": 10}}
+    assert "claude-haiku-5-5 in 200 / out 40" in r.usage_text()
+    assert Reviewer(FakeClient({}), CFG).usage_text() == ""
+
+
+@pytest.mark.parametrize("first", [review_result(6), review_result(8, unsure_exclusions=True)])
+def test_borderline_is_deferred_for_the_batch_instead_of_calling_opus(first):
+    c = FakeClient({"claude-haiku-5-5": [first]})
+    v = Reviewer(c, CFG).review("T", "fantasy", ["Chapter body"], defer=True)
+    assert v.decision == "pending" and len(c.calls) == 1 and len(v.results) == 1
+    assert "<sample_chapter" in v.prompt and "Chapter body" in v.prompt
+
+
+def test_clear_cases_are_never_deferred():
+    for score, decision in [(9, "accept"), (2, "reject")]:
+        c = FakeClient({"claude-haiku-5-5": [review_result(score)]})
+        assert Reviewer(c, CFG).review("T", "fantasy", ["ch"], defer=True).decision == decision

@@ -73,6 +73,10 @@ MIGRATIONS = [
     # 1: has_mtl, and source_url (the url as discovered, for fetching)
     ("ALTER TABLE novels ADD COLUMN has_mtl INTEGER NOT NULL DEFAULT 0;"
      " ALTER TABLE novels ADD COLUMN source_url TEXT;"),
+    # 2: borderline reviews waiting for an Opus batch (prompt kept until the answer is applied)
+    ("CREATE TABLE pending_reviews ("
+     " novel_id INTEGER PRIMARY KEY REFERENCES novels(id), prompt TEXT NOT NULL,"
+     " batch_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL);"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -220,6 +224,57 @@ class State:
     def get_scores(self, novel_id: int) -> list[dict]:
         rows = self.db.execute("SELECT * FROM scores WHERE novel_id=? ORDER BY id", (novel_id,))
         return [{**dict(r), "criteria": json.loads(r["criteria"])} for r in rows]
+
+    # reviews waiting for an Opus batch ------------------------------------
+    def add_pending(self, novel_id: int, prompt: str) -> None:
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO pending_reviews (novel_id, prompt, created) "
+                            "VALUES (?,?,?)", (novel_id, prompt, _now()))
+
+    def is_pending(self, novel_id: int) -> bool:
+        return self.db.execute("SELECT 1 FROM pending_reviews WHERE novel_id=?",
+                               (novel_id,)).fetchone() is not None
+
+    def pending_count(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM pending_reviews").fetchone()[0]
+
+    def pending_unsubmitted(self) -> dict[int, str]:
+        """novel id -> review prompt, for entries not yet in a batch."""
+        rows = self.db.execute("SELECT novel_id, prompt FROM pending_reviews "
+                               "WHERE batch_id IS NULL ORDER BY novel_id")
+        return {r["novel_id"]: r["prompt"] for r in rows}
+
+    def set_batch(self, novel_ids: list[int], batch_id: str) -> None:
+        with self.db:
+            self.db.executemany("UPDATE pending_reviews SET batch_id=? WHERE novel_id=?",
+                                [(batch_id, n) for n in novel_ids])
+
+    def batches_in_flight(self) -> list[str]:
+        return [r[0] for r in self.db.execute(
+            "SELECT DISTINCT batch_id FROM pending_reviews WHERE batch_id IS NOT NULL ORDER BY batch_id")]
+
+    def pending_in_batch(self, batch_id: str) -> list[int]:
+        return [r[0] for r in self.db.execute(
+            "SELECT novel_id FROM pending_reviews WHERE batch_id=?", (batch_id,))]
+
+    def retry_pending(self, novel_id: int, max_attempts: int) -> bool:
+        """The batch gave no answer: take the entry out of its batch so the next submit
+        includes it again. False (entry dropped) once it has failed `max_attempts` times."""
+        with self.db:
+            row = self.db.execute("SELECT attempts FROM pending_reviews WHERE novel_id=?",
+                                  (novel_id,)).fetchone()
+            if row is None:
+                return False
+            if row["attempts"] + 1 >= max_attempts:
+                self.db.execute("DELETE FROM pending_reviews WHERE novel_id=?", (novel_id,))
+                return False
+            self.db.execute("UPDATE pending_reviews SET batch_id=NULL, attempts=attempts+1 "
+                            "WHERE novel_id=?", (novel_id,))
+            return True
+
+    def drop_pending(self, novel_id: int) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM pending_reviews WHERE novel_id=?", (novel_id,))
 
     # runs and quotas -----------------------------------------------------
     def start_run(self, quotas: dict[str, int]) -> int:
