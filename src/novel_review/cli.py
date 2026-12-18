@@ -67,7 +67,13 @@ def cmd_serve(args, cfg) -> int:
     import uvicorn
 
     from .web import create_app
-    uvicorn.run(create_app(args.db, args.config), host=args.host, port=args.port)
+    loopback = args.host in ("127.0.0.1", "localhost", "::1")
+    if not loopback:
+        print(f"warning: serving on {args.host} with no password; anyone who can reach this "
+              "machine can start runs, change the config and delete files")
+    app = create_app(args.db, args.config,
+                     allowed_hosts=["127.0.0.1", "localhost", "[::1]"] if loopback else None)
+    uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
 

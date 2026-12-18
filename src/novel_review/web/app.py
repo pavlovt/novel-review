@@ -4,12 +4,13 @@ from __future__ import annotations
 import logging
 import threading
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ..config import load_config
 from ..filters import Candidate, matching_categories
@@ -67,10 +68,31 @@ def default_downloader(db_path, config_path, novel_id: int) -> None:
     threading.Thread(target=work, daemon=True).start()
 
 
+def is_cross_site(request: Request) -> bool:
+    """A browser request that another site's page caused. Requests that carry neither header
+    (curl, scripts) cannot be forged by a web page, so they pass."""
+    if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+        return True
+    origin = request.headers.get("origin")
+    return origin is not None and urlsplit(origin).netloc != request.headers.get("host")
+
+
 def create_app(db_path, config_path=None, run_starter=None, missing=None, opener=None,
-               fetch=None, downloader=None) -> FastAPI:
+               fetch=None, downloader=None, allowed_hosts=None) -> FastAPI:
+    """`allowed_hosts` (Host header values, port ignored) turns on a host check that stops DNS
+    rebinding; None leaves it off."""
     downloader = downloader or default_downloader
     app = FastAPI(title="novel-review")
+    if allowed_hosts:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+    @app.middleware("http")
+    async def refuse_cross_site_changes(request: Request, call_next):
+        # Any page open in this browser can post a form to this server; refuse those.
+        if request.method not in ("GET", "HEAD", "OPTIONS") and is_cross_site(request):
+            return PlainTextResponse("cross-site request refused", status_code=403)
+        return await call_next(request)
+
     app.state.db_path = db_path
     app.state.config_path = config_path
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
