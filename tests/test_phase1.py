@@ -224,3 +224,14 @@ def test_state_roundtrip(tmp_path):
         st.set_state(a, "inbox", file_path="x.epub")
         assert Candidate.from_row(st.get_novel(a)).title == "A"
         st.delete_shelf(shelf)
+
+
+def test_comedy_needs_a_higher_rating(cfg):
+    ok = stage1(cand(genres=["Fantasy", "Comedy"], rating=9.3, votes=2000), cfg, now=NOW)
+    assert ok.passed
+    meh = stage1(cand(genres=["Fantasy", "Comedy"], rating=8.2, votes=2000), cfg, now=NOW)
+    assert not meh.passed and any("Comedy needs a rating" in w for w in meh.reasons)
+    unrated = stage1(cand(genres=["Fantasy", "comedy"], rating=None, votes=None), cfg, now=NOW)
+    assert any("no rating" in w for w in unrated.reasons)
+    # a non-comedy with the same 8.2 rating is unaffected
+    assert stage1(cand(rating=8.2, votes=2000), cfg, now=NOW).passed

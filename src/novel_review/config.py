@@ -37,6 +37,8 @@ class Filters:
     status: list[str] = field(default_factory=lambda: ["completed", "ongoing"])
     max_months_since_update: int | None = None
     min_bayesian_rating: float = 0.0
+    # genre/tag (any case) -> stricter minimum rating; a novel with a rating below it, or none, is out
+    min_rating_by_genre: dict[str, float] = field(default_factory=dict)
     vote_prior: float = 50
     default_site_mean: float = 7.0
     reject_mtl: bool = True

@@ -14,6 +14,7 @@ from fastapi.templating import Jinja2Templates
 from ..config import load_config
 from ..filters import Candidate, matching_categories
 from ..state import State
+from .screens import pipeline_stages
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -31,6 +32,12 @@ def _stage_results(state: State, novel_id: int) -> list[dict]:
     rows = state.db.execute("SELECT stage FROM stage_results WHERE novel_id=? ORDER BY ts, stage",
                             (novel_id,)).fetchall()
     return [state.get_stage(novel_id, r["stage"]) for r in rows]
+
+
+def _other_stages(state: State, novel_id: int) -> list[dict]:
+    """Recorded stage rows outside the fixed pipeline (calibration, errors)."""
+    known = {"stage1", "stage2_keywords", "stage2_ai", "stage4", "stage5", "dedup"}
+    return [r for r in _stage_results(state, novel_id) if r["stage"] not in known]
 
 
 def default_downloader(db_path, config_path, novel_id: int) -> None:
@@ -99,7 +106,8 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
             novel = st.get_novel(novel_id)
             if novel is None:
                 raise HTTPException(404, "no such novel")
-            ctx = {"novel": novel, "stages": _stage_results(st, novel_id),
+            ctx = {"novel": novel, "stages": pipeline_stages(st, novel),
+                   "other_stages": _other_stages(st, novel_id),
                    "scores": st.get_scores(novel_id), "decisions": st.decisions(novel_id)}
         return templates.TemplateResponse(request, "detail.html", ctx)
 

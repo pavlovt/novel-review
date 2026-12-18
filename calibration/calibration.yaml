@@ -1,9 +1,37 @@
-# Calibration set (PLAN §3 "Calibration set"): about 20 novels you know are good and 20 you know
-# are bad. Fill this in with titles YOU have an opinion on; the AI is tuned to match your taste.
+# Calibration set (PLAN §3 "Calibration set").
+# PROVISIONAL TEST SET, generated 2026-12-18 for testing the calibrate command. The verdicts are NOT
+# your taste: they come from public site ratings. good = novelfull >= 8.6/10 with >= 600 votes;
+# bad = freewebnovel <= 3.4/5 (<= 6.8/10); entries marked "weak signal" have only 5-12 votes.
+# Replace with titles you have an opinion on before relying on the thresholds.
+# "Facing an Ancient God for a Year" is left out: novelfull rates it 8.6/10, freewebnovel 3.1/5.
 # Run:  novel-review calibrate calibration/calibration.yaml
 # Each entry: url (any lncrawl-supported site), verdict (good | bad), category (a key from
 # config.yaml), note (optional, why you hold that opinion).
-novels: []
-# novels:
-#   - {url: "https://novelfull.com/example-good.html", verdict: good, category: fantasy, note: "loved it"}
-#   - {url: "https://freewebnovel.com/novel/example-bad", verdict: bad, category: fantasy, note: "padded, awful translation"}
+novels:
+  - {url: "https://novelfull.com/the-divine-urban-physician.html", verdict: good, category: fantasy, note: "The Divine Urban Physician - novelfull 8.8/10, 1479 votes"}
+  - {url: "https://novelfull.com/martial-dao-i-can-enhance-my-talents.html", verdict: good, category: fantasy, note: "Martial Dao: I Can Enhance My Talents - novelfull 8.7/10, 646 votes"}
+  - {url: "https://novelfull.com/reborn-in-the-eighties-as-a-housewife-with-a-space.html", verdict: good, category: fantasy, note: "Reborn in the Eighties as a Housewife with a Space - novelfull 8.7/10, 673 votes"}
+  - {url: "https://novelfull.com/after-i-fully-prepared-for-the-apocalypse-the-ungrateful-cried-with-regret.html", verdict: good, category: apocalypse, note: "After I Fully Prepared for the Apocalypse, the Ungrateful Cried with Regret - novelfull 8.7/10, 641 votes"}
+  - {url: "https://novelfull.com/quick-transmigration-cannon-fodders-record-of-counterattacks.html", verdict: good, category: fantasy, note: "Quick Transmigration Cannon Fodder’s Record of Counterattacks - novelfull 8.7/10, 1748 votes"}
+  - {url: "https://novelfull.com/the-mech-touch.html", verdict: good, category: sci-fi, note: "The Mech Touch - novelfull 8.7/10, 15306 votes"}
+  - {url: "https://novelfull.com/super-insane-doctor-of-the-goddess.html", verdict: good, category: fantasy, note: "Super Insane Doctor of the Goddess - novelfull 8.6/10, 1343 votes"}
+  - {url: "https://novelfull.com/the-oracle-paths.html", verdict: good, category: sci-fi, note: "The Oracle Paths - novelfull 8.6/10, 2731 votes"}
+  - {url: "https://freewebnovel.com/novel/gravity-mage-with-level-up-system", verdict: bad, category: fantasy, note: "Gravity Mage with Level-Up System - freewebnovel 3.4/5, 79 votes"}
+  - {url: "https://freewebnovel.com/novel/chaotic-craftsman-worships-the-cube", verdict: bad, category: sci-fi, note: "Chaotic Craftsman Worships The Cube - freewebnovel 3.4/5, 26 votes"}
+  - {url: "https://freewebnovel.com/novel/mystery-descends-my-exchanges-are-not-equal", verdict: bad, category: sci-fi, note: "Mystery Descends: My Exchanges Are Not Equal - freewebnovel 2.5/5, 23 votes"}
+  - {url: "https://freewebnovel.com/novel/the-academys-doomed-side-character", verdict: bad, category: fantasy, note: "The Academy's Doomed Side Character - freewebnovel 3.4/5, 22 votes"}
+  - {url: "https://freewebnovel.com/novel/seizing-the-boss-template-at-the-start", verdict: bad, category: sci-fi, note: "Seizing the BOSS Template at the Start - freewebnovel 3.4/5, 20 votes"}
+  - {url: "https://freewebnovel.com/novel/starting-as-a-mechanical-hunter", verdict: bad, category: sci-fi, note: "Starting as a Mechanical Hunter - freewebnovel 2.1/5, 9 votes (weak signal: few votes)"}
+  - {url: "https://freewebnovel.com/novel/wasteland-border-inspector", verdict: bad, category: sci-fi, note: "Wasteland Border Inspector - freewebnovel 2.6/5, 5 votes (weak signal: few votes)"}
+  - {url: "https://freewebnovel.com/novel/counterfeit-hero", verdict: bad, category: sci-fi, note: "Counterfeit Hero - freewebnovel 2.7/5, 7 votes (weak signal: few votes)"}
+  - {url: "https://freewebnovel.com/novel/abyss-summoner", verdict: bad, category: sci-fi, note: "Abyss Summoner - freewebnovel 2.8/5, 12 votes (weak signal: few votes)"}
+  - {url: "https://freewebnovel.com/novel/rotting-land-survive", verdict: bad, category: sci-fi, note: "Rotting Land: Survive - freewebnovel 3.0/5, 6 votes (weak signal: few votes)"}
+  - {url: "https://freewebnovel.com/novel/the-world-ends-in-27-days", verdict: bad, category: apocalypse, note: "The World Ends In 27 Days - freewebnovel 3.3/5, 8 votes (weak signal: few votes)"}
+  - {url: "https://freewebnovel.com/novel/prodigiously-amazing-weaponsmith", verdict: good, category: fantasy, note: "Prodigiously Amazing Weaponsmith - site rating 9.2/10, 833 votes (from starter.yaml)"}
+  - {url: "https://novelfull.com/release-that-witch.html", verdict: good, category: fantasy, note: "Release that Witch - site rating 8.8/10, 19659 votes (from starter.yaml)"}
+  - {url: "https://novelfull.com/the-legendary-mechanic.html", verdict: good, category: sci-fi, note: "The Legendary Mechanic - site rating 8.8/10, 18663 votes (from starter.yaml)"}
+  - {url: "https://novelfull.com/genius-doctor-black-belly-miss.html", verdict: good, category: fantasy, note: "Genius Doctor: Black Belly Miss - site rating 8.8/10, 18177 votes (from starter.yaml)"}
+  - {url: "https://novelfull.com/lord-of-the-mysteries.html", verdict: good, category: fantasy, note: "Lord of the Mysteries - site rating 8.8/10, 13750 votes (from starter.yaml)"}
+  - {url: "https://novelfull.com/library-of-heavens-path.html", verdict: good, category: fantasy, note: "Library of Heaven’s Path - site rating 8.7/10, 40059 votes (from starter.yaml)"}
+  - {url: "https://freewebnovel.com/novel/godly-empress-doctor", verdict: bad, category: fantasy, note: "Godly Empress Doctor - site rating 8.2/10, 268 votes (from starter.yaml)"}
+  - {url: "https://freewebnovel.com/novel/necropolis-immortal", verdict: bad, category: fantasy, note: "Necropolis Immortal - site rating 7.2/10, 104 votes (from starter.yaml)"}

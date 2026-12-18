@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_stages.html" import details %}
 {% block title %}{{ novel.title }}{% endblock %}
 {% block body %}
 <h1>{{ novel.title }}</h1>
@@ -30,10 +31,11 @@
 <h2>Synopsis</h2>
 <p>{{ novel.synopsis or "" }}</p>
 <h2>Stage results</h2>
+{{ details(stages) }}
+{% if other_stages %}<h3>Other records</h3>
 <table><tr><th>Stage</th><th>Verdict</th><th>Reason</th></tr>
-{% for s in stages %}<tr><td>{{ s.stage }}</td><td>{{ s.verdict }}</td><td>{{ s.reason }}</td></tr>
-{% else %}<tr><td colspan="3">None.</td></tr>{% endfor %}
-</table>
+{% for s in other_stages %}<tr><td>{{ s.stage }}</td><td>{{ s.verdict }}</td><td>{{ s.reason }}</td></tr>{% endfor %}
+</table>{% endif %}
 <h2>AI scores</h2>
 <table><tr><th>Model</th><th>Total</th><th>Criteria</th><th>Reason</th></tr>
 {% for s in scores %}<tr><td>{{ s.model }}</td><td>{{ s.total }}</td>

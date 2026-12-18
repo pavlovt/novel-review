@@ -1,0 +1,12 @@
+{% macro badges(stages) %}
+<span class="stages">{% for s in stages %}<span class="stage stage-{{ s.verdict }}" title="{{ s.label }}: {{ s.verdict }}{% if s.reason %} - {{ s.reason }}{% endif %}">{{ s.label }}</span>{% endfor %}</span>
+{% endmacro %}
+{% macro details(stages) %}
+{% for s in stages %}
+<details class="stage-row"{% if s.verdict in ("reject", "hold") %} open{% endif %}>
+  <summary><span class="stage stage-{{ s.verdict }}">{{ s.verdict if s.verdict != "none" else "not run" }}</span> {{ s.label }}{% if s.reason %}: {{ s.reason }}{% endif %}</summary>
+  {% if s.data %}<dl>{% for k, v in s.data %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>{% endif %}
+  {% if s.ts %}<small>{{ s.ts }}</small>{% elif s.verdict == "none" %}<small>This stage has not run.</small>{% endif %}
+</details>
+{% endfor %}
+{% endmacro %}

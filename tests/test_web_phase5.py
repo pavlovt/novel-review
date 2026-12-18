@@ -165,3 +165,25 @@ def test_missing_config_is_message_not_500(tmp_path):
     assert c.get("/run").status_code == 200
     r = c.post("/shelves/create", content="name=A", headers=H)
     assert r.status_code == 200 and "cannot load config" in r.text
+
+
+def test_inbox_shows_stage_progress_and_detail_shows_stage_data(env):
+    with State(env.db) as st:
+        nid, _ = env.inbox_book(st)
+        st.set_stage(nid, "stage1", "pass")
+        st.set_stage(nid, "stage2_ai", "pass", "fits", {"fits_category": True, "unsure": False})
+        st.set_stage(nid, "stage4", "pass", data={"metrics": {"mtl_score": 0.1234, "chapters": 4}})
+        st.set_stage(nid, "stage5", "pass", "good prose", {"total": 7.5, "model": "m"})
+    html = env.client.get("/inbox").text
+    assert html.count('class="stage stage-pass"') == 7  # 6 pipeline stages (two inferred) + download
+    detail = env.client.get(f"/novel/{nid}").text
+    assert "Text checks" in detail and "mtl_score" in detail and "0.12" in detail
+    assert "fits_category" in detail and "good prose" in detail
+
+
+def test_stage_without_result_is_not_run(env):
+    with State(env.db) as st:
+        nid = st.add_novel(url="https://x.com/9", site="x.com", title="Fresh")
+        st.set_stage(nid, "stage1", "reject", "only 3 chapters")
+    detail = env.client.get(f"/novel/{nid}").text
+    assert "only 3 chapters" in detail and "not run" in detail

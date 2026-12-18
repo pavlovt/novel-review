@@ -27,6 +27,7 @@ filters:
   status: [completed, ongoing]
   max_months_since_update: 12                    # ongoing only
   min_bayesian_rating: 7.0                       # 0-10 scale
+  min_rating_by_genre: {Comedy: 8.5}             # comedies only when very well rated
   vote_prior: 50                                 # m in the Bayesian average
   default_site_mean: 7.0                         # C when a site's mean is unknown
   reject_mtl: true

@@ -123,6 +123,12 @@ def stage1(c: Candidate, cfg: Config, site_means: dict[str, float] | None = None
         if score < f.min_bayesian_rating:
             why.append(f"Bayesian rating {score:.2f} below {f.min_bayesian_rating}")
 
+    labels = _lower(c.genres) | _lower(c.tags)
+    for genre, need in f.min_rating_by_genre.items():
+        if genre.casefold() in labels and (score is None or score < need):
+            got = "no rating" if score is None else f"rating {score:.2f}"
+            why.append(f"{genre} needs a rating of {need}: {got}")
+
     return FilterResult(not why, why, cats, score)
 
 

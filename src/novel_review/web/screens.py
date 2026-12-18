@@ -21,6 +21,48 @@ log = logging.getLogger(__name__)
 _NEWER_REJECTABLE = {"candidate", "approved", "downloaded"}
 
 
+# The fixed pipeline, in order (PLAN §3): (stage key in stage_results, label).
+PIPELINE = [("stage1", "Metadata filter"), ("stage2_keywords", "Keyword screen"),
+            ("stage2_ai", "AI synopsis screen"), ("stage4", "Text checks"),
+            ("stage5", "AI review"), ("dedup", "Duplicate check")]
+_HAS_FILE = {"downloaded", "inbox", "shelved", "discarded"}
+
+
+def _fmt(v) -> str:
+    if isinstance(v, dict):
+        return ", ".join(f"{k}: {_fmt(x)}" for k, x in v.items())
+    if isinstance(v, (list, tuple)):
+        return ", ".join(_fmt(x) for x in v)
+    return f"{v:.2f}" if isinstance(v, float) else str(v)
+
+
+def pipeline_stages(st: State, novel: dict) -> list[dict]:
+    """One row per pipeline stage for the inbox badges and the detail page. verdict is
+    pass / reject / hold, or "none" when the stage has not run. Stages that only record failures
+    (keyword screen, duplicate check) count as passed when a later stage ran or the file exists."""
+    rows = {key: st.get_stage(novel["id"], key) for key, _ in PIPELINE + [("error", "")]}
+    out = []
+    for i, (key, label) in enumerate(PIPELINE):
+        r = rows[key]
+        if r:
+            verdict, reason, data = r["verdict"], r["reason"] or "", r["data"]
+        else:
+            later = any(rows[k] for k, _ in PIPELINE[i + 1:] if k != "dedup")
+            implied = (key == "stage2_keywords" and later) or (
+                key == "dedup" and novel["state"] in _HAS_FILE and novel.get("file_path"))
+            verdict, reason, data = ("pass", "nothing flagged", {}) if implied else ("none", "", {})
+        out.append({"key": key, "label": label, "verdict": verdict, "reason": reason,
+                    "data": [(k, _fmt(v)) for k, v in data.items()],
+                    "ts": r["ts"] if r else ""})
+    has_file = bool(novel.get("file_path"))
+    out.append({"key": "download", "label": "Full download",
+                "verdict": "pass" if has_file else ("hold" if rows["error"] else "none"),
+                "reason": os.path.basename(novel["file_path"]) if has_file
+                else (rows["error"]["reason"] if rows["error"] else ""),
+                "data": [], "ts": ""})
+    return out
+
+
 def open_file(path: str) -> None:
     """Open an EPUB in the default app (Windows only)."""
     if not hasattr(os, "startfile"):
@@ -171,6 +213,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         def card(n):
             scores = st.get_scores(n["id"])
             return {**n, "score": scores[-1] if scores else None,
+                    "stages": pipeline_stages(st, n),
                     "file_name": os.path.basename(n["file_path"] or "")}
         return {"inbox": [card(n) for n in st.all_novels("inbox")],
                 "discarded": [card(n) for n in st.all_novels("discarded")],
