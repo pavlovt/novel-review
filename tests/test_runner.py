@@ -1,9 +1,12 @@
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from novel_review import library, runner
-from novel_review.ai_review import ScreenResult, Verdict
+from novel_review.ai_review import AIFatal, ScreenResult, Verdict
 from novel_review.config import Site, load_config
 from novel_review.filters import Candidate
 from novel_review.heuristics import HeuristicsConfig
@@ -165,6 +168,65 @@ def test_approved_without_file_is_downloaded_without_review(world):
 
 
 def test_lock_blocks_overlapping_run(world):
-    world.lock.write_text("1")
+    world.lock.write_text(str(os.getpid()))       # held by a live process
     with pytest.raises(runner.RunLocked):
         world.run({"fantasy": 1}, FakeReviewer())
+
+
+def dead_pid():
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    p.wait()
+    return p.pid
+
+
+def test_lock_of_a_dead_process_is_replaced(world):
+    world.lock.write_text(str(dead_pid()))
+    s = world.run({"fantasy": 1}, FakeReviewer())
+    assert s.quotas["fantasy"] == (1, 1) and not world.lock.exists()
+
+
+def test_unreadable_lock_still_blocks(world):
+    world.lock.write_text("")
+    with pytest.raises(runner.RunLocked):
+        world.run({"fantasy": 1}, FakeReviewer())
+
+
+def test_interrupted_run_is_marked_failed_by_the_next_run(world):
+    old = world.state.start_run({"fantasy": 1})        # a run that died without finishing
+    s = world.run({"fantasy": 1}, FakeReviewer())
+    assert world.state.get_run(old)["status"] == "failed"
+    assert "interrupted" in world.state.get_run(old)["summary"]
+    assert world.state.get_run(s.run_id)["status"] == "finished"
+
+
+def test_crash_inside_a_run_marks_it_failed(world, monkeypatch):
+    nid = world.state.add_novel(url="novelfull.com/x.html", site="novelfull.com", title="X",
+                                genres=["Fantasy"])
+    world.state.set_state(nid, "approved")
+
+    def boom(*a):
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr(runner, "matching_categories", boom)
+    with pytest.raises(RuntimeError):
+        world.run({"fantasy": 1}, FakeReviewer())
+    run = world.state.get_run(1)
+    assert run["status"] == "failed" and "disk gone" in run["summary"] and run["finished"]
+    assert not world.lock.exists()
+
+
+def test_bad_api_key_stops_the_run_at_the_first_novel(world):
+    class NoKey(FakeReviewer):
+        def screen(self, title, synopsis, category):
+            self.screened.append(title)
+            raise AIFatal("the API key was rejected")
+
+    rv = NoKey()
+    s = world.run({"fantasy": 3, "sci-fi": 2}, rv)
+    assert rv.screened == FANTASY[:1]                       # not tried on every candidate
+    assert any("API key was rejected" in e for e in s.errors)
+    run = world.state.get_run(s.run_id)
+    assert run["status"] == "failed" and "API key was rejected" in run["summary"]
+    first = world.state.find_by_url("novelfull.com/dragon-throne-saga.html")
+    assert first["state"] == "candidate" and world.state.get_stage(first["id"], "error") is None
+    assert not world.lock.exists()

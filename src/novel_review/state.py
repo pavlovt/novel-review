@@ -208,6 +208,12 @@ class State:
             self.db.execute("UPDATE runs SET finished=?, status=?, summary=? WHERE id=?",
                             (_now(), status, summary, run_id))
 
+    def fail_running_runs(self, summary: str) -> None:
+        """Close runs that never finished. Call only while holding the run lock."""
+        with self.db:
+            self.db.execute("UPDATE runs SET finished=?, status='failed', summary=? "
+                            "WHERE status='running'", (_now(), summary))
+
     def get_run(self, run_id: int) -> dict | None:
         row = self.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         return dict(row) if row else None

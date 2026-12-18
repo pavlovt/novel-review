@@ -82,7 +82,7 @@ def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: lis
     def work() -> None:
         try:
             with State(db_path) as st:
-                runner.run(st, cfg, quotas, reviewer)
+                runner.run(st, cfg, quotas, reviewer, sites=sites or None)
         except Exception:
             log.exception("background run failed")
 

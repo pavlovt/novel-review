@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import anthropic
 from pydantic import BaseModel, Field
 
 from .config import Config
@@ -70,7 +71,12 @@ def weighted_score(criteria: dict[str, float], weights: dict[str, float]) -> flo
 
 
 class AIError(RuntimeError):
-    pass
+    """The model gave no usable answer for this novel; a later run retries it."""
+
+
+class AIFatal(RuntimeError):
+    """The API rejected our credentials: no call can succeed, so the run must stop.
+    Deliberately not an AIError, which only holds one novel."""
 
 
 class Reviewer:
@@ -79,11 +85,15 @@ class Reviewer:
 
     def _parse(self, model: str, system: str, user: str, fmt, max_tokens: int):
         # The system prompt comes first and is marked for prompt caching.
-        msg = self.client.messages.parse(
-            model=model, max_tokens=max_tokens, output_format=fmt,
-            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            messages=[{"role": "user", "content": user}],
-        )
+        try:
+            msg = self.client.messages.parse(
+                model=model, max_tokens=max_tokens, output_format=fmt,
+                system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                messages=[{"role": "user", "content": user}],
+            )
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+            raise AIFatal(f"the Anthropic API rejected the credentials ({e}); "
+                          "check ANTHROPIC_API_KEY") from e
         if getattr(msg, "stop_reason", None) == "refusal" or msg.parsed_output is None:
             raise AIError(f"{model} gave no usable answer (stop_reason={msg.stop_reason})")
         return msg.parsed_output

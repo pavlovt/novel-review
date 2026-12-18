@@ -187,3 +187,26 @@ def test_stage_without_result_is_not_run(env):
         st.set_stage(nid, "stage1", "reject", "only 3 chapters")
     detail = env.client.get(f"/novel/{nid}").text
     assert "only 3 chapters" in detail and "not run" in detail
+
+
+def test_default_run_starter_passes_the_ticked_sites(env, tmp_path, monkeypatch):
+    import anthropic
+
+    from novel_review import runner
+    from novel_review.web import screens
+    calls = []
+    monkeypatch.setattr(anthropic, "Anthropic", lambda: object())
+    monkeypatch.setattr(runner, "run", lambda st, cfg, quotas, reviewer, **kw: calls.append((quotas, kw)))
+
+    class Now:  # runs the thread body at once
+        def __init__(self, target, daemon=None):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr(screens.threading, "Thread", Now)
+    cfgp = tmp_path / "config.yaml"
+    screens.default_run_starter(env.db, cfgp, {"fantasy": 2}, ["x.com"])
+    screens.default_run_starter(env.db, cfgp, {"fantasy": 2}, [])
+    assert calls == [({"fantasy": 2}, {"sites": ["x.com"]}), ({"fantasy": 2}, {"sites": None})]

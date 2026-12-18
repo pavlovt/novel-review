@@ -1,9 +1,18 @@
 from types import SimpleNamespace
 
+import anthropic
+import httpx2
 import pytest
 
 from novel_review import pipeline
-from novel_review.ai_review import AIError, Reviewer, ReviewResult, ScreenResult, weighted_score
+from novel_review.ai_review import (
+    AIError,
+    AIFatal,
+    Reviewer,
+    ReviewResult,
+    ScreenResult,
+    weighted_score,
+)
 from novel_review.config import load_config
 from novel_review.heuristics import HeuristicsConfig
 from novel_review.state import State
@@ -128,3 +137,17 @@ def test_pipeline_text_check_rejects_before_ai_review(tmp_path):
 def test_pipeline_ai_unavailable_leaves_candidate(tmp_path):
     s, nid, out, _, _ = run(tmp_path, {"claude-haiku-5-5": [None]})
     assert out == "candidate" and s.get_novel(nid)["state"] == "candidate"
+
+
+@pytest.mark.parametrize("cls,code", [(anthropic.AuthenticationError, 401),
+                                      (anthropic.PermissionDeniedError, 403)])
+def test_rejected_credentials_are_fatal_not_a_hold(cls, code):
+    def parse(**kw):
+        resp = httpx2.Response(code, request=httpx2.Request("POST", "https://api.anthropic.com"))
+        raise cls("invalid x-api-key", response=resp, body=None)
+
+    client = SimpleNamespace(messages=SimpleNamespace(parse=parse))
+    with pytest.raises(AIFatal) as e:
+        Reviewer(client, CFG).screen("T", "synopsis", "fantasy")
+    assert not isinstance(e.value, AIError)        # the pipeline must not turn it into a hold
+    assert "invalid x-api-key" in str(e.value)

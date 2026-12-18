@@ -42,3 +42,35 @@ def test_approve_reject_rereview(client):
     decisions = [d["decision"] for d in State(client.app.state.db_path).decisions(1)]
     assert decisions == ["approve", "reject"]
     assert client.post("/novel/1/action", content="action=bogus").status_code == 400
+
+
+FORM = {"content-type": "application/x-www-form-urlencoded"}
+
+
+@pytest.mark.parametrize("state", ["inbox", "shelved", "discarded"])
+def test_books_with_a_file_cannot_be_approved_rejected_or_rereviewed(client, tmp_path, state):
+    with State(client.app.state.db_path) as st:
+        st.set_state(1, state, file_path=str(tmp_path / "a.epub"))
+    page = client.get("/novel/1").text
+    for action, label in [("approve", "Approve"), ("reject", "Reject"), ("re-review", "Re-review")]:
+        assert f">{label}</button>" not in page
+        r = client.post("/novel/1/action", content=f"action={action}", headers=FORM)
+        assert r.status_code == 400
+    with State(client.app.state.db_path) as st:
+        assert st.get_novel(1)["state"] == state and st.decisions(1) == []
+
+
+def test_only_actions_that_change_something_are_offered(client):
+    def offered():
+        page = client.get("/novel/2").text
+        return [label for label in ("Approve", "Reject", "Re-review", "Download now")
+                if f">{label}</button>" in page]
+
+    assert offered() == ["Approve", "Reject", "Download now"]          # candidate
+    with State(client.app.state.db_path) as st:
+        st.set_state(2, "rejected")
+    assert offered() == ["Approve", "Re-review"]
+    assert client.post("/novel/2/action", content="action=reject", headers=FORM).status_code == 400
+    with State(client.app.state.db_path) as st:
+        st.set_state(2, "approved")
+    assert offered() == ["Reject", "Re-review", "Download now"]

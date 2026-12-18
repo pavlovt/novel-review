@@ -1,3 +1,4 @@
+import os
 import zipfile
 from urllib.parse import urlencode
 
@@ -127,7 +128,7 @@ def test_runner_download_now_moves_to_inbox_and_respects_lock(env, tmp_path):
             return out / "b.epub"
 
         lock = tmp_path / "run.lock"
-        lock.write_text("1")
+        lock.write_text(str(os.getpid()))      # held by a live process
         with pytest.raises(runner.RunLocked):
             runner.download_now(st, cfg, nid, fake, lock_path=lock)
         assert lock.exists() and not seen

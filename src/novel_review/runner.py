@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import discovery, engine, library
+from .ai_review import AIFatal
 from .config import Config
 from .dedup import check_duplicate, normalize_url, pick_preferred
 from .discovery import lncrawl_search
@@ -62,14 +63,47 @@ def missing(state: State, run_id: int) -> dict[str, int]:
     return {c: w - g for c, (g, w) in state.quota_status(run_id).items() if g < w}
 
 
-def _acquire(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _pid_alive(pid: int) -> bool:
+    if os.name == "nt":  # os.kill(pid, 0) would send Ctrl+C there
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return k32.GetLastError() == 5  # access denied: it exists, under another account
+        try:
+            code = ctypes.c_ulong()
+            return bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            k32.CloseHandle(handle)
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        raise RunLocked(f"another run is in progress (lock file {path}); if none is, delete it") from None
-    with os.fdopen(fd, "w") as f:
-        f.write(str(os.getpid()))
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _acquire(path: Path) -> None:
+    """Create the lock file holding our pid. A lock left by a process that no longer exists
+    (crash, reboot, killed task) is replaced; one we cannot read counts as held."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                pid = int(path.read_text().strip())
+            except (OSError, ValueError):
+                break
+            if _pid_alive(pid):
+                break
+            path.unlink(missing_ok=True)
+            continue
+        with os.fdopen(fd, "w") as f:
+            f.write(str(os.getpid()))
+        return
+    raise RunLocked(f"another run is in progress (lock file {path}); if none is, delete it")
 
 
 def _store(state: State, c: Candidate) -> int:
@@ -125,6 +159,8 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
     lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
     _acquire(lock)
     try:
+        # we hold the lock, so a run still marked 'running' died without finishing
+        state.fail_running_runs("interrupted: the run stopped before it finished")
         return _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
                     pages, limit, sites, search_fn)
     finally:
@@ -219,6 +255,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         this_run.add(nid)
         try:
             out = review_novel(state, nid, cat, cfg, reviewer, sample_fn, hcfg)
+        except AIFatal:
+            raise
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
             err(nid, "review", e)
             return
@@ -229,46 +267,56 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         else:
             sm.held += 1
 
-    for cat in order:
-        # approved earlier but never downloaded: no new review
-        for r in state.all_novels("approved"):
-            if needs(cat) and not r["file_path"] and cat in matching_categories(Candidate.from_row(r), cfg):
-                fetch(r["id"], cat)
-        if not needs(cat):
-            continue
-        found: list[Candidate] = []
-        for host, site in cfg.sites.items():
-            if not site.adapter or (only is not None and host_of(host) not in only):
-                continue
-            try:
-                found += discover_fn(host, site.adapter, cfg.categories[cat].genres,
-                                     pages=pages, limit=limit)
-            except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-                sm.errors.append(f"discovery {host}: {e}")
-
-        if cfg.search.enabled and only is None:
-            for kw in cfg.categories[cat].keywords:
-                try:
-                    found += search_fn(kw, index=index, limit=cfg.search.per_query_limit,
-                                       concurrency=cfg.search.sources_limit)
-                except Exception as e:  # noqa: BLE001 - a failed search must not stop the run
-                    sm.errors.append(f"search {kw!r}: {e}")
-
-        def best(c: Candidate) -> float:
-            if c.rating is None or c.votes is None:
-                return -1.0
-            return bayesian_rating(c.rating, c.votes, c.rating_scale,
-                                   cfg.filters.default_site_mean, cfg.filters.vote_prior)
-
-        for c in sorted(found, key=best, reverse=True):
+    fatal = False
+    try:
+        for cat in order:
+            # approved earlier but never downloaded: no new review
+            for r in state.all_novels("approved"):
+                if needs(cat) and not r["file_path"] and cat in matching_categories(Candidate.from_row(r), cfg):
+                    fetch(r["id"], cat)
             if not needs(cat):
-                break
-            try:
-                consider(c, cat)
-            except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-                sm.errors.append(f"{c.url}: {e}")
+                continue
+            found: list[Candidate] = []
+            for host, site in cfg.sites.items():
+                if not site.adapter or (only is not None and host_of(host) not in only):
+                    continue
+                try:
+                    found += discover_fn(host, site.adapter, cfg.categories[cat].genres,
+                                         pages=pages, limit=limit)
+                except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+                    sm.errors.append(f"discovery {host}: {e}")
+
+            if cfg.search.enabled and only is None:
+                for kw in cfg.categories[cat].keywords:
+                    try:
+                        found += search_fn(kw, index=index, limit=cfg.search.per_query_limit,
+                                           concurrency=cfg.search.sources_limit)
+                    except Exception as e:  # noqa: BLE001 - a failed search must not stop the run
+                        sm.errors.append(f"search {kw!r}: {e}")
+
+            def best(c: Candidate) -> float:
+                if c.rating is None or c.votes is None:
+                    return -1.0
+                return bayesian_rating(c.rating, c.votes, c.rating_scale,
+                                       cfg.filters.default_site_mean, cfg.filters.vote_prior)
+
+            for c in sorted(found, key=best, reverse=True):
+                if not needs(cat):
+                    break
+                try:
+                    consider(c, cat)
+                except AIFatal:
+                    raise
+                except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+                    sm.errors.append(f"{c.url}: {e}")
+    except AIFatal as e:  # no AI call can succeed: stop instead of failing on every novel
+        fatal = True
+        sm.errors.append(f"run stopped: {e}")
+    except BaseException as e:
+        state.finish_run(run_id, "failed", f"error: {e!r}")
+        raise
 
     sm.quotas = state.quota_status(run_id)
     short = any(g < w for g, w in sm.quotas.values())
-    state.finish_run(run_id, "short" if short else "finished", sm.text())
+    state.finish_run(run_id, "failed" if fatal else "short" if short else "finished", sm.text())
     return sm

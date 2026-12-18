@@ -6,16 +6,11 @@
 <p><span class="state state-{{ novel.state }}">{{ novel.state }}</span>
   {% if novel.reason %}{{ novel.reason }}{% endif %}</p>
 <div class="actions">
-{% for act, label in [("approve", "Approve"), ("reject", "Reject"), ("re-review", "Re-review")] %}
+{% for act, label in actions %}
   <form method="post" action="/novel/{{ novel.id }}/action">
     <input type="hidden" name="action" value="{{ act }}"><button type="submit">{{ label }}</button>
   </form>
 {% endfor %}
-{% if novel.state in ("candidate", "approved") and not novel.file_path %}
-  <form method="post" action="/novel/{{ novel.id }}/action">
-    <input type="hidden" name="action" value="download"><button type="submit">Download now</button>
-  </form>
-{% endif %}
 </div>
 <h2>Metadata</h2>
 <dl>

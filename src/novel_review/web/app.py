@@ -24,7 +24,12 @@ ACTIONS = {"approve": ("approved", "approve"), "reject": ("rejected", "reject"),
            "re-review": ("candidate", None),
            # download now counts as your approval; the file arrives in the inbox
            "download": ("approved", "approve")}
-DOWNLOADABLE = ("candidate", "approved")
+# action -> (button label, states it is offered in). None of them applies once the book has a
+# file: from then on it is handled in the inbox and on the shelves.
+ALLOWED = {"approve": ("Approve", ("candidate", "rejected")),
+           "reject": ("Reject", ("candidate", "approved")),
+           "re-review": ("Re-review", ("rejected", "approved")),
+           "download": ("Download now", ("candidate", "approved"))}
 VERDICTS = ["pass", "reject", "hold"]
 
 
@@ -38,6 +43,13 @@ def _other_stages(state: State, novel_id: int) -> list[dict]:
     """Recorded stage rows outside the fixed pipeline (calibration, errors)."""
     known = {"stage1", "stage2_keywords", "stage2_ai", "stage4", "stage5", "dedup"}
     return [r for r in _stage_results(state, novel_id) if r["stage"] not in known]
+
+
+def allowed_actions(novel: dict) -> list[tuple[str, str]]:
+    """(action, label) pairs that make sense for the novel's state."""
+    if novel["file_path"]:
+        return []
+    return [(act, label) for act, (label, states) in ALLOWED.items() if novel["state"] in states]
 
 
 def default_downloader(db_path, config_path, novel_id: int) -> None:
@@ -106,7 +118,8 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
             novel = st.get_novel(novel_id)
             if novel is None:
                 raise HTTPException(404, "no such novel")
-            ctx = {"novel": novel, "stages": pipeline_stages(st, novel),
+            ctx = {"novel": novel, "actions": allowed_actions(novel),
+                   "stages": pipeline_stages(st, novel),
                    "other_stages": _other_stages(st, novel_id),
                    "scores": st.get_scores(novel_id), "decisions": st.decisions(novel_id)}
         return templates.TemplateResponse(request, "detail.html", ctx)
@@ -122,8 +135,9 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
             novel = st.get_novel(novel_id)
             if novel is None:
                 raise HTTPException(404, "no such novel")
-            if act == "download" and (novel["state"] not in DOWNLOADABLE or novel["file_path"]):
-                raise HTTPException(400, "this novel is already downloaded or was rejected")
+            if act not in dict(allowed_actions(novel)):
+                raise HTTPException(400, f"'{act}' is not possible for a novel that is "
+                                         f"{novel['state']}" + (" and has a file" if novel["file_path"] else ""))
             scores = st.get_scores(novel_id)
             st.set_state(novel_id, new_state, reason=f"{act} by user")
             if decision:
