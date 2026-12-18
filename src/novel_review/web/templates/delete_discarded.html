@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Delete discarded files{% endblock %}
+{% block body %}
+<h1>Delete discarded files</h1>
+<p>This permanently deletes {{ files|length }} EPUB file(s). The books stay recorded so they are never fetched again. This cannot be undone.</p>
+<ul>{% for n in files %}<li>{{ n.title }}</li>{% endfor %}</ul>
+<form method="post" action="/inbox/delete-discarded">
+<button name="confirm" value="yes">Yes, delete them</button> <a href="/inbox">Cancel</a></form>
+{% endblock %}

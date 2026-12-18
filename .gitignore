@@ -1,0 +1,7 @@
+dist/
+__pycache__/
+*.egg-info/
+.venv/
+*.db
+*.db-wal
+*.db-shm

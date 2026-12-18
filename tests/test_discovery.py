@@ -1,0 +1,73 @@
+from pathlib import Path
+
+from novel_review import cli, discovery
+from novel_review.discovery import freewebnovel, novelfull
+from novel_review.state import State
+
+FX = Path(__file__).parent / "fixtures" / "discovery"
+
+
+def read(name):
+    return (FX / name).read_text(encoding="utf8")
+
+
+def test_novelfull_listing():
+    items = novelfull.parse_listing(read("novelfull_genre.html"), "https://novelfull.com")
+    assert len(items) == 20
+    assert items[0].url == "https://novelfull.com/complete-martial-arts-attributes.html"
+    assert items[0].latest_chapter == 5044 and items[0].author
+
+
+def test_novelfull_novel():
+    c = novelfull.parse_novel(read("novelfull_novel.html"), "https://novelfull.com/x.html")
+    assert c.title == "The Divine Urban Physician" and c.author == "The Wind Laughs"
+    assert c.genres == ["Action", "Fantasy", "Slice of Life"]
+    assert (c.rating, c.votes, c.rating_scale) == (8.8, 1479, 10)
+    assert c.status == "ongoing" and c.synopsis and c.chapters
+
+
+def test_freewebnovel_listing():
+    items = freewebnovel.parse_listing(read("freewebnovel_genre.html"), "https://freewebnovel.com")
+    assert len(items) == 20
+    assert items[0].rating == 4.0 and "Fantasy" in items[0].genres and items[0].chapters == 226
+    assert items[0].origin == "English Novel"
+
+
+def test_freewebnovel_novel():
+    c = freewebnovel.parse_novel(read("freewebnovel_novel.html"), "https://freewebnovel.com/novel/i-am-zeus")
+    assert c.title == "I Am Zeus" and c.author == "Chaosgod24"
+    assert "Fantasy" in c.genres and c.status == "ongoing"
+    assert (c.rating, c.votes, c.rating_scale) == (4.3, 15, 5)
+    assert c.synopsis.startswith("A man from modern Earth")
+
+
+class FakeScraper:
+    """Serves fixtures: listing pages get the genre fixture, any novel page the novel fixture."""
+    def __init__(self, listing, novel):
+        self.listing, self.novel, self.fetched = listing, novel, []
+
+    def get_soup(self, url):
+        self.fetched.append(url)
+        return read(self.listing if ("genre" in url or "sort" in url) else self.novel)
+
+
+def test_discover_yields_candidates_from_both_layouts():
+    for adapter, host, listing, novel in [
+        ("novelfull", "novelfull.com", "novelfull_genre.html", "novelfull_novel.html"),
+        ("freewebnovel", "freewebnovel.com", "freewebnovel_genre.html", "freewebnovel_novel.html"),
+    ]:
+        fake = FakeScraper(listing, novel)
+        got = list(discovery.discover(host, adapter, ["Fantasy"], limit=3, scraper=fake))
+        assert len(got) == 3 and all(c.rating and c.genres for c in got)
+        assert len(fake.fetched) == 4  # 1 listing + 3 novel pages (limit stops early)
+
+
+def test_cli_add_known_layout_stores_novel(tmp_path, monkeypatch):
+    monkeypatch.setattr(discovery, "make_scraper", lambda base: FakeScraper("", "novelfull_novel.html"))
+    db = tmp_path / "t.db"
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("categories:\n  fantasy: {genres: [Fantasy]}\nsites:\n  novelfull.com: {adapter: novelfull}\n")
+    assert cli.main(["--config", str(cfg), "--db", str(db), "add", "https://novelfull.com/the-divine-urban-physician.html"]) == 0
+    with State(db) as s:
+        rows = s.all_novels()
+    assert len(rows) == 1 and rows[0]["title"] == "The Divine Urban Physician"

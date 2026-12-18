@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Possible duplicates{% endblock %}
+{% block body %}
+<h1>Possible duplicates</h1>
+{% for p in pairs %}
+<div class="card">
+<div class="pair">
+{% for n in (p.a, p.b) %}<div>
+<h3><a href="/novel/{{ n.id }}">{{ n.title }}</a></h3>
+<p>Author: {{ n.author or "unknown" }}<br>Site: {{ n.site }}<br>Chapters: {{ n.chapters if n.chapters is not none else "?" }}</p>
+<p>{{ n.synopsis or "" }}</p></div>{% endfor %}
+</div>
+<form method="post" action="/duplicates/resolve" class="actions">
+<input type="hidden" name="a" value="{{ p.a.id }}"><input type="hidden" name="b" value="{{ p.b.id }}">
+<button name="answer" value="same">Same book</button>
+<button name="answer" value="different">Different book</button></form>
+</div>
+{% else %}<p>No possible duplicates to review.</p>{% endfor %}
+{% endblock %}

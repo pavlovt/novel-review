@@ -1,0 +1,15 @@
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 70rem; margin: 1rem auto; padding: 0 1rem; color: #222; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border-bottom: 1px solid #ddd; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+form.filters { display: flex; gap: .5rem; margin-bottom: 1rem; flex-wrap: wrap; }
+.state { padding: 0 .4rem; border-radius: .3rem; background: #eee; }
+.state-approved, .state-shelved { background: #cfe8cf; }
+.state-rejected, .state-discarded { background: #f0cccc; }
+.actions form { display: inline; }
+pre { background: #f6f6f6; padding: .5rem; overflow-x: auto; }
+nav a { margin-right: 1rem; }
+.msg { background: #cfe8cf; padding: .3rem .6rem; }
+.err { background: #f0cccc; padding: .3rem .6rem; }
+.card { border: 1px solid #ddd; padding: .5rem; margin-bottom: .5rem; }
+.pair { display: flex; gap: 1rem; }
+.pair > div { flex: 1; border: 1px solid #ddd; padding: .5rem; }

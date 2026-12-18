@@ -1,0 +1,293 @@
+"""Phase 5 screens: dashboard, new run, review inbox, shelves, possible duplicates.
+Plain forms, POST-redirect-GET; messages travel in the ?msg= / ?err= query (escaped on output)."""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from collections import Counter
+from urllib.parse import parse_qs, urlencode
+
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
+
+from .. import library
+from ..config import load_config
+from ..library import LibraryError
+from ..state import State
+
+log = logging.getLogger(__name__)
+_NEWER_REJECTABLE = {"candidate", "approved", "downloaded"}
+
+
+def open_file(path: str) -> None:
+    """Open an EPUB in the default app (Windows only)."""
+    if not hasattr(os, "startfile"):
+        raise LibraryError("opening files is only supported on Windows")
+    os.startfile(path)  # type: ignore[attr-defined]
+
+
+def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: list[str]) -> None:
+    """Start a run in a background thread. runner/anthropic are imported lazily."""
+    import anthropic
+
+    from .. import runner
+    from ..ai_review import Reviewer
+    cfg = load_config(config_path or "config.yaml")
+    reviewer = Reviewer(anthropic.Anthropic(), cfg)
+
+    def work() -> None:
+        try:
+            with State(db_path) as st:
+                runner.run(st, cfg, quotas, reviewer)
+        except Exception:
+            log.exception("background run failed")
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def default_missing(state: State, run_id: int) -> dict[str, int] | None:
+    try:
+        from .. import runner
+        return runner.missing(state, run_id)
+    except Exception:  # noqa: BLE001 - runner may be unavailable
+        return None
+
+
+def _form(body: bytes) -> dict[str, list[str]]:
+    return parse_qs(body.decode("utf-8", "replace"))
+
+
+def _one(form: dict, key: str) -> str:
+    return (form.get(key) or [""])[0].strip()
+
+
+def _int(text: str) -> int | None:
+    return int(text) if text.isdigit() else None
+
+
+def _back(path: str, msg: str = "", err: str = "") -> RedirectResponse:
+    q = urlencode({k: v for k, v in (("msg", msg), ("err", err)) if v})
+    return RedirectResponse(path + (f"?{q}" if q else ""), status_code=303)
+
+
+def register(app: FastAPI, templates, db_path, config_path, run_starter=None, missing=None,
+             opener=None) -> None:
+    run_starter = run_starter or default_run_starter
+    missing = missing or default_missing
+    opener = opener or open_file
+
+    def cfg():
+        try:
+            return load_config(config_path or "config.yaml")
+        except Exception as e:
+            raise LibraryError(f"cannot load config: {e}") from e
+
+    def page(request: Request, name: str, ctx: dict):
+        q = request.query_params
+        return templates.TemplateResponse(request, name, {
+            **ctx, "msg": q.get("msg", ""), "err": q.get("err", "")})
+
+    # dashboard ---------------------------------------------------------------
+    @app.get("/dashboard")
+    def dashboard(request: Request):
+        with State(db_path) as st:
+            ids = [r[0] for r in st.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 10")]
+            runs = [{**st.get_run(i), "quotas": st.quota_status(i)} for i in ids]
+            counts = Counter(n["state"] for n in st.all_novels())
+            latest = runs[0] if runs else None
+            short = missing(st, latest["id"]) if latest else None
+        return page(request, "dashboard.html", {
+            "latest": latest, "runs": runs, "counts": sorted(counts.items()),
+            "inbox": counts.get("inbox", 0), "short": short})
+
+    # new run -----------------------------------------------------------------
+    @app.get("/run")
+    def run_form(request: Request):
+        try:
+            c = cfg()
+        except LibraryError as e:
+            return page(request, "run.html", {"categories": {}, "sites": [], "load_error": str(e)})
+        return page(request, "run.html", {
+            "categories": {k: c.default_quota.get(k, 5) for k in c.categories},
+            "sites": sorted(c.sites), "load_error": ""})
+
+    @app.post("/run")
+    async def run_start(request: Request):
+        form = _form(await request.body())
+        quotas = {}
+        for cat in form.get("cat", []):
+            n = _int(_one(form, f"n_{cat}"))
+            if not n:
+                return _back("/run", err=f"enter a whole number above 0 for {cat}")
+            quotas[cat] = n
+        if not quotas:
+            return _back("/run", err="tick at least one category")
+        try:
+            run_starter(db_path, config_path, quotas, form.get("site", []))
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            return _back("/run", err=f"could not start the run: {e}")
+        return _back("/dashboard", msg="run started: " + ", ".join(f"{c} {n}" for c, n in quotas.items()))
+
+    @app.post("/run/topup")
+    async def topup(request: Request):
+        run_id = _int(_one(_form(await request.body()), "run_id"))
+        with State(db_path) as st:
+            short = missing(st, run_id) if run_id else None
+        if not short:
+            return _back("/dashboard", err="nothing to top up")
+        try:
+            run_starter(db_path, config_path, short, [])
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            return _back("/dashboard", err=f"could not start the run: {e}")
+        return _back("/dashboard", msg="top-up run started")
+
+    # inbox -------------------------------------------------------------------
+    def _inbox_ctx(st: State) -> dict:
+        def card(n):
+            scores = st.get_scores(n["id"])
+            return {**n, "score": scores[-1] if scores else None,
+                    "file_name": os.path.basename(n["file_path"] or "")}
+        return {"inbox": [card(n) for n in st.all_novels("inbox")],
+                "discarded": [card(n) for n in st.all_novels("discarded")],
+                "shelves": st.shelves()}
+
+    @app.get("/inbox")
+    def inbox(request: Request):
+        with State(db_path) as st:
+            ctx = _inbox_ctx(st)
+        return page(request, "inbox.html", ctx)
+
+    @app.post("/inbox/action")
+    async def inbox_action(request: Request):
+        form = _form(await request.body())
+        act = _one(form, "action")
+        ids = [i for i in (_int(x) for x in form.get("id", [])) if i is not None]
+        if act not in ("accept", "discard", "open", "undo") or not ids:
+            return _back("/inbox", err="choose an action and at least one book")
+        done, errors = 0, []
+        try:
+            c = cfg()
+            shelf_id = _int(_one(form, "shelf"))
+            if act == "accept" and shelf_id is None:
+                return _back("/inbox", err="choose a shelf (create one under Shelves first)")
+            with State(db_path) as st:
+                for nid in ids:
+                    try:
+                        if act == "accept":
+                            library.accept(st, c, nid, shelf_id)
+                        elif act == "discard":
+                            library.discard(st, c, nid)
+                        elif act == "undo":
+                            library.undo_discard(st, c, nid)
+                        else:
+                            novel = st.get_novel(nid)
+                            if novel is None or not novel["file_path"]:
+                                raise LibraryError("book has no file")
+                            opener(novel["file_path"])
+                        done += 1
+                    except (LibraryError, OSError) as e:
+                        errors.append(str(e))
+        except LibraryError as e:
+            errors.append(str(e))
+        return _back("/inbox", msg=f"{act}: {done} done" if done else "", err="; ".join(errors))
+
+    @app.get("/inbox/delete-discarded")
+    def delete_confirm(request: Request):
+        with State(db_path) as st:
+            files = [n for n in st.all_novels("discarded") if n["file_path"]]
+        return page(request, "delete_discarded.html", {"files": files})
+
+    @app.post("/inbox/delete-discarded")
+    async def delete_discarded(request: Request):
+        if _one(_form(await request.body()), "confirm") != "yes":
+            return _back("/inbox", err="deletion not confirmed")
+        try:
+            with State(db_path) as st:
+                n = library.delete_discarded(st, cfg())
+        except (LibraryError, OSError) as e:
+            return _back("/inbox", err=str(e))
+        return _back("/inbox", msg=f"deleted {n} discarded files")
+
+    # shelves -----------------------------------------------------------------
+    @app.get("/shelves")
+    def shelves(request: Request):
+        with State(db_path) as st:
+            shelf_list = st.shelves()
+            books = st.all_novels("shelved")
+            for s in shelf_list:
+                s["books"] = [b for b in books if b["shelf_id"] == s["id"]]
+        return page(request, "shelves.html", {"shelves": shelf_list})
+
+    async def shelf_op(request: Request, fn) -> RedirectResponse:
+        form = _form(await request.body())
+        try:
+            with State(db_path) as st:
+                msg = fn(st, cfg(), form)
+        except (LibraryError, OSError) as e:
+            return _back("/shelves", err=str(e))
+        return _back("/shelves", msg=msg)
+
+    @app.post("/shelves/create")
+    async def shelf_create(request: Request):
+        def fn(st, c, form):
+            library.create_shelf(st, c, _one(form, "name"))
+            return "shelf created"
+        return await shelf_op(request, fn)
+
+    @app.post("/shelves/{shelf_id}/rename")
+    async def shelf_rename(request: Request, shelf_id: int):
+        def fn(st, c, form):
+            library.rename_shelf(st, c, shelf_id, _one(form, "name"))
+            return "shelf renamed"
+        return await shelf_op(request, fn)
+
+    @app.post("/shelves/{shelf_id}/delete")
+    async def shelf_delete(request: Request, shelf_id: int):
+        def fn(st, c, form):
+            library.delete_shelf(st, c, shelf_id)
+            return "shelf deleted"
+        return await shelf_op(request, fn)
+
+    @app.post("/shelves/move")
+    async def shelf_move(request: Request):
+        def fn(st, c, form):
+            nid, sid = _int(_one(form, "id")), _int(_one(form, "shelf"))
+            if nid is None or sid is None:
+                raise LibraryError("choose a book and a shelf")
+            library.move_book(st, c, nid, sid)
+            return "book moved"
+        return await shelf_op(request, fn)
+
+    # possible duplicates -------------------------------------------------------
+    @app.get("/duplicates")
+    def duplicates(request: Request):
+        with State(db_path) as st:
+            pairs = []
+            for link in st.links("possible"):
+                a, b = st.get_novel(link["novel_a"]), st.get_novel(link["novel_b"])
+                if a and b:
+                    pairs.append({"a": a, "b": b, "score": link["score"]})
+        return page(request, "duplicates.html", {"pairs": pairs})
+
+    @app.post("/duplicates/resolve")
+    async def duplicates_resolve(request: Request):
+        form = _form(await request.body())
+        a, b, answer = _int(_one(form, "a")), _int(_one(form, "b")), _one(form, "answer")
+        if a is None or b is None or answer not in ("same", "different"):
+            return _back("/duplicates", err="invalid answer")
+        try:
+            with State(db_path) as st:
+                if st.get_novel(a) is None or st.get_novel(b) is None:
+                    raise LibraryError("no such novel")
+                st.link_duplicates(a, b, answer)
+                if answer == "same":
+                    newer, older = max(a, b), min(a, b)
+                    novel = st.get_novel(newer)
+                    if novel["state"] == "inbox":
+                        library.discard(st, cfg(), newer)
+                    elif novel["state"] in _NEWER_REJECTABLE:
+                        st.set_state(newer, "rejected", reason=f"duplicate of #{older}")
+        except (LibraryError, OSError) as e:
+            return _back("/duplicates", err=str(e))
+        return _back("/duplicates", msg=f"recorded: {answer}")

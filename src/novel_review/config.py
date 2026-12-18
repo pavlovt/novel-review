@@ -1,0 +1,259 @@
+"""Load and validate config.yaml (PLAN section 4)."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+class ConfigError(ValueError):
+    """Raised with all problems found, one per line."""
+
+
+@dataclass
+class Category:
+    name: str
+    genres: list[str] = field(default_factory=list)
+    keywords: list[str] = field(default_factory=list)
+    describe: str = ""
+
+
+@dataclass
+class Exclude:
+    genres: list[str] = field(default_factory=list)
+    authors: list[str] = field(default_factory=list)
+    urls: list[str] = field(default_factory=list)
+    title_regex: list[str] = field(default_factory=list)
+    keywords: list[str] = field(default_factory=list)
+    rules: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Filters:
+    min_chapters: int = 0
+    status: list[str] = field(default_factory=lambda: ["completed", "ongoing"])
+    max_months_since_update: int | None = None
+    min_bayesian_rating: float = 0.0
+    vote_prior: float = 50
+    default_site_mean: float = 7.0
+    reject_mtl: bool = True
+
+
+@dataclass
+class Review:
+    sample: dict[str, int] = field(default_factory=lambda: {"first": 3, "last": 1})
+    weights: dict[str, float] = field(default_factory=dict)
+    accept_at: float = 7.0
+    reject_at: float = 5.0
+    screen_model: str = "claude-haiku-5-5"
+    borderline_model: str = "claude-opus-5-5"
+    use_batches: bool = True
+
+
+@dataclass
+class Site:
+    adapter: str | None = None
+    preferred: int | None = None
+    rate_limit: float | None = None
+
+
+@dataclass
+class Dedup:
+    fuzzy_title_min: float = 92
+    ask_below: float = 92
+    ask_from: float = 80
+
+
+@dataclass
+class Download:
+    format: str = "epub"
+    library_dir: str = ""
+
+
+@dataclass
+class Search:
+    enabled: bool = False
+    sources_limit: int = 15   # lncrawl --concurrency: how many sources are searched at once
+    per_query_limit: int = 5  # lncrawl --limit: results kept per keyword
+
+
+@dataclass
+class Config:
+    categories: dict[str, Category]
+    exclude: Exclude
+    filters: Filters
+    review: Review
+    sites: dict[str, Site]
+    default_quota: dict[str, int]
+    dedup: Dedup
+    download: Download
+    search: Search = field(default_factory=Search)
+    lncrawl_index: str = ""  # optional path to lncrawl's sources/_index.json
+
+
+def _num(errors: list[str], where: str, value: Any, lo: float, hi: float | None = None) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        errors.append(f"{where}: must be a number")
+    elif value < lo or (hi is not None and value > hi):
+        errors.append(f"{where}: must be between {lo} and {hi if hi is not None else 'infinity'}")
+
+
+def _str_list(errors: list[str], where: str, value: Any) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        errors.append(f"{where}: must be a list of strings")
+        return []
+    return value
+
+
+def _section(errors: list[str], raw: dict, name: str) -> dict:
+    value = raw.get(name)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        errors.append(f"{name}: must be a mapping")
+        return {}
+    return value
+
+
+def _unknown(errors: list[str], where: str, data: dict, allowed: set[str]) -> None:
+    for key in data.keys() - allowed:
+        errors.append(f"{where}: unknown key '{key}'")
+
+
+def _build(cls, data: dict):
+    """Build a dataclass from the keys it knows (unknown ones are reported separately)."""
+    return cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
+
+
+def parse_config(raw: Any) -> Config:
+    """Validate a parsed YAML mapping and build a Config; raise ConfigError on problems."""
+    errors: list[str] = []
+    if not isinstance(raw, dict):
+        raise ConfigError("config must be a YAML mapping")
+
+    categories: dict[str, Category] = {}
+    for name, c in _section(errors, raw, "categories").items():
+        c = c or {}
+        if not isinstance(c, dict):
+            errors.append(f"categories.{name}: must be a mapping")
+            continue
+        _unknown(errors, f"categories.{name}", c, {"genres", "keywords", "describe"})
+        cat = Category(
+            str(name),
+            _str_list(errors, f"categories.{name}.genres", c.get("genres")),
+            _str_list(errors, f"categories.{name}.keywords", c.get("keywords")),
+            str(c.get("describe") or ""),
+        )
+        if not cat.genres and not cat.keywords:
+            errors.append(f"categories.{name}: needs at least one genre or keyword")
+        categories[cat.name] = cat
+    if not categories:
+        errors.append("categories: at least one category is required")
+
+    ex = _section(errors, raw, "exclude")
+    _unknown(errors, "exclude", ex, set(Exclude.__dataclass_fields__))
+    exclude = Exclude(**{k: _str_list(errors, f"exclude.{k}", ex.get(k)) for k in
+                         Exclude.__dataclass_fields__})
+    for pat in exclude.title_regex:
+        try:
+            re.compile(pat)
+        except re.error as e:
+            errors.append(f"exclude.title_regex: bad pattern {pat!r}: {e}")
+
+    fl = _section(errors, raw, "filters")
+    _unknown(errors, "filters", fl, set(Filters.__dataclass_fields__))
+    filters = _build(Filters, fl)
+    _num(errors, "filters.min_chapters", filters.min_chapters, 0)
+    _num(errors, "filters.min_bayesian_rating", filters.min_bayesian_rating, 0, 10)
+    _num(errors, "filters.vote_prior", filters.vote_prior, 0)
+    _num(errors, "filters.default_site_mean", filters.default_site_mean, 0, 10)
+    if filters.max_months_since_update is not None:
+        _num(errors, "filters.max_months_since_update", filters.max_months_since_update, 0)
+    if (not isinstance(filters.status, list) or not filters.status
+            or set(filters.status) - {"completed", "ongoing"}):
+        errors.append("filters.status: must be a non-empty list of completed/ongoing")
+    if not isinstance(filters.reject_mtl, bool):
+        errors.append("filters.reject_mtl: must be true or false")
+
+    rv = _section(errors, raw, "review")
+    _unknown(errors, "review", rv, set(Review.__dataclass_fields__))
+    review = _build(Review, rv)
+    _num(errors, "review.accept_at", review.accept_at, 0, 10)
+    _num(errors, "review.reject_at", review.reject_at, 0, 10)
+    if (isinstance(review.accept_at, (int, float)) and isinstance(review.reject_at, (int, float))
+            and review.reject_at > review.accept_at):
+        errors.append("review: reject_at must not exceed accept_at")
+    if not isinstance(review.weights, dict):
+        errors.append("review.weights: must be a mapping")
+    else:
+        for k, w in review.weights.items():
+            _num(errors, f"review.weights.{k}", w, 0)
+    if not isinstance(review.sample, dict) or not all(
+            isinstance(v, int) and v >= 0 for v in review.sample.values()):
+        errors.append("review.sample: must map first/last to non-negative integers")
+
+    sites: dict[str, Site] = {}
+    for host, s in _section(errors, raw, "sites").items():
+        s = s or {}
+        if not isinstance(s, dict):
+            errors.append(f"sites.{host}: must be a mapping")
+            continue
+        _unknown(errors, f"sites.{host}", s, set(Site.__dataclass_fields__))
+        sites[str(host).lower()] = _build(Site, s)
+        if s.get("preferred") is not None:
+            _num(errors, f"sites.{host}.preferred", s["preferred"], 1)
+        if s.get("rate_limit") is not None:
+            _num(errors, f"sites.{host}.rate_limit", s["rate_limit"], 0.0001)
+
+    quota = _section(errors, raw, "default_quota")
+    for name, n in quota.items():
+        if name not in categories:
+            errors.append(f"default_quota.{name}: not a defined category")
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            errors.append(f"default_quota.{name}: must be a non-negative integer")
+
+    dd = _section(errors, raw, "dedup")
+    _unknown(errors, "dedup", dd, set(Dedup.__dataclass_fields__))
+    dedup = _build(Dedup, dd)
+    for k in Dedup.__dataclass_fields__:
+        _num(errors, f"dedup.{k}", getattr(dedup, k), 0, 100)
+    nums = [dedup.ask_from, dedup.ask_below, dedup.fuzzy_title_min]
+    if (all(isinstance(n, (int, float)) for n in nums)
+            and not dedup.ask_from <= dedup.ask_below <= dedup.fuzzy_title_min):
+        errors.append("dedup: need ask_from <= ask_below <= fuzzy_title_min")
+
+    dl = _section(errors, raw, "download")
+    _unknown(errors, "download", dl, set(Download.__dataclass_fields__))
+    download = _build(Download, dl)
+    if download.format != "epub":
+        errors.append("download.format: only 'epub' is supported")
+
+    sr = _section(errors, raw, "search")
+    _unknown(errors, "search", sr, set(Search.__dataclass_fields__))
+    search = _build(Search, sr)
+    if not isinstance(search.enabled, bool):
+        errors.append("search.enabled: must be true or false")
+    for k in ("sources_limit", "per_query_limit"):
+        v = getattr(search, k)
+        if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 25:
+            errors.append(f"search.{k}: must be an integer between 1 and 25")
+
+    lncrawl_index = raw.get("lncrawl_index") or ""
+    if not isinstance(lncrawl_index, str):
+        errors.append("lncrawl_index: must be a path string")
+        lncrawl_index = ""
+
+    if errors:
+        raise ConfigError("\n".join(errors))
+    return Config(categories, exclude, filters, review, sites, dict(quota), dedup, download,
+                  search=search, lncrawl_index=lncrawl_index)
+
+
+def load_config(path: str | Path = "config.yaml") -> Config:
+    with open(path, encoding="utf-8") as f:
+        return parse_config(yaml.safe_load(f))

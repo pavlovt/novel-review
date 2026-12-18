@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block body %}
+<h1>Dashboard</h1>
+<p>Inbox: <a href="/inbox">{{ inbox }} waiting</a></p>
+<h2>Latest run</h2>
+{% if latest %}
+<p>Run #{{ latest.id }} &middot; {{ latest.status }} &middot; started {{ latest.started }}{% if latest.finished %}, finished {{ latest.finished }}{% endif %}</p>
+<ul>{% for cat, q in latest.quotas.items() %}<li>{{ cat }} {{ q[0] }} / {{ q[1] }}</li>{% endfor %}</ul>
+{% if latest.summary %}<pre>{{ latest.summary }}</pre>{% endif %}
+{% if short %}
+<form method="post" action="/run/topup"><input type="hidden" name="run_id" value="{{ latest.id }}">
+<button type="submit">Top up ({% for c, n in short.items() %}{{ c }} {{ n }}{% if not loop.last %}, {% endif %}{% endfor %})</button></form>
+{% endif %}
+{% else %}<p>No runs yet. <a href="/run">Start one</a>.</p>{% endif %}
+<h2>Recent runs</h2>
+<table><tr><th>#</th><th>Status</th><th>Started</th><th>Progress</th></tr>
+{% for r in runs %}<tr><td>{{ r.id }}</td><td>{{ r.status }}</td><td>{{ r.started }}</td>
+<td>{% for cat, q in r.quotas.items() %}{{ cat }} {{ q[0] }} / {{ q[1] }}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+{% endfor %}</table>
+<h2>Novels per state</h2>
+<table>{% for s, n in counts %}<tr><td><span class="state state-{{ s }}">{{ s }}</span></td><td>{{ n }}</td></tr>
+{% else %}<tr><td>No novels yet.</td></tr>{% endfor %}</table>
+{% endblock %}

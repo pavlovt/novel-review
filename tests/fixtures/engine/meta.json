@@ -1,0 +1,44 @@
+{
+ "domain": "freewebnovel.com",
+ "created_at": 1797553163876,
+ "updated_at": 1797553293056,
+ "title": "Lord Of The Mysteries",
+ "synopsis": "<p>Read Lord of the Mysteries by Cuttlefish That Loves Diving online for free. In the waves of steam and machinery, who could achieve extraordinary? In the fogs of history and darkness, who was...</p>",
+ "cover_url": "https://freewebnovel.com/files/article/image/0/494/494s.jpg",
+ "rtl": false,
+ "language": "en",
+ "chapter_count": 1432,
+ "extra": {
+  "crawler_version": 1797552974
+ },
+ "id": "bee83acc-f325-470d-b7f8-f769b018fcbe",
+ "url": "https://freewebnovel.com/novel/lord-of-the-mysteries",
+ "authors": "",
+ "tags": [
+  "爱潜水的乌贼",
+  "xuanhuan novel",
+  "latest chapter",
+  "lord of the mysteries",
+  "author cuttlefish that loves diving",
+  "novel updates"
+ ],
+ "mtl": false,
+ "manga": false,
+ "volume_count": 15,
+ "popularity": 0,
+ "cover_file": "novels/bee83acc-f325-470d-b7f8-f769b018fcbe/cover.jpg",
+ "cover_available": true,
+ "volumes": [
+  {
+   "updated_at": 1797553293077,
+   "novel_id": "bee83acc-f325-470d-b7f8-f769b018fcbe",
+   "created_at": 1797553293077,
+   "title": "Volume 1",
+   "id": "baa2a7d7-8949-4181-878b-63b614c23e01",
+   "extra": {},
+   "serial": 1,
+   "chapter_count": 100,
+   "chapters": []
+  }
+ ]
+}

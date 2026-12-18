@@ -1,0 +1,65 @@
+"""Discovery adapters, one per site layout (PLAN §2a). Parsers are pure; fetching goes through
+lncrawl-scraper so requests get its pacing and Retry-After handling."""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from urllib.parse import quote, urljoin
+
+from bs4 import BeautifulSoup
+
+from ..filters import Candidate
+from . import freewebnovel, novelfull
+
+
+@dataclass
+class Layout:
+    name: str
+    parse_listing: object   # (html, base_url) -> list[ListItem]
+    parse_novel: object     # (html, url) -> Candidate
+    listing_url: object     # (base_url, genre_or_sort, page) -> str
+
+
+LAYOUTS = {
+    "novelfull": Layout("novelfull", novelfull.parse_listing, novelfull.parse_novel,
+                        novelfull.listing_url),
+    "freewebnovel": Layout("freewebnovel", freewebnovel.parse_listing, freewebnovel.parse_novel,
+                           freewebnovel.listing_url),
+}
+
+
+def soup(html: str) -> BeautifulSoup:
+    return BeautifulSoup(html, "lxml")
+
+
+def make_scraper(base_url: str):
+    from scraper import Scraper
+    return Scraper(origin=base_url)
+
+
+def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
+             limit: int | None = None, scraper=None) -> Iterator[Candidate]:
+    """Yield full candidates for every novel in the given genre listings.
+    `site` is a host such as novelfull.com. Listing order is kept (best first)."""
+    layout = LAYOUTS[adapter]
+    base = f"https://{site}"
+    scraper = scraper or make_scraper(base)
+    n = 0
+    for genre in genres or ["most-popular"]:
+        for page in range(1, pages + 1):
+            html = str(scraper.get_soup(layout.listing_url(base, genre, page)))
+            for item in layout.parse_listing(html, base):
+                yield layout.parse_novel(str(scraper.get_soup(item.url)), item.url)
+                n += 1
+                if limit and n >= limit:
+                    return
+
+
+def fetch_novel(url: str, adapter: str, scraper=None) -> Candidate:
+    """Metadata for one URL whose layout we know (used by `add URL`)."""
+    from urllib.parse import urlsplit
+    scraper = scraper or make_scraper(f"{urlsplit(url).scheme}://{urlsplit(url).netloc}")
+    return LAYOUTS[adapter].parse_novel(str(scraper.get_soup(url)), url)
+
+
+__all__ = ["LAYOUTS", "discover", "fetch_novel", "quote", "urljoin"]

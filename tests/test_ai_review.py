@@ -1,0 +1,130 @@
+from types import SimpleNamespace
+
+import pytest
+
+from novel_review import pipeline
+from novel_review.ai_review import AIError, Reviewer, ReviewResult, ScreenResult, weighted_score
+from novel_review.config import load_config
+from novel_review.heuristics import HeuristicsConfig
+from novel_review.state import State
+from tests.test_heuristics import good
+
+CFG = load_config("config.yaml")
+H = HeuristicsConfig(min_chars=300, min_total_chars=600)
+
+
+def review_result(score, **kw):
+    return ReviewResult(**{k: score for k in
+                           ("category_fit", "prose", "grammar_translation", "pacing",
+                            "characters", "originality")}, reason="r", **kw)
+
+
+class FakeClient:
+    """Answers messages.parse from a queue per model and records the calls."""
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+        self.messages = SimpleNamespace(parse=self.parse)
+
+    def parse(self, **kw):
+        self.calls.append(kw)
+        a = self.answers[kw["model"]].pop(0)
+        if a is None:
+            return SimpleNamespace(parsed_output=None, stop_reason="refusal")
+        return SimpleNamespace(parsed_output=a, stop_reason="end_turn")
+
+
+def test_weighted_score():
+    assert weighted_score({"a": 10, "b": 0}, {"a": 3, "b": 1}) == 7.5
+    assert weighted_score({"a": 4, "b": 8}, {}) == 6
+
+
+def test_haiku_accepts_without_opus_and_caches_prompt():
+    c = FakeClient({"claude-haiku-5-5": [review_result(8)]})
+    v = Reviewer(c, CFG).review("T", "fantasy", ["ch1"])
+    assert v.decision == "accept" and len(v.results) == 1 and len(c.calls) == 1
+    assert c.calls[0]["system"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_haiku_rejects_clear_failure_without_opus():
+    c = FakeClient({"claude-haiku-5-5": [review_result(3)]})
+    assert Reviewer(c, CFG).review("T", "fantasy", ["ch1"]).decision == "reject"
+    assert len(c.calls) == 1
+
+
+def test_borderline_goes_to_opus_which_decides():
+    c = FakeClient({"claude-haiku-5-5": [review_result(6)], "claude-opus-5-5": [review_result(8)]})
+    v = Reviewer(c, CFG).review("T", "fantasy", ["ch1"])
+    assert v.decision == "accept" and v.model == "claude-opus-5-5" and len(v.results) == 2
+    c = FakeClient({"claude-haiku-5-5": [review_result(6)], "claude-opus-5-5": [review_result(4)]})
+    assert Reviewer(c, CFG).review("T", "fantasy", ["ch1"]).decision == "reject"
+
+
+def test_unsure_exclusion_escalates_and_exclusion_hit_rejects():
+    c = FakeClient({"claude-haiku-5-5": [review_result(9, unsure_exclusions=True)],
+                    "claude-opus-5-5": [review_result(9, exclusions_hit=["romance-heavy"])]})
+    v = Reviewer(c, CFG).review("T", "fantasy", ["ch1"])
+    assert v.decision == "reject" and "romance-heavy" in v.reason
+
+
+def test_refusal_raises():
+    with pytest.raises(AIError):
+        Reviewer(FakeClient({"claude-haiku-5-5": [None]}), CFG).review("T", "fantasy", ["x"])
+
+
+# --- pipeline ---------------------------------------------------------------------------
+def chapters():
+    return [SimpleNamespace(text=good(0)), SimpleNamespace(text=good(1))]
+
+
+def novel(state, **kw):
+    f = {"url": "https://novelfull.com/x.html", "site": "novelfull.com", "title": "A Good Tale",
+         "author": "Au", "synopsis": "A hero rises.", "genres": ["Fantasy"], "chapters": 300,
+         "rating": 8.8, "votes": 500, "rating_scale": 10, "status": "ongoing"}
+    return state.add_novel(**{**f, **kw})
+
+
+def run(tmp_path, answers, **kw):
+    s = State(tmp_path / "t.db")
+    nid = novel(s, **kw)
+    client = FakeClient(answers)
+    calls = []
+    def sample(url, first, last):
+        calls.append(url)
+        return None, chapters()
+    out = pipeline.review_novel(s, nid, "fantasy", CFG, Reviewer(client, CFG), sample, H)
+    return s, nid, out, client, calls
+
+
+FIT = ScreenResult(fits_category=True, reason="ok")
+
+
+def test_pipeline_approves_and_stores_scores(tmp_path):
+    s, nid, out, _, calls = run(tmp_path, {"claude-haiku-5-5": [FIT, review_result(8)]})
+    assert out == "approved" and s.get_novel(nid)["state"] == "approved"
+    assert s.get_scores(nid)[0]["total"] == 8 and calls
+    assert s.get_stage(nid, "stage5")["verdict"] == "pass"
+
+
+def test_pipeline_stage1_reject_spends_no_ai_and_no_download(tmp_path):
+    _, _, out, client, calls = run(tmp_path, {}, genres=["Harem"])
+    assert out == "rejected" and not client.calls and not calls
+
+
+def test_pipeline_synopsis_screen_rejects_before_download(tmp_path):
+    bad = ScreenResult(fits_category=False, reason="romance")
+    _, _, out, _, calls = run(tmp_path, {"claude-haiku-5-5": [bad]})
+    assert out == "rejected" and not calls
+
+
+def test_pipeline_text_check_rejects_before_ai_review(tmp_path):
+    s = State(tmp_path / "t.db")
+    nid = novel(s)
+    client = FakeClient({"claude-haiku-5-5": [FIT]})
+    junk = lambda url, first, last: (None, [SimpleNamespace(text="")])
+    out = pipeline.review_novel(s, nid, "fantasy", CFG, Reviewer(client, CFG), junk, H)
+    assert out == "rejected" and len(client.calls) == 1
+
+
+def test_pipeline_ai_unavailable_leaves_candidate(tmp_path):
+    s, nid, out, _, _ = run(tmp_path, {"claude-haiku-5-5": [None]})
+    assert out == "candidate" and s.get_novel(nid)["state"] == "candidate"

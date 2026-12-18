@@ -1,0 +1,246 @@
+"""A run (PLAN 3a, stage 6): fill each category's quota, best-rated candidates first, spending AI
+money only on novels that are not duplicates. Idempotent and resumable: states rejected, inbox,
+shelved, discarded and downloaded are never reviewed or downloaded again, and an 'approved' novel
+without a file is downloaded without a new review."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import discovery, engine, library
+from .config import Config
+from .dedup import check_duplicate, normalize_url, pick_preferred
+from .discovery import lncrawl_search
+from .filters import Candidate, bayesian_rating, matching_categories
+from .pipeline import review_novel
+from .sources_index import SourceIndex, host_of
+from .state import State
+
+_FIELDS = ("title", "author", "alt_names", "synopsis", "genres", "tags", "status", "chapters",
+           "rating", "votes", "rating_scale")
+_TAKEN = ("inbox", "shelved", "downloaded", "discarded")
+_DONE = ("rejected", *_TAKEN)
+
+
+class RunLocked(RuntimeError):
+    """Another run holds the lock file."""
+
+
+@dataclass
+class RunSummary:
+    run_id: int
+    quotas: dict[str, tuple[int, int]] = field(default_factory=dict)   # category -> (got, wanted)
+    rejections: dict[str, Counter] = field(default_factory=dict)       # category -> reason counts
+    downloaded: list[str] = field(default_factory=list)
+    duplicates: int = 0
+    held: int = 0
+    errors: list[str] = field(default_factory=list)
+
+    def text(self) -> str:
+        lines = []
+        for cat, (got, wanted) in self.quotas.items():
+            line = f"{cat}: got {got} of {wanted}" if got >= wanted else f"{cat}: found {got} of {wanted}"
+            if got < wanted and self.rejections.get(cat):
+                top = ", ".join(f"{r} x{n}" for r, n in self.rejections[cat].most_common(3))
+                line += f" (main rejection reasons: {top})"
+            lines.append(line)
+        if self.duplicates:
+            lines.append(f"{self.duplicates} duplicates skipped")
+        if self.held:
+            lines.append(f"{self.held} held (possible duplicate or AI unavailable)")
+        lines += [f"error: {e}" for e in self.errors]
+        return "\n".join(lines)
+
+
+def missing(state: State, run_id: int) -> dict[str, int]:
+    """Category -> how many books the run is short of (for a 'top up' run)."""
+    return {c: w - g for c, (g, w) in state.quota_status(run_id).items() if g < w}
+
+
+def _acquire(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        raise RunLocked(f"another run is in progress (lock file {path}); if none is, delete it") from None
+    with os.fdopen(fd, "w") as f:
+        f.write(str(os.getpid()))
+
+
+def _store(state: State, c: Candidate) -> int:
+    return state.add_novel(url=normalize_url(c.url), site=c.site, **{k: getattr(c, k) for k in _FIELDS})
+
+
+def _reason_key(row: dict) -> str:
+    stage, _, rest = (row.get("reason") or "unknown").partition(": ")
+    first = rest.split("; ")[0] if rest else stage
+    first = re.sub(r"\d+(\.\d+)?", "N", first)
+    return f"{stage}: {first}"[:80]
+
+
+def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
+        discover_fn: Callable = discovery.discover, sample_fn: Callable = engine.sample,
+        download_fn: Callable = engine.download, hcfg=None, lock_path: str | Path | None = None,
+        pages: int = 2, limit: int | None = 30, sites: list[str] | None = None,
+        search_fn: Callable = lncrawl_search.search_candidates) -> RunSummary:
+    unknown = [c for c in quotas if c not in cfg.categories]
+    if unknown:
+        raise ValueError(f"unknown categories: {', '.join(unknown)}")
+    lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
+    _acquire(lock)
+    try:
+        return _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
+                    pages, limit, sites, search_fn)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg, pages, limit, sites=None,
+         search_fn=lncrawl_search.search_candidates):
+    run_id = state.start_run(quotas)
+    sm = RunSummary(run_id)
+    this_run: set[int] = set()
+    order = [c for c in cfg.categories if c in quotas]
+    only = {host_of(h) for h in sites} if sites else None
+    index = None
+    if cfg.search.enabled:
+        try:
+            index = SourceIndex.load(cfg.lncrawl_index or Path.home() / ".lncrawl" / "sources" / "_index.json")
+        except (OSError, ValueError) as e:
+            sm.errors.append(f"search: no lncrawl source index ({e}); mirrors are not filtered")
+
+    def needs(cat):
+        got, wanted = state.quota_status(run_id)[cat]
+        return got < wanted
+
+    def err(nid, stage, e):
+        msg = f"#{nid} {stage}: {e}"
+        sm.errors.append(msg)
+        state.set_stage(nid, "error", "hold", msg)
+
+    def fetch(nid, cat):
+        """Stage 6 for an approved novel: re-check duplicates, download, move to the inbox."""
+        row = state.get_novel(nid)
+        cand = Candidate.from_row(row)
+        taken = [Candidate.from_row(r) for r in state.all_novels() if r["state"] in _TAKEN]
+        v = check_duplicate(cand, taken, cfg.dedup, state.decided_pairs())
+        if v.kind != "new":
+            other = state.find_by_url(normalize_url(v.match.url))
+            if v.kind == "duplicate":
+                state.set_stage(nid, "dedup", "reject", v.reason)
+                state.set_state(nid, "rejected", f"duplicate of #{other['id']}: {v.reason}")
+                sm.duplicates += 1
+            else:
+                state.link_duplicates(nid, other["id"], "possible", v.score)
+                state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}")
+                sm.held += 1
+            return
+        tmp = library.inbox_dir(cfg) / f".tmp-{nid}"
+        try:
+            site = cfg.sites.get(row["site"])
+            url = row["url"] if "://" in row["url"] else "https://" + row["url"]  # stored normalised
+            path = download_fn(url, tmp, rate_limit=site.rate_limit if site else None)
+            library.add_to_inbox(state, cfg, nid, path)
+        except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+            err(nid, "download", e)
+            return
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        state.add_to_quota(run_id, cat)
+        sm.downloaded.append(row["title"])
+
+    def consider(c: Candidate, cat: str):
+        nid = _store(state, c)
+        row = state.get_novel(nid)
+        if row["state"] in _DONE:
+            return
+        if row["state"] == "approved":
+            if not row["file_path"]:
+                fetch(nid, cat)
+            return
+        cands = matching_categories(Candidate.from_row(row), cfg)
+        if cands and cat not in cands:
+            return  # belongs to another category; considered when that one is processed
+        # stage 1 duplicate check, before any AI money is spent
+        me = Candidate.from_row(row)
+        known = [Candidate.from_row(r) for r in state.all_novels()
+                 if r["id"] != nid and (state.get_stage(r["id"], "dedup") or {}).get("verdict") != "reject"]
+        v = check_duplicate(me, known, cfg.dedup, state.decided_pairs())
+        if v.kind == "duplicate":
+            other = state.find_by_url(normalize_url(v.match.url))
+            if (other["id"] in this_run and other["state"] == "candidate"
+                    and pick_preferred(me, v.match, cfg.sites) is me):
+                state.set_stage(other["id"], "dedup", "reject", f"better copy #{nid}")
+                state.set_state(other["id"], "rejected", f"duplicate of #{nid}: preferred site")
+            else:
+                state.set_stage(nid, "dedup", "reject", v.reason)
+                state.set_state(nid, "rejected", f"duplicate of #{other['id']}: {v.reason}")
+                sm.duplicates += 1
+                return
+        elif v.kind == "uncertain":
+            other = state.find_by_url(normalize_url(v.match.url))
+            state.link_duplicates(nid, other["id"], "possible", v.score)
+            state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}: {v.reason}")
+            sm.held += 1
+            return
+        this_run.add(nid)
+        try:
+            out = review_novel(state, nid, cat, cfg, reviewer, sample_fn, hcfg)
+        except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+            err(nid, "review", e)
+            return
+        if out == "rejected":
+            sm.rejections.setdefault(cat, Counter())[_reason_key(state.get_novel(nid))] += 1
+        elif out == "approved":
+            fetch(nid, cat)
+        else:
+            sm.held += 1
+
+    for cat in order:
+        # approved earlier but never downloaded: no new review
+        for r in state.all_novels("approved"):
+            if needs(cat) and not r["file_path"] and cat in matching_categories(Candidate.from_row(r), cfg):
+                fetch(r["id"], cat)
+        if not needs(cat):
+            continue
+        found: list[Candidate] = []
+        for host, site in cfg.sites.items():
+            if not site.adapter or (only is not None and host_of(host) not in only):
+                continue
+            try:
+                found += discover_fn(host, site.adapter, cfg.categories[cat].genres,
+                                     pages=pages, limit=limit)
+            except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+                sm.errors.append(f"discovery {host}: {e}")
+
+        if cfg.search.enabled and only is None:
+            for kw in cfg.categories[cat].keywords:
+                try:
+                    found += search_fn(kw, index=index, limit=cfg.search.per_query_limit,
+                                       concurrency=cfg.search.sources_limit)
+                except Exception as e:  # noqa: BLE001 - a failed search must not stop the run
+                    sm.errors.append(f"search {kw!r}: {e}")
+
+        def best(c: Candidate) -> float:
+            if c.rating is None or c.votes is None:
+                return -1.0
+            return bayesian_rating(c.rating, c.votes, c.rating_scale,
+                                   cfg.filters.default_site_mean, cfg.filters.vote_prior)
+
+        for c in sorted(found, key=best, reverse=True):
+            if not needs(cat):
+                break
+            try:
+                consider(c, cat)
+            except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+                sm.errors.append(f"{c.url}: {e}")
+
+    sm.quotas = state.quota_status(run_id)
+    short = any(g < w for g, w in sm.quotas.values())
+    state.finish_run(run_id, "short" if short else "finished", sm.text())
+    return sm

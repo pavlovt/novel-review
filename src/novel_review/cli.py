@@ -1,0 +1,138 @@
+"""Command line: discover and add (phase 2). Later phases add run, review, serve, ..."""
+from __future__ import annotations
+
+import argparse
+import sys
+
+from . import discovery
+from .adding import adapter_for, queue_url, store
+from .config import load_config
+from .dedup import normalize_url
+from .filters import stage1
+from .state import State
+
+_store, _adapter_for = store, adapter_for
+
+
+def cmd_discover(args, cfg) -> int:
+    cat = cfg.categories.get(args.category)
+    if cat is None:
+        print(f"unknown category {args.category!r}; known: {', '.join(cfg.categories)}")
+        return 2
+    sites = [(h, s.adapter) for h, s in cfg.sites.items() if s.adapter]
+    if args.site:
+        sites = [x for x in sites if x[0] == args.site]
+    with State(args.db) as state:
+        for host, adapter in sites:
+            print(f"== {host} ({adapter}) genres: {', '.join(cat.genres) or 'most-popular'}")
+            for c in discovery.discover(host, adapter, cat.genres, pages=args.pages,
+                                        limit=args.limit):
+                _store(state, c)
+                verdict = stage1(c, cfg)
+                rating = f"{c.rating}/{c.rating_scale:g} ({c.votes} votes)" if c.rating else "no rating"
+                flag = "ok" if verdict.passed else "reject: " + "; ".join(verdict.reasons)
+                print(f"{c.title} | {rating} | {', '.join(c.genres)} | {c.chapters} ch | {flag}")
+    return 0
+
+
+def cmd_add(args, cfg) -> int:
+    with State(args.db) as state:
+        nid, c = queue_url(state, cfg, args.url)
+    print(f"queued #{nid}: {c.title}")
+    return 0
+
+
+def cmd_serve(args, cfg) -> int:
+    import uvicorn
+
+    from .web import create_app
+    uvicorn.run(create_app(args.db, args.config), host=args.host, port=args.port)
+    return 0
+
+
+def cmd_review(args, cfg) -> int:
+    import anthropic
+
+    from . import pipeline
+    from .ai_review import Reviewer
+    with State(args.db) as state:
+        row = state.find_by_url(normalize_url(args.url))
+        if row is None:
+            print("unknown URL; queue it first with `novel-review add URL`")
+            return 2
+        out = pipeline.review_novel(state, row["id"], args.category, cfg,
+                                    Reviewer(anthropic.Anthropic(), cfg))
+        print(f"{row['title']}: {out} ({state.get_novel(row['id'])['reason']})")
+    return 0
+
+
+def cmd_run(args, cfg) -> int:
+    import anthropic
+
+    from . import runner
+    from .ai_review import Reviewer
+    quotas = dict(cfg.default_quota)
+    if args.want:
+        quotas = {}
+        for w in args.want:
+            cat, _, n = w.partition("=")
+            if not n.isdigit():
+                print(f"--want expects category=number, got {w!r}")
+                return 2
+            quotas[cat] = int(n)
+    with State(args.db) as state:
+        try:
+            summary = runner.run(state, cfg, quotas, Reviewer(anthropic.Anthropic(), cfg),
+                                sites=args.site or None)
+        except (runner.RunLocked, ValueError) as e:
+            print(e)
+            return 2
+    print(summary.text())
+    return 0
+
+
+def cmd_import_library(args, cfg) -> int:
+    from . import library
+    with State(args.db) as state:
+        imported, skipped = library.import_library(state, cfg, args.dir)
+    print(f"imported {imported}, skipped {skipped}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="novel-review")
+    p.add_argument("--config", default="config.yaml")
+    p.add_argument("--db", default="novel_review.db")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("discover", help="list candidates for a category")
+    d.add_argument("--category", required=True)
+    d.add_argument("--site")
+    d.add_argument("--pages", type=int, default=1)
+    d.add_argument("--limit", type=int, default=10)
+    d.set_defaults(fn=cmd_discover)
+    a = sub.add_parser("add", help="queue any lncrawl-supported novel URL")
+    a.add_argument("url")
+    a.set_defaults(fn=cmd_add)
+    sv = sub.add_parser("serve", help="start the review web UI")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8000)
+    sv.set_defaults(fn=cmd_serve)
+    r = sub.add_parser("review", help="run stages 1-5 on a queued URL (needs ANTHROPIC_API_KEY)")
+    r.add_argument("url")
+    r.add_argument("--category", required=True)
+    r.set_defaults(fn=cmd_review)
+    ru = sub.add_parser("run", help="fill category quotas: review, then download (needs ANTHROPIC_API_KEY)")
+    ru.add_argument("--want", action="append", metavar="CATEGORY=N",
+                    help="quota per category (repeatable); default: default_quota from config")
+    ru.add_argument("--site", action="append", metavar="HOST",
+                    help="only discover on this host (repeatable); also skips keyword search")
+    ru.set_defaults(fn=cmd_run)
+    im = sub.add_parser("import-library", help="register existing EPUBs so they count as duplicates")
+    im.add_argument("dir")
+    im.set_defaults(fn=cmd_import_library)
+    args = p.parse_args(argv)
+    return args.fn(args, load_config(args.config))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

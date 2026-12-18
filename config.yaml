@@ -1,0 +1,64 @@
+categories:
+  apocalypse:
+    genres: []                                   # no such genre on either site
+    keywords: [apocalypse, post-apocalyptic, doomsday, zombie, end of the world, cataclysm]
+    describe: "Set during or after a civilisation-ending event."   # used by the AI
+  fantasy:
+    genres: [Fantasy, Xianxia, Xuanhuan, Wuxia]
+    keywords: []
+    describe: "Fantasy setting: magic, cultivation, other worlds."
+  sci-fi:
+    genres: [Sci-fi]
+    keywords: [space, cyberpunk, interstellar]
+    describe: "Science fiction."
+
+exclude:
+  genres: [Harem, Smut, Yaoi, Shounen Ai]        # stage 1, free
+  authors: []
+  urls: []
+  title_regex: []
+  keywords: []                                   # stage 2 on title + synopsis, free
+  rules:                                         # stage 2 + 5, checked by AI
+    - "Protagonist is reincarnated as a villainess"
+    - "Most of the plot is romance rather than the main genre"
+
+filters:
+  min_chapters: 50
+  status: [completed, ongoing]
+  max_months_since_update: 12                    # ongoing only
+  min_bayesian_rating: 7.0                       # 0-10 scale
+  vote_prior: 50                                 # m in the Bayesian average
+  default_site_mean: 7.0                         # C when a site's mean is unknown
+  reject_mtl: true
+
+review:
+  sample: {first: 3, last: 1}
+  weights: {category_fit: 2, prose: 1.5, grammar_translation: 1.5, pacing: 1, characters: 1, originality: 1}
+  accept_at: 7.0
+  reject_at: 5.0
+  screen_model: claude-haiku-5-5
+  borderline_model: claude-opus-5-5
+  use_batches: true
+
+sites:
+  novelfull.com:      {adapter: novelfull,    preferred: 1}
+  freewebnovel.com:   {adapter: freewebnovel, preferred: 2}
+  # sister sites, enable after checking: novelbin.com: {adapter: novelfull}
+  alphapolis.co.jp:   {rate_limit: 0.07}         # about 1 req / 15 s, from WebToEpub's table
+
+# Route (b): keyword search through lncrawl for each category keyword (no rating signal).
+# search: {enabled: false, sources_limit: 15, per_query_limit: 5}
+
+default_quota:                                   # used by scheduled runs; the UI/CLI can override
+  fantasy: 5
+  apocalypse: 3
+  sci-fi: 3
+
+dedup:
+  fuzzy_title_min: 92                            # 0-100, rapidfuzz
+  ask_below: 92                                  # similar but not certain -> "possible duplicate"
+  ask_from: 80
+
+download:
+  format: epub
+  library_dir: D:/Books/novels                   # _inbox/, _discarded/, and one folder per shelf

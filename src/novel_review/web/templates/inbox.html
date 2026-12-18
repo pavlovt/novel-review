@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Inbox{% endblock %}
+{% block body %}
+<h1>Review inbox ({{ inbox|length }})</h1>
+{% macro shelf_select(form_id) %}
+<select name="shelf"{% if form_id %} form="{{ form_id }}"{% endif %}>
+{% for s in shelves %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}</select>
+{% endmacro %}
+{% if inbox %}
+<form id="bulk" method="post" action="/inbox/action" class="filters">
+  <strong>Selected:</strong> {{ shelf_select(none) }}
+  <button name="action" value="accept">Accept onto shelf</button>
+  <button name="action" value="discard">Discard</button>
+</form>
+{% endif %}
+{% for n in inbox %}
+<div class="card">
+  <input type="checkbox" name="id" value="{{ n.id }}" form="bulk">
+  <a href="/novel/{{ n.id }}">{{ n.title }}</a> &middot; {{ n.site }}
+  {% if n.score %}&middot; AI {{ n.score.total }}: {{ n.score.reason }}{% endif %}
+  <br><small>{{ n.file_name }}</small>
+  <form method="post" action="/inbox/action" class="actions">
+    <input type="hidden" name="id" value="{{ n.id }}">
+    {{ shelf_select(none) }}
+    <button name="action" value="accept">Accept</button>
+    <button name="action" value="discard">Discard</button>
+    <button name="action" value="open">Open</button>
+  </form>
+</div>
+{% else %}<p>The inbox is empty.</p>{% endfor %}
+<h2>Discarded ({{ discarded|length }})</h2>
+<table>
+{% for n in discarded %}<tr><td><a href="/novel/{{ n.id }}">{{ n.title }}</a></td><td>{{ n.file_name or "file deleted" }}</td>
+<td><form method="post" action="/inbox/action" class="actions"><input type="hidden" name="id" value="{{ n.id }}">
+<button name="action" value="undo"{% if not n.file_name %} disabled{% endif %}>Undo</button></form></td></tr>
+{% else %}<tr><td>Nothing discarded.</td></tr>{% endfor %}
+</table>
+<p><a href="/inbox/delete-discarded">Delete discarded files...</a></p>
+{% endblock %}

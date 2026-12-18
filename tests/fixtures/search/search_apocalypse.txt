@@ -1,0 +1,35 @@
+Exhausted('no detection layer for https://fuyu-novel.my.id/?s=apocalypse: gave up after 1 attempts; transport failure (DNSError) [stop: gave up after 1 attempts; transport failure (DNSError)]')
+Exhausted('no detection layer for https://lightnovelfr.com/?s=apocalypse: gave up after 1 attempts; transport failure (CertificateVerifyError) [stop: gave up after 1 attempts; transport failure (CertificateVerifyError)]')
+HTTPError('500 Server Error:  for url: https://wbnovel.com/?s=apocalypse&post_type=wp-manga&op=&author=&artist=&release=&adult=')
+Exhausted('L9 Managed JavaScript challenge for https://f-w-o.com/?s=apocalypse&post_type=wp-manga&op=&author=&artist=&release=&adult=: gave up after 1 attempts; challenge served with 403 [stop: gave up after 1 attempts; challenge served with 403]')
+Exhausted('no detection layer for https://www.lightnovelpub.org/api/search/?q=apocalypse&search_type=title: gave up after 1 attempts; transport failure (DNSError) [stop: gave up after 1 attempts; transport failure (DNSError)]')
+Exhausted('L12 Super Bot Fight Mode for https://vipnovel.com/?s=apocalypse&post_type=wp-manga&op=&author=&artist=&release=&adult=: gave up after 1 attempts; scored as automated [stop: gave up after 1 attempts; scored as automated]')
+Exhausted('no detection layer for https://www.webnovelover.com/?s=apocalypse&post_type=wp-manga&op=&author=&artist=&release=&adult=: gave up after 1 attempts; transport failure (Timeout) [stop: gave up after 1 attempts; transport failure (Timeout)]')
+Exhausted('no detection layer for https://novelfire.net/search?keyword=apocalypse&type=title: gave up after 1 attempts; upstream error (HTTP 522) [stop: gave up after 1 attempts; upstream error (HTTP 522)]')
+Exhausted('no detection layer for https://wondernovels.com/?s=apocalypse&post_type=wp-manga&op=&author=&artist=&release=&adult=: gave up after 1 attempts; upstream error (HTTP 522) [stop: gave up after 1 attempts; upstream error (HTTP 522)]')
+📖 Infinite Mana In The Apocalypse  (4 results)
+  ➡ https://novelbuddy.com/titles/1yDEWp8m-infinite-mana-in-the-apocalypse
+    ongoing
+  ➡ https://novelbuddy.io/titles/1yDEWp8m-infinite-mana-in-the-apocalypse
+    ongoing
+  ➡ https://novelbuddy.me/titles/1yDEWp8m-infinite-mana-in-the-apocalypse
+    ongoing
+  ➡ https://novelfrance.fr/api/novels/infinite-mana-in-the-apocalypse
+
+📖 Hiding a House in the Apocalypse  (4 results)
+  ➡ https://novelbuddy.com/titles/RDxR1e81-hiding-a-house-in-the-apocalypse
+    ongoing
+  ➡ https://novelbuddy.io/titles/RDxR1e81-hiding-a-house-in-the-apocalypse
+    ongoing
+  ➡ https://novelbuddy.me/titles/RDxR1e81-hiding-a-house-in-the-apocalypse
+    ongoing
+  ➡ https://novelfrance.fr/api/novels/hiding-a-house-in-the-apocalypse
+
+📖 MTL-Apocalypse  (3 results)
+  ➡ https://novelbuddy.com/titles/k27wwpQ2-mtl-apocalypse
+    completed
+  ➡ https://novelbuddy.io/titles/k27wwpQ2-mtl-apocalypse
+    completed
+  ➡ https://novelbuddy.me/titles/k27wwpQ2-mtl-apocalypse
+    completed
+

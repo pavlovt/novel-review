@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}{{ novel.title }}{% endblock %}
+{% block body %}
+<h1>{{ novel.title }}</h1>
+<p><span class="state state-{{ novel.state }}">{{ novel.state }}</span>
+  {% if novel.reason %}{{ novel.reason }}{% endif %}</p>
+<div class="actions">
+{% for act, label in [("approve", "Approve"), ("reject", "Reject"), ("re-review", "Re-review")] %}
+  <form method="post" action="/novel/{{ novel.id }}/action">
+    <input type="hidden" name="action" value="{{ act }}"><button type="submit">{{ label }}</button>
+  </form>
+{% endfor %}
+</div>
+<h2>Metadata</h2>
+<dl>
+  <dt>Site</dt><dd>{{ novel.site }}</dd>
+  <dt>URL</dt><dd>{{ novel.url }}</dd>
+  <dt>Author</dt><dd>{{ novel.author or "" }}</dd>
+  <dt>Status</dt><dd>{{ novel.status or "" }}</dd>
+  <dt>Chapters</dt><dd>{{ novel.chapters if novel.chapters is not none else "" }}</dd>
+  <dt>Rating</dt><dd>{% if novel.rating %}{{ novel.rating }} / {{ novel.rating_scale }} ({{ novel.votes }} votes){% endif %}</dd>
+  <dt>Genres</dt><dd>{{ novel.genres | join(", ") }}</dd>
+  <dt>Tags</dt><dd>{{ novel.tags | join(", ") }}</dd>
+</dl>
+<h2>Synopsis</h2>
+<p>{{ novel.synopsis or "" }}</p>
+<h2>Stage results</h2>
+<table><tr><th>Stage</th><th>Verdict</th><th>Reason</th></tr>
+{% for s in stages %}<tr><td>{{ s.stage }}</td><td>{{ s.verdict }}</td><td>{{ s.reason }}</td></tr>
+{% else %}<tr><td colspan="3">None.</td></tr>{% endfor %}
+</table>
+<h2>AI scores</h2>
+<table><tr><th>Model</th><th>Total</th><th>Criteria</th><th>Reason</th></tr>
+{% for s in scores %}<tr><td>{{ s.model }}</td><td>{{ s.total }}</td>
+  <td>{% for k, v in s.criteria.items() %}{{ k }}: {{ v }}<br>{% endfor %}</td><td>{{ s.reason }}</td></tr>
+{% else %}<tr><td colspan="4">None.</td></tr>{% endfor %}
+</table>
+<h2>Decisions</h2>
+<table><tr><th>When</th><th>Decision</th><th>AI total</th></tr>
+{% for d in decisions %}<tr><td>{{ d.ts }}</td><td>{{ d.decision }}</td><td>{{ d.ai_total if d.ai_total is not none else "" }}</td></tr>
+{% else %}<tr><td colspan="3">None.</td></tr>{% endfor %}
+</table>
+{% endblock %}

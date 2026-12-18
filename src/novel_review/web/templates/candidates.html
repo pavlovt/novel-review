@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Candidates{% endblock %}
+{% block body %}
+<h1>Candidates</h1>
+<form class="filters" method="get" action="/">
+  <select name="state"><option value="">any state</option>
+    {% for s in states %}<option value="{{ s }}" {% if s == f_state %}selected{% endif %}>{{ s }}</option>{% endfor %}
+  </select>
+  <select name="site"><option value="">any site</option>
+    {% for s in sites %}<option value="{{ s }}" {% if s == f_site %}selected{% endif %}>{{ s }}</option>{% endfor %}
+  </select>
+  <input type="search" name="q" value="{{ q }}" placeholder="title">
+  <button type="submit">Filter</button>
+</form>
+<table>
+<tr><th>Title</th><th>Site</th><th>State</th><th>Why</th></tr>
+{% for n in novels %}
+<tr>
+  <td><a href="/novel/{{ n.id }}">{{ n.title }}</a></td>
+  <td>{{ n.site }}</td>
+  <td><span class="state state-{{ n.state }}">{{ n.state }}</span></td>
+  <td>{{ n.stage_reason or n.reason or "" }}</td>
+</tr>
+{% else %}
+<tr><td colspan="4">No novels match.</td></tr>
+{% endfor %}
+</table>
+{% endblock %}

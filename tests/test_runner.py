@@ -1,0 +1,170 @@
+from types import SimpleNamespace
+
+import pytest
+
+from novel_review import library, runner
+from novel_review.ai_review import ScreenResult, Verdict
+from novel_review.config import Site, load_config
+from novel_review.filters import Candidate
+from novel_review.heuristics import HeuristicsConfig
+from novel_review.state import State
+from tests.test_heuristics import good
+
+H = HeuristicsConfig(min_chars=300, min_total_chars=600)
+
+FANTASY = ["Dragon Throne Saga", "Silver Moon Cultivator", "Iron Mountain Sect",
+           "Ember Crown Chronicle", "Jade Lotus Path"]
+SCIFI = ["Orbital Salvage Crew", "Quantum Garden Logs", "Nebula Courier Run"]
+
+
+def cand(title, genre, rating=9.0, host="novelfull.com", **kw):
+    slug = title.lower().replace(" ", "-")
+    return Candidate(url=f"https://{host}/{slug}.html", title=title, author=f"Writer of {slug}",
+                     genres=[genre], status="completed", chapters=200, rating=rating, votes=500,
+                     synopsis=f"A story called {title}.", **kw)
+
+
+class FakeReviewer:
+    def __init__(self, reject=()):
+        self.reject, self.screened, self.reviewed = set(reject), [], []
+
+    def screen(self, title, synopsis, category):
+        self.screened.append(title)
+        return ScreenResult(fits_category=True, reason="ok")
+
+    def review(self, title, category, chapters):
+        self.reviewed.append(title)
+        if title in self.reject:
+            return Verdict("reject", 3.0, "fake", "weak prose")
+        return Verdict("accept", 8.0, "fake", "good")
+
+
+class World:
+    def __init__(self, tmp_path, books):
+        self.cfg = load_config("config.yaml")
+        self.cfg.download.library_dir = str(tmp_path / "lib")
+        self.cfg.sites = {"novelfull.com": Site(adapter="novelfull")}
+        self.books, self.downloads = books, []
+        self.state = State(tmp_path / "s.db")
+        self.lock = tmp_path / "run.lock"
+
+    def discover(self, host, adapter, genres, pages=1, limit=None):
+        return [c for c in self.books if set(c.genres) & set(genres)]
+
+    def sample(self, url, first=3, last=1):
+        return None, [SimpleNamespace(text=good(0)), SimpleNamespace(text=good(1))]
+
+    def download(self, url, out_dir, rate_limit=None):
+        self.downloads.append(url)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        f = out_dir / "book.epub"
+        f.write_bytes(b"epub")
+        return f
+
+    def run(self, quotas, reviewer, **kw):
+        return runner.run(self.state, self.cfg, quotas, reviewer, discover_fn=kw.pop("discover", self.discover),
+                          sample_fn=self.sample, download_fn=kw.pop("download", self.download),
+                          hcfg=H, lock_path=self.lock, **kw)
+
+
+@pytest.fixture
+def world(tmp_path):
+    books = [cand(t, "Fantasy", 9.5 - i * 0.1) for i, t in enumerate(FANTASY)]
+    books += [cand(t, "Sci-fi", 9.5 - i * 0.1) for i, t in enumerate(SCIFI)]
+    w = World(tmp_path, books)
+    yield w
+    w.state.close()
+
+
+def test_quotas_inbox_and_second_run_touches_nothing(world):
+    rv = FakeReviewer()
+    s = world.run({"fantasy": 3, "sci-fi": 2}, rv)
+    assert s.quotas == {"fantasy": (3, 3), "sci-fi": (2, 2)}
+    assert rv.reviewed == FANTASY[:3] + SCIFI[:2]          # best-rated first, stopped exactly
+    inbox = world.state.all_novels("inbox")
+    assert len(inbox) == 5 and all(n["file_path"] for n in inbox)
+    assert len(list((library.inbox_dir(world.cfg)).glob("*.epub"))) == 5
+    assert not world.lock.exists()
+
+    library.discard(world.state, world.cfg, inbox[0]["id"])  # you discard one
+    world.run({"fantasy": 3, "sci-fi": 2}, rv)
+    # the second run may take the unused books, never the five already handled (discarded one too)
+    assert not set(rv.reviewed[5:]) & set(FANTASY[:3] + SCIFI[:2])
+    assert len(set(world.downloads)) == len(world.downloads)
+    assert world.state.get_novel(inbox[0]["id"])["state"] == "discarded"
+
+
+def test_second_run_with_nothing_new_is_a_noop(world):
+    world.books = world.books[:3] + world.books[5:6]    # exactly 3 fantasy, 1 sci-fi
+    rv = FakeReviewer()
+    world.run({"fantasy": 3, "sci-fi": 1}, rv)
+    library.discard(world.state, world.cfg, world.state.all_novels("inbox")[0]["id"])
+    reviews, dls = list(rv.reviewed), list(world.downloads)
+    s = world.run({"fantasy": 3, "sci-fi": 1}, rv)
+    assert rv.reviewed == reviews and world.downloads == dls
+    assert s.quotas["fantasy"] == (0, 3) and "found 0 of 3" in s.text()
+
+
+def test_shortfall_reports_reasons_and_missing(world):
+    rv = FakeReviewer(reject=FANTASY[:4])
+    s = world.run({"fantasy": 3}, rv)
+    assert s.quotas["fantasy"] == (1, 3)
+    assert "found 1 of 3" in s.text() and "stage5" in s.text()
+    assert runner.missing(world.state, s.run_id) == {"fantasy": 2}
+
+
+def test_duplicate_skipped_before_ai_and_uncertain_held(world):
+    world.state.add_novel(url="old.example/dragon-throne-saga", site="old.example",
+                          title="Dragon Throne Saga", author="Writer of dragon-throne-saga")
+    world.state.set_state(1, "discarded")
+    world.books = [cand("Dragon Throne Saga", "Fantasy", host="novelbin.com"),
+                   cand("Silver Moon Cultivator", "Fantasy", 9.0)]
+    world.books[0].author = "Writer of dragon-throne-saga"
+    rv = FakeReviewer()
+    s = world.run({"fantasy": 2}, rv)
+    assert "Dragon Throne Saga" not in rv.screened and s.duplicates == 1
+    assert world.downloads == ["https://novelfull.com/silver-moon-cultivator.html"]
+
+
+def test_uncertain_is_held_without_review(world):
+    world.state.add_novel(url="old.example/silver-moon", site="old.example",
+                          title="Silver Moon Cultivator", author="Someone Else")
+    world.state.set_state(1, "inbox")
+    world.books = [cand("Silver Moon Cultivator", "Fantasy")]
+    rv = FakeReviewer()
+    s = world.run({"fantasy": 1}, rv)
+    assert rv.screened == [] and s.held == 1 and world.downloads == []
+    assert world.state.links("possible")
+
+
+def test_download_error_is_recorded_and_run_continues(world):
+    calls = []
+
+    def flaky(url, out_dir, rate_limit=None):
+        calls.append(url)
+        if len(calls) == 1:
+            raise RuntimeError("network down")
+        return world.download(url, out_dir, rate_limit)
+
+    s = world.run({"fantasy": 2}, FakeReviewer(), download=flaky)
+    assert s.quotas["fantasy"] == (2, 2) and any("network down" in e for e in s.errors)
+    first = world.state.find_by_url("novelfull.com/dragon-throne-saga.html")
+    assert first["state"] == "approved" and not first["file_path"]
+
+
+def test_approved_without_file_is_downloaded_without_review(world):
+    world.books = world.books[:1]
+    nid = world.state.add_novel(url="novelfull.com/dragon-throne-saga.html", site="novelfull.com",
+                                title="Dragon Throne Saga", author="Writer of dragon-throne-saga",
+                                genres=["Fantasy"], chapters=200)
+    world.state.set_state(nid, "approved")
+    rv = FakeReviewer()
+    s = world.run({"fantasy": 1}, rv)
+    assert rv.screened == [] and s.quotas["fantasy"] == (1, 1)
+    assert world.state.get_novel(nid)["state"] == "inbox"
+
+
+def test_lock_blocks_overlapping_run(world):
+    world.lock.write_text("1")
+    with pytest.raises(runner.RunLocked):
+        world.run({"fantasy": 1}, FakeReviewer())

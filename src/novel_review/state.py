@@ -1,0 +1,280 @@
+"""SQLite state (WAL): novels, stage results, scores, runs and quotas, shelves, duplicates,
+and the user's decisions. A library: no CLI or HTTP code."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS novels (
+    id INTEGER PRIMARY KEY,
+    url TEXT NOT NULL UNIQUE,          -- normalised
+    site TEXT NOT NULL,
+    title TEXT NOT NULL,
+    author TEXT,
+    alt_names TEXT NOT NULL DEFAULT '[]',
+    synopsis TEXT,
+    genres TEXT NOT NULL DEFAULT '[]',
+    tags TEXT NOT NULL DEFAULT '[]',
+    status TEXT,                       -- completed / ongoing
+    chapters INTEGER,
+    rating REAL, votes INTEGER, rating_scale REAL,
+    last_update TEXT,
+    state TEXT NOT NULL DEFAULT 'candidate',
+        -- candidate, rejected, approved, downloaded, inbox, shelved, discarded
+    reason TEXT,
+    shelf_id INTEGER REFERENCES shelves(id),
+    file_path TEXT,
+    created TEXT NOT NULL, updated TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stage_results (
+    novel_id INTEGER NOT NULL REFERENCES novels(id),
+    stage TEXT NOT NULL,
+    verdict TEXT NOT NULL,             -- pass / reject / hold
+    reason TEXT, data TEXT, ts TEXT NOT NULL,
+    PRIMARY KEY (novel_id, stage)
+);
+CREATE TABLE IF NOT EXISTS scores (
+    id INTEGER PRIMARY KEY,
+    novel_id INTEGER NOT NULL REFERENCES novels(id),
+    model TEXT NOT NULL, criteria TEXT NOT NULL, total REAL, reason TEXT, ts TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY,
+    started TEXT NOT NULL, finished TEXT, status TEXT NOT NULL DEFAULT 'running', summary TEXT
+);
+CREATE TABLE IF NOT EXISTS run_quotas (
+    run_id INTEGER NOT NULL REFERENCES runs(id),
+    category TEXT NOT NULL, wanted INTEGER NOT NULL, got INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (run_id, category)
+);
+CREATE TABLE IF NOT EXISTS shelves (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS duplicate_links (
+    novel_a INTEGER NOT NULL REFERENCES novels(id),
+    novel_b INTEGER NOT NULL REFERENCES novels(id),
+    status TEXT NOT NULL,              -- possible / same / different
+    score REAL, ts TEXT NOT NULL,
+    PRIMARY KEY (novel_a, novel_b), CHECK (novel_a < novel_b)
+);
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY,
+    novel_id INTEGER NOT NULL REFERENCES novels(id),
+    decision TEXT NOT NULL,            -- accept / discard / approve / reject
+    shelf_id INTEGER, ai_total REAL, ts TEXT NOT NULL
+);
+"""
+
+_JSON_COLS = ("alt_names", "genres", "tags")
+_NOVEL_COLS = ("url", "site", "title", "author", "alt_names", "synopsis", "genres", "tags",
+               "status", "chapters", "rating", "votes", "rating_scale", "last_update")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _novel(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    d = dict(row)
+    for c in _JSON_COLS:
+        d[c] = json.loads(d[c])
+    return d
+
+
+class State:
+    def __init__(self, path: str | Path):
+        self.db = sqlite3.connect(str(path), timeout=30)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.db.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    # novels -------------------------------------------------------------
+    def add_novel(self, **fields) -> int:
+        """Insert a novel, or return the id of the one with the same (normalised) url."""
+        row = self.db.execute("SELECT id FROM novels WHERE url=?", (fields["url"],)).fetchone()
+        if row:
+            return row["id"]
+        values = {k: fields.get(k) for k in _NOVEL_COLS}
+        for c in _JSON_COLS:
+            values[c] = json.dumps(values[c] or [])
+        now = _now()
+        with self.db:
+            cur = self.db.execute(
+                f"INSERT INTO novels ({','.join(_NOVEL_COLS)}, created, updated) "
+                f"VALUES ({','.join('?' * len(_NOVEL_COLS))}, ?, ?)",
+                (*values.values(), now, now),
+            )
+        return cur.lastrowid
+
+    def get_novel(self, novel_id: int) -> dict | None:
+        return _novel(self.db.execute("SELECT * FROM novels WHERE id=?", (novel_id,)).fetchone())
+
+    def find_by_url(self, url: str) -> dict | None:
+        return _novel(self.db.execute("SELECT * FROM novels WHERE url=?", (url,)).fetchone())
+
+    def all_novels(self, state: str | None = None) -> list[dict]:
+        if state:
+            rows = self.db.execute("SELECT * FROM novels WHERE state=? ORDER BY id", (state,))
+        else:
+            rows = self.db.execute("SELECT * FROM novels ORDER BY id")
+        return [_novel(r) for r in rows]
+
+    def set_state(self, novel_id: int, state: str, reason: str | None = None,
+                  file_path: str | None = None, shelf_id: int | None = None) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE novels SET state=?, reason=?, updated=?, "
+                "file_path=COALESCE(?, file_path), shelf_id=COALESCE(?, shelf_id) WHERE id=?",
+                (state, reason, _now(), file_path, shelf_id, novel_id),
+            )
+
+    def set_file_path(self, novel_id: int, file_path: str | None) -> None:
+        """Set or clear (None) the stored EPUB path; set_state cannot clear it."""
+        with self.db:
+            self.db.execute("UPDATE novels SET file_path=?, updated=? WHERE id=?",
+                            (file_path, _now(), novel_id))
+
+    def get_shelf(self, shelf_id: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM shelves WHERE id=?", (shelf_id,)).fetchone()
+        return dict(row) if row else None
+
+    # stage results and scores --------------------------------------------
+    def set_stage(self, novel_id: int, stage: str, verdict: str, reason: str = "",
+                  data: dict | None = None) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO stage_results VALUES (?,?,?,?,?,?)",
+                (novel_id, stage, verdict, reason, json.dumps(data or {}), _now()),
+            )
+
+    def get_stage(self, novel_id: int, stage: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM stage_results WHERE novel_id=? AND stage=?",
+                              (novel_id, stage)).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d["data"] = json.loads(d["data"] or "{}")
+        return d
+
+    def add_score(self, novel_id: int, model: str, criteria: dict, total: float,
+                  reason: str = "") -> int:
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO scores (novel_id, model, criteria, total, reason, ts) "
+                "VALUES (?,?,?,?,?,?)", (novel_id, model, json.dumps(criteria), total, reason, _now()))
+        return cur.lastrowid
+
+    def get_scores(self, novel_id: int) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM scores WHERE novel_id=? ORDER BY id", (novel_id,))
+        return [{**dict(r), "criteria": json.loads(r["criteria"])} for r in rows]
+
+    # runs and quotas -----------------------------------------------------
+    def start_run(self, quotas: dict[str, int]) -> int:
+        with self.db:
+            run_id = self.db.execute("INSERT INTO runs (started) VALUES (?)", (_now(),)).lastrowid
+            self.db.executemany(
+                "INSERT INTO run_quotas (run_id, category, wanted) VALUES (?,?,?)",
+                [(run_id, c, n) for c, n in quotas.items()])
+        return run_id
+
+    def add_to_quota(self, run_id: int, category: str, n: int = 1) -> None:
+        with self.db:
+            self.db.execute("UPDATE run_quotas SET got=got+? WHERE run_id=? AND category=?",
+                            (n, run_id, category))
+
+    def quota_status(self, run_id: int) -> dict[str, tuple[int, int]]:
+        """category -> (got, wanted)."""
+        rows = self.db.execute("SELECT category, got, wanted FROM run_quotas WHERE run_id=?",
+                               (run_id,))
+        return {r["category"]: (r["got"], r["wanted"]) for r in rows}
+
+    def finish_run(self, run_id: int, status: str, summary: str = "") -> None:
+        with self.db:
+            self.db.execute("UPDATE runs SET finished=?, status=?, summary=? WHERE id=?",
+                            (_now(), status, summary, run_id))
+
+    def get_run(self, run_id: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+        return dict(row) if row else None
+
+    # shelves -------------------------------------------------------------
+    def add_shelf(self, name: str) -> int:
+        with self.db:
+            return self.db.execute("INSERT INTO shelves (name) VALUES (?)", (name,)).lastrowid
+
+    def rename_shelf(self, shelf_id: int, name: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE shelves SET name=? WHERE id=?", (name, shelf_id))
+
+    def delete_shelf(self, shelf_id: int) -> None:
+        """Only empty shelves can be deleted."""
+        n = self.db.execute("SELECT COUNT(*) FROM novels WHERE shelf_id=? AND state='shelved'",
+                            (shelf_id,)).fetchone()[0]
+        if n:
+            raise ValueError(f"shelf is not empty ({n} books)")
+        with self.db:
+            self.db.execute("UPDATE novels SET shelf_id=NULL WHERE shelf_id=?", (shelf_id,))
+            self.db.execute("DELETE FROM shelves WHERE id=?", (shelf_id,))
+
+    def shelves(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute("SELECT * FROM shelves ORDER BY name")]
+
+    # duplicate links -----------------------------------------------------
+    def link_duplicates(self, a: int, b: int, status: str, score: float | None = None) -> None:
+        """status: possible / same / different. A user answer replaces 'possible'."""
+        a, b = sorted((a, b))
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO duplicate_links VALUES (?,?,?,?,?)",
+                            (a, b, status, score, _now()))
+
+    def get_link(self, a: int, b: int) -> str | None:
+        a, b = sorted((a, b))
+        row = self.db.execute("SELECT status FROM duplicate_links WHERE novel_a=? AND novel_b=?",
+                              (a, b)).fetchone()
+        return row["status"] if row else None
+
+    def links(self, status: str | None = None) -> list[dict]:
+        if status:
+            rows = self.db.execute("SELECT * FROM duplicate_links WHERE status=?", (status,))
+        else:
+            rows = self.db.execute("SELECT * FROM duplicate_links")
+        return [dict(r) for r in rows]
+
+    def decided_pairs(self) -> dict[frozenset[str], bool]:
+        """Your same/different answers keyed by the two novels' urls (for dedup)."""
+        rows = self.db.execute(
+            "SELECT a.url AS ua, b.url AS ub, l.status FROM duplicate_links l "
+            "JOIN novels a ON a.id=l.novel_a JOIN novels b ON b.id=l.novel_b "
+            "WHERE l.status IN ('same','different')")
+        return {frozenset((r["ua"], r["ub"])): r["status"] == "same" for r in rows}
+
+    # your decisions (calibration data) -----------------------------------
+    def add_decision(self, novel_id: int, decision: str, shelf_id: int | None = None,
+                     ai_total: float | None = None) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO decisions (novel_id, decision, shelf_id, ai_total, ts) "
+                "VALUES (?,?,?,?,?)", (novel_id, decision, shelf_id, ai_total, _now()))
+
+    def decisions(self, novel_id: int | None = None) -> list[dict]:
+        if novel_id is None:
+            rows = self.db.execute("SELECT * FROM decisions ORDER BY id")
+        else:
+            rows = self.db.execute("SELECT * FROM decisions WHERE novel_id=? ORDER BY id",
+                                   (novel_id,))
+        return [dict(r) for r in rows]

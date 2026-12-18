@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Add URL{% endblock %}
+{% block body %}
+<h1>Add a novel URL</h1>
+<form method="post" action="/add">
+<p><input type="text" name="url" value="{{ url }}" size="70" placeholder="https://..." required>
+<button type="submit">Queue</button></p>
+</form>
+{% if added %}<p><a href="/novel/{{ added }}">Open #{{ added }}</a></p>{% endif %}
+{% endblock %}

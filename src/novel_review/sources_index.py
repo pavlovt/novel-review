@@ -1,0 +1,73 @@
+"""Parse lncrawl's sources/_index.json (data only; lncrawl is never imported)."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+def host_of(url: str) -> str:
+    """Lower-case host without 'www.'; accepts bare hosts too."""
+    host = urlsplit(url if "://" in url else "//" + url).hostname or ""
+    return host.lower().removeprefix("www.")
+
+
+@dataclass
+class Source:
+    base_urls: list[str]
+    language: str = "en"
+    can_search: bool = False
+    has_mtl: bool = False
+    request_rate_limit: float | None = None
+    is_disabled: bool = False
+    hosts: set[str] = field(default_factory=set)
+
+
+class SourceIndex:
+    def __init__(self, sources: list[Source]):
+        self.sources = sources
+        self._by_host = {h: s for s in sources for h in s.hosts}
+
+    @classmethod
+    def from_data(cls, data) -> SourceIndex:
+        """Accepts the index as a list of entries, or a dict whose 'crawlers' (or 'sources')
+        value is a list or a mapping of entries."""
+        if isinstance(data, dict):
+            data = data.get("crawlers", data.get("sources", data))
+        entries = list(data.values()) if isinstance(data, dict) else data
+        sources = []
+        for e in entries:
+            if not isinstance(e, dict):
+                continue
+            urls = [u for u in e.get("base_urls") or [] if isinstance(u, str)]
+            sources.append(Source(
+                base_urls=urls,
+                language=e.get("language") or "en",
+                can_search=bool(e.get("can_search", False)),
+                has_mtl=bool(e.get("has_mtl", False)),
+                request_rate_limit=e.get("request_rate_limit"),
+                is_disabled=bool(e.get("is_disabled", False)),
+                hosts={host_of(u) for u in urls},
+            ))
+        return cls(sources)
+
+    @classmethod
+    def load(cls, path: str | Path) -> SourceIndex:
+        with open(path, encoding="utf-8") as f:
+            return cls.from_data(json.load(f))
+
+    def find(self, url: str) -> Source | None:
+        return self._by_host.get(host_of(url))
+
+    def can_download(self, url: str) -> bool:
+        s = self.find(url)
+        return s is not None and not s.is_disabled
+
+    def has_mtl(self, url: str) -> bool:
+        s = self.find(url)
+        return bool(s and s.has_mtl)
+
+    def searchable(self, language: str | None = "en") -> list[Source]:
+        return [s for s in self.sources if s.can_search and not s.is_disabled
+                and (language is None or s.language == language)]

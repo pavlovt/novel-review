@@ -1,0 +1,19 @@
+# Scheduling a daily run (Windows)
+
+`scripts/schedule-task.ps1` registers a Task Scheduler job that runs `novel-review run`
+every day, filling the `default_quota` from `config.yaml`.
+
+```powershell
+.\scripts\schedule-task.ps1                    # daily at 03:00, uses .venv\Scripts\novel-review.exe
+.\scripts\schedule-task.ps1 -Time 02:30
+.\scripts\schedule-task.ps1 -Exe C:\tools\novel-review.exe -WorkingDirectory D:\books
+.\scripts\schedule-task.ps1 -Remove            # unregister
+```
+
+Notes:
+
+- The working directory must contain `config.yaml` and `novel_review.db` (the CLI defaults).
+- `ANTHROPIC_API_KEY` must be set as a user environment variable for the account that runs the task.
+- The task starts when missed (`StartWhenAvailable`) and stops after 12 hours.
+- A second run while one is active exits with a "locked" message; nothing is corrupted.
+- Check results on the dashboard (`novel-review serve`).

@@ -1,0 +1,121 @@
+"""Duplicate detection (PLAN 3b). Candidates are duck-typed: they need url, title, author,
+alt_names, synopsis, site and chapters (see filters.Candidate)."""
+from __future__ import annotations
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from rapidfuzz import fuzz
+
+from .config import Dedup, Site
+from .sources_index import host_of
+
+_TRACKING = ("utm_", "fbclid", "gclid", "ref", "source")
+_ARTICLES = {"a", "an", "the"}
+SYNOPSIS_SAME = 90
+
+
+def normalize_url(url: str) -> str:
+    """Drop scheme, www., fragment, trailing slash and tracking params; lower-case the host."""
+    parts = urlsplit(url.strip() if "://" in url else "//" + url.strip())
+    query = [(k, v) for k, v in parse_qsl(parts.query)
+             if not k.lower().startswith(_TRACKING)]
+    path = parts.path.rstrip("/")
+    q = "?" + urlencode(query) if query else ""
+    return f"{host_of(url)}{path}{q}"
+
+
+def normalize_title(title: str) -> str:
+    """Lower case, no bracketed notes, punctuation or leading articles; CJK kept."""
+    t = unicodedata.normalize("NFKC", title).casefold().replace("'", "").replace("\u2019", "")
+    t = re.sub(r"[\(\[（【][^)\]）】]*[\)\]）】]", " ", t)
+    words = re.sub(r"[^\w\s]|_", " ", t).split()
+    while words and words[0] in _ARTICLES:
+        words.pop(0)
+    return " ".join(words)
+
+
+def split_authors(author: str | None) -> set[str]:
+    """Author names, Latin and CJK alike, split on , ; / & and ' and '."""
+    if not author:
+        return set()
+    names = re.split(r"[,;/&、]|\band\b", unicodedata.normalize("NFKC", author).casefold())
+    return {" ".join(re.sub(r"[^\w\s]|_", " ", n).split()) for n in names} - {""}
+
+
+def title_key(title: str, author: str | None) -> str:
+    return normalize_title(title) + "|" + " ".join(sorted(split_authors(author)))
+
+
+def _titles(c) -> set[str]:
+    return {t for t in (normalize_title(x) for x in [c.title, *(c.alt_names or [])]) if t}
+
+
+def _title_score(a, b) -> float:
+    return max((fuzz.token_sort_ratio(x, y) for x in _titles(a) for y in _titles(b)), default=0)
+
+
+def _same_author(a, b) -> bool:
+    na, nb = split_authors(a.author), split_authors(b.author)
+    return any(x == y or fuzz.ratio(x, y) >= 90 for x in na for y in nb)
+
+
+@dataclass
+class Verdict:
+    kind: str                # 'new', 'duplicate' or 'uncertain'
+    match: object = None     # the known novel it matched
+    score: float = 0.0
+    reason: str = ""
+
+
+def check_duplicate(cand, known, cfg: Dedup,
+                    decided: dict[frozenset[str], bool] | None = None) -> Verdict:
+    """Compare a candidate with every known novel; the strongest verdict wins.
+
+    `decided` holds your earlier same/different answers keyed by the two normalised urls.
+    """
+    decided = decided or {}
+    curl = normalize_url(cand.url)
+    best = Verdict("new")
+    for k in known:
+        kurl = normalize_url(k.url)
+        if kurl == curl:
+            return Verdict("duplicate", k, 100, "same URL")
+        answer = decided.get(frozenset((curl, kurl)))
+        if answer is True:
+            return Verdict("duplicate", k, 100, "you marked these as the same book")
+        if answer is False:
+            continue
+        score = _title_score(cand, k)
+        same_author = _same_author(cand, k)
+        if score >= 100 and same_author and title_key(cand.title, cand.author) == title_key(
+                k.title, k.author):
+            v = Verdict("duplicate", k, score, "same title and author")
+        elif score >= cfg.fuzzy_title_min and same_author:
+            v = Verdict("duplicate", k, score, f"similar title ({score:.0f}) and same author")
+        elif score >= cfg.ask_from:
+            why = "same author" if same_author else "different or missing author"
+            v = Verdict("uncertain", k, score, f"similar title ({score:.0f}), {why}")
+        elif (cand.synopsis and k.synopsis
+              and fuzz.ratio(cand.synopsis[:400], k.synopsis[:400]) >= SYNOPSIS_SAME):
+            v = Verdict("uncertain", k, score, "similar synopsis")
+        else:
+            continue
+        if (v.kind == "duplicate", v.score) > (best.kind == "duplicate", best.score):
+            best = v
+    return best
+
+
+def _rank(c, sites: dict[str, Site]) -> int:
+    site = sites.get(host_of(c.url))
+    return site.preferred if site and site.preferred is not None else 10**6
+
+
+def pick_preferred(a, b, sites: dict[str, Site]):
+    """Of two copies of one novel: best `preferred` rank, then more chapters, then a."""
+    ra, rb = _rank(a, sites), _rank(b, sites)
+    if ra != rb:
+        return a if ra < rb else b
+    return b if (b.chapters or 0) > (a.chapters or 0) else a

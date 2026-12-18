@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Configuration{% endblock %}
+{% block body %}
+<h1>Configuration</h1>
+{% if load_error %}<pre class="err">{{ load_error }}</pre>{% endif %}
+{% if save_error %}<pre class="err">Not saved:
+{{ save_error }}</pre>{% endif %}
+{% if cfg %}
+<h2>Categories</h2>
+<table>
+<tr><th>Category</th><th>Default quota</th><th>Genres</th><th>Keywords</th></tr>
+{% for name, c in cfg.categories.items() %}
+<tr><td>{{ name }}</td><td>{{ cfg.default_quota.get(name, "-") }}</td>
+<td>{{ c.genres | join(", ") }}</td><td>{{ c.keywords | join(", ") }}</td></tr>
+{% endfor %}
+</table>
+<h2>Exclusions</h2>
+<table>
+{% for k in ["genres", "authors", "urls", "title_regex", "keywords", "rules"] %}
+<tr><th>{{ k }}</th><td>{{ cfg.exclude | attr(k) | join(", ") }}</td></tr>
+{% endfor %}
+</table>
+<h2>Thresholds</h2>
+<table>
+<tr><th>review.accept_at</th><td>{{ cfg.review.accept_at }}</td></tr>
+<tr><th>review.reject_at</th><td>{{ cfg.review.reject_at }}</td></tr>
+<tr><th>filters.min_chapters</th><td>{{ cfg.filters.min_chapters }}</td></tr>
+<tr><th>filters.min_bayesian_rating</th><td>{{ cfg.filters.min_bayesian_rating }}</td></tr>
+<tr><th>dedup.ask_from / ask_below / fuzzy_title_min</th>
+<td>{{ cfg.dedup.ask_from }} / {{ cfg.dedup.ask_below }} / {{ cfg.dedup.fuzzy_title_min }}</td></tr>
+</table>
+{% endif %}
+<h2>Edit config.yaml</h2>
+<p>Validated before saving; the previous file is kept as config.yaml.bak.</p>
+<form method="post" action="/config">
+<textarea name="yaml" rows="30" cols="100" style="font-family:monospace">{{ text }}</textarea>
+<p><button type="submit">Save</button></p>
+</form>
+<h2>Sites supported by lncrawl</h2>
+{% if sites_msg %}<p>{{ sites_msg }}</p>{% endif %}
+{% if sites %}
+<table>
+<tr><th>Host</th><th>Language</th><th>Search</th><th>MTL</th><th>Disabled</th><th>Has discovery adapter</th></tr>
+{% for s in sites %}
+<tr><td>{{ s.host }}</td><td>{{ s.language }}</td><td>{{ "yes" if s.can_search else "" }}</td>
+<td>{{ "yes" if s.has_mtl else "" }}</td><td>{{ "yes" if s.disabled else "" }}</td>
+<td>{{ s.adapter or "no" }}</td></tr>
+{% endfor %}
+</table>
+{% endif %}
+{% endblock %}
