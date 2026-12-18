@@ -27,6 +27,13 @@ def normalize_url(url: str) -> str:
     return f"{host_of(url)}{path}{q}"
 
 
+def fetch_url(row: dict) -> str:
+    """The url to give lncrawl for a stored novel: as discovered, else the stored (scheme-less
+    normalised) url with https:// put back."""
+    url = row.get("source_url") or row["url"]
+    return url if "://" in url else "https://" + url
+
+
 def normalize_title(title: str) -> str:
     """Lower case, no bracketed notes, punctuation or leading articles; CJK kept."""
     t = unicodedata.normalize("NFKC", title).casefold().replace("'", "").replace("\u2019", "")

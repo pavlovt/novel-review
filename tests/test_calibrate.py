@@ -63,3 +63,17 @@ def test_text_check_failure_is_reported_not_scored(tmp_path):
         res = calibrate.run_calibration(s, CFG, [calibrate.Entry("https://x.com/a", "bad", "fantasy")],
                                         Reviewer(FakeClient({}), CFG), junk, fetch, H)
     assert res[0].total is None and "text checks" in calibrate.report(res, CFG)
+
+
+def test_calibration_samples_the_original_url(tmp_path):
+    urls = []
+
+    def spy(url, first, last):
+        urls.append(url)
+        return sample(url, first, last)
+
+    entries = [calibrate.Entry("http://www.x.com/a", "good", "fantasy")]
+    client = FakeClient({"claude-haiku-5-5": [review_result(9)]})
+    with State(tmp_path / "t.db") as s:
+        calibrate.run_calibration(s, CFG, entries, Reviewer(client, CFG), spy, fetch, H)
+    assert urls == ["http://www.x.com/a"]

@@ -11,7 +11,7 @@ import yaml
 from . import adding, engine, heuristics
 from .ai_review import AIError, Reviewer
 from .config import Config
-from .dedup import normalize_url
+from .dedup import fetch_url, normalize_url
 from .state import State
 
 
@@ -70,8 +70,7 @@ def run_calibration(state: State, cfg: Config, entries: list[Entry], reviewer: R
             out.append(Result(e, row["title"], last["total"], last["model"]))
             continue
         sm = cfg.review.sample
-        _, chapters = sample_fn(row["url"] if "://" in row["url"] else "https://" + row["url"],
-                                first=sm.get("first", 3), last=sm.get("last", 1))
+        _, chapters = sample_fn(fetch_url(row), first=sm.get("first", 3), last=sm.get("last", 1))
         texts = [c.text for c in chapters]
         h = heuristics.check_chapters(texts, hcfg)
         if not h.passed:

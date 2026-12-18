@@ -151,3 +151,24 @@ def test_rejected_credentials_are_fatal_not_a_hold(cls, code):
         Reviewer(client, CFG).screen("T", "synopsis", "fantasy")
     assert not isinstance(e.value, AIError)        # the pipeline must not turn it into a hold
     assert "invalid x-api-key" in str(e.value)
+
+
+def test_pipeline_rejects_a_sample_lncrawl_flags_as_machine_translated(tmp_path):
+    s = State(tmp_path / "t.db")
+    nid = novel(s)
+    client = FakeClient({"claude-haiku-5-5": [FIT]})
+    mtl = lambda url, first, last: (SimpleNamespace(mtl=True), chapters())
+    out = pipeline.review_novel(s, nid, "fantasy", CFG, Reviewer(client, CFG), mtl, H)
+    assert out == "rejected" and len(client.calls) == 1        # the synopsis screen only
+    assert "machine-translated" in s.get_stage(nid, "stage4")["reason"]
+
+
+def test_pipeline_samples_the_original_url_else_https(tmp_path):
+    answers = {"claude-haiku-5-5": [FIT, review_result(8)]}
+    _, _, _, _, calls = run(tmp_path, answers, url="novelfull.com/x.html",
+                            source_url="http://www.novelfull.com/x.html")
+    assert calls == ["http://www.novelfull.com/x.html"]
+    other = tmp_path / "b"
+    other.mkdir()
+    _, _, _, _, calls = run(other, {"claude-haiku-5-5": [FIT, review_result(8)]}, url="novelfull.com/x.html")
+    assert calls == ["https://novelfull.com/x.html"]

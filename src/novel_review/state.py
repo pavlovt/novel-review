@@ -68,9 +68,31 @@ CREATE TABLE IF NOT EXISTS decisions (
 );
 """
 
+# Schema changes after the first release, applied in order; PRAGMA user_version counts them.
+MIGRATIONS = [
+    # 1: has_mtl, and source_url (the url as discovered, for fetching)
+    ("ALTER TABLE novels ADD COLUMN has_mtl INTEGER NOT NULL DEFAULT 0;"
+     " ALTER TABLE novels ADD COLUMN source_url TEXT;"),
+]
+
 _JSON_COLS = ("alt_names", "genres", "tags")
 _NOVEL_COLS = ("url", "site", "title", "author", "alt_names", "synopsis", "genres", "tags",
-               "status", "chapters", "rating", "votes", "rating_scale", "last_update")
+               "status", "chapters", "rating", "votes", "rating_scale", "last_update",
+               "has_mtl", "source_url")
+_REFRESH_COLS = tuple(c for c in _NOVEL_COLS if c not in ("url", "site"))
+
+
+def _encode(fields: dict, cols: tuple[str, ...]) -> list:
+    """Column values for an insert or update, in `cols` order."""
+    values = {k: fields.get(k) for k in cols}
+    for c in _JSON_COLS:
+        if c in values:
+            values[c] = json.dumps(values[c] or [])
+    if isinstance(values.get("last_update"), datetime):
+        values["last_update"] = values["last_update"].isoformat(timespec="seconds")
+    if "has_mtl" in values:
+        values["has_mtl"] = int(bool(values["has_mtl"]))
+    return [values[c] for c in cols]
 
 
 def _now() -> str:
@@ -83,6 +105,7 @@ def _novel(row: sqlite3.Row | None) -> dict | None:
     d = dict(row)
     for c in _JSON_COLS:
         d[c] = json.loads(d[c])
+    d["has_mtl"] = bool(d["has_mtl"])
     return d
 
 
@@ -93,6 +116,16 @@ class State:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        for step in range(self.db.execute("PRAGMA user_version").fetchone()[0], len(MIGRATIONS)):
+            try:
+                self.db.executescript(MIGRATIONS[step] + f"PRAGMA user_version={step + 1};")
+            except sqlite3.OperationalError:
+                # another process (serve and run share the file) may have just done this step
+                if self.db.execute("PRAGMA user_version").fetchone()[0] <= step:
+                    raise
 
     def close(self) -> None:
         self.db.close()
@@ -109,17 +142,22 @@ class State:
         row = self.db.execute("SELECT id FROM novels WHERE url=?", (fields["url"],)).fetchone()
         if row:
             return row["id"]
-        values = {k: fields.get(k) for k in _NOVEL_COLS}
-        for c in _JSON_COLS:
-            values[c] = json.dumps(values[c] or [])
         now = _now()
         with self.db:
             cur = self.db.execute(
                 f"INSERT INTO novels ({','.join(_NOVEL_COLS)}, created, updated) "
                 f"VALUES ({','.join('?' * len(_NOVEL_COLS))}, ?, ?)",
-                (*values.values(), now, now),
+                (*_encode(fields, _NOVEL_COLS), now, now),
             )
         return cur.lastrowid
+
+    def refresh_candidate(self, novel_id: int, **fields) -> None:
+        """Update the discovered metadata of a novel that is still a candidate (the site's
+        rating, chapter count and so on change). Decided novels are left as they are."""
+        sets = ", ".join(f"{c}=?" for c in _REFRESH_COLS)
+        with self.db:
+            self.db.execute(f"UPDATE novels SET {sets}, updated=? WHERE id=? AND state='candidate'",
+                            (*_encode(fields, _REFRESH_COLS), _now(), novel_id))
 
     def get_novel(self, novel_id: int) -> dict | None:
         return _novel(self.db.execute("SELECT * FROM novels WHERE id=?", (novel_id,)).fetchone())

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from urllib.parse import quote, urljoin
 
 from bs4 import BeautifulSoup
@@ -74,4 +75,13 @@ def parse_novel(html: str, url: str) -> Candidate:
             ch = max(ch or 0, int(mm.group(1)))
     return Candidate(url=url, title=_text(soup.select_one("h1.tit")), author=author or None,
                      synopsis=synopsis, genres=genres, status=status, chapters=ch,
-                     rating=rating, votes=votes, rating_scale=5)
+                     rating=rating, votes=votes, rating_scale=5, last_update=_updated(soup))
+
+
+def _updated(soup) -> datetime | None:
+    """The site's own update time (og:novel:update_time, 'YYYY-MM-DD HH:MM:SS')."""
+    meta = soup.select_one('meta[property="og:novel:update_time"]')
+    try:
+        return datetime.strptime(meta["content"].strip(), "%Y-%m-%d %H:%M:%S") if meta else None
+    except (KeyError, ValueError):
+        return None

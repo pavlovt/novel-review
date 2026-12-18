@@ -12,18 +12,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import discovery, engine, library
+from . import adding, discovery, engine, library
 from .ai_review import AIFatal
 from .config import Config
-from .dedup import check_duplicate, normalize_url, pick_preferred
+from .dedup import check_duplicate, fetch_url, normalize_url, pick_preferred
 from .discovery import lncrawl_search
 from .filters import Candidate, bayesian_rating, matching_categories
 from .pipeline import review_novel
 from .sources_index import SourceIndex, default_index_path, host_of
 from .state import State
 
-_FIELDS = ("title", "author", "alt_names", "synopsis", "genres", "tags", "status", "chapters",
-           "rating", "votes", "rating_scale")
 _TAKEN = ("inbox", "shelved", "downloaded", "discarded")
 _DONE = ("rejected", *_TAKEN)
 
@@ -106,17 +104,12 @@ def _acquire(path: Path) -> None:
     raise RunLocked(f"another run is in progress (lock file {path}); if none is, delete it")
 
 
-def _store(state: State, c: Candidate) -> int:
-    return state.add_novel(url=normalize_url(c.url), site=c.site, **{k: getattr(c, k) for k in _FIELDS})
-
-
 def _download(state: State, cfg: Config, row: dict, download_fn: Callable) -> None:
     """Download the novel's EPUB and move it to the inbox."""
     tmp = library.inbox_dir(cfg) / f".tmp-{row['id']}"
     try:
         site = cfg.sites.get(row["site"])
-        url = row["url"] if "://" in row["url"] else "https://" + row["url"]  # stored normalised
-        path = download_fn(url, tmp, rate_limit=site.rate_limit if site else None)
+        path = download_fn(fetch_url(row), tmp, rate_limit=site.rate_limit if site else None)
         library.add_to_inbox(state, cfg, row["id"], path)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -219,7 +212,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         sm.downloaded.append(row["title"])
 
     def consider(c: Candidate, cat: str):
-        nid = _store(state, c)
+        nid = adding.store(state, c)
         row = state.get_novel(nid)
         if row["state"] in _DONE:
             return

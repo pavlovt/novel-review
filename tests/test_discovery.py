@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 
 from novel_review import cli, discovery
@@ -71,3 +72,9 @@ def test_cli_add_known_layout_stores_novel(tmp_path, monkeypatch):
     with State(db) as s:
         rows = s.all_novels()
     assert len(rows) == 1 and rows[0]["title"] == "The Divine Urban Physician"
+
+
+def test_freewebnovel_novel_update_date():
+    c = freewebnovel.parse_novel(read("freewebnovel_novel.html"), "https://freewebnovel.com/novel/i-am-zeus")
+    assert c.last_update == datetime(2026, 12, 18, 8, 19, 52)
+    assert novelfull.parse_novel(read("novelfull_novel.html"), "https://novelfull.com/x.html").last_update is None

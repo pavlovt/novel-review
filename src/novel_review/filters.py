@@ -41,7 +41,8 @@ class Candidate:
             genres=row.get("genres", []), tags=row.get("tags", []), status=row.get("status"),
             chapters=row.get("chapters"), rating=row.get("rating"), votes=row.get("votes"),
             rating_scale=row.get("rating_scale") or 10,
-            last_update=datetime.fromisoformat(last) if last else None, site=row["site"])
+            last_update=datetime.fromisoformat(last) if last else None,
+            has_mtl=bool(row.get("has_mtl")), site=row["site"])
 
 
 @dataclass

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from . import engine, heuristics
 from .ai_review import AIError, Reviewer
 from .config import Config
+from .dedup import fetch_url
 from .filters import Candidate, stage1, stage2_keywords
 from .state import State
 
@@ -47,7 +48,9 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
     state.set_stage(nid, "stage2_ai", "pass", s.reason, data)
 
     sm = cfg.review.sample
-    _, chapters = sample_fn(c.url, first=sm.get("first", 3), last=sm.get("last", 1))
+    meta, chapters = sample_fn(fetch_url(row), first=sm.get("first", 3), last=sm.get("last", 1))
+    if cfg.filters.reject_mtl and getattr(meta, "mtl", False):
+        return _reject(state, nid, "stage4", ["source is flagged machine-translated by lncrawl"])
     texts = [ch.text for ch in chapters]
     h = heuristics.check_chapters(texts, hcfg)
     if not h.passed:

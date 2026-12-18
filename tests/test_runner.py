@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -22,9 +23,10 @@ SCIFI = ["Orbital Salvage Crew", "Quantum Garden Logs", "Nebula Courier Run"]
 
 def cand(title, genre, rating=9.0, host="novelfull.com", **kw):
     slug = title.lower().replace(" ", "-")
-    return Candidate(url=f"https://{host}/{slug}.html", title=title, author=f"Writer of {slug}",
-                     genres=[genre], status="completed", chapters=200, rating=rating, votes=500,
-                     synopsis=f"A story called {title}.", **kw)
+    f = {"url": f"https://{host}/{slug}.html", "title": title, "author": f"Writer of {slug}",
+         "genres": [genre], "status": "completed", "chapters": 200, "rating": rating, "votes": 500,
+         "synopsis": f"A story called {title}."}
+    return Candidate(**{**f, **kw})
 
 
 class FakeReviewer:
@@ -230,3 +232,22 @@ def test_bad_api_key_stops_the_run_at_the_first_novel(world):
     first = world.state.find_by_url("novelfull.com/dragon-throne-saga.html")
     assert first["state"] == "candidate" and world.state.get_stage(first["id"], "error") is None
     assert not world.lock.exists()
+
+
+def test_run_rejects_stale_ongoing_and_mtl_novels_from_discovery(world):
+    old = datetime(2020, 1, 1)
+    world.books = [cand("Dragon Throne Saga", "Fantasy", 9.5, status="ongoing", last_update=old),
+                   cand("Silver Moon Cultivator", "Fantasy", 9.4, has_mtl=True),
+                   cand("Iron Mountain Sect", "Fantasy", 9.3)]
+    rv = FakeReviewer()
+    s = world.run({"fantasy": 3}, rv)
+    assert rv.reviewed == ["Iron Mountain Sect"] and s.quotas["fantasy"] == (1, 3)
+    why = {n["title"]: n["reason"] for n in world.state.all_novels("rejected")}
+    assert "not updated" in why["Dragon Throne Saga"] and "machine-translated" in why["Silver Moon Cultivator"]
+
+
+def test_download_uses_the_original_url(world):
+    world.books = [cand("Dragon Throne Saga", "Fantasy")]
+    world.books[0].url = "http://www.novelfull.com/dragon-throne-saga.html"
+    world.run({"fantasy": 1}, FakeReviewer())
+    assert world.downloads == ["http://www.novelfull.com/dragon-throne-saga.html"]
