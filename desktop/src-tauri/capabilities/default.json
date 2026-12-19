@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "No Tauri permissions: the app's own pages (splash and error page) call no IPC, and the Novel Review UI served from 127.0.0.1 is remote content that must get none.",
+  "windows": ["main"],
+  "permissions": []
+}

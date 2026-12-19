@@ -52,6 +52,10 @@ class NovelInfo:
     cover_url: str = ""
 
 
+# a windowless desktop app must not flash a console for every lncrawl call
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
 def find_lncrawl(path: str | os.PathLike | None = None) -> str:
     """The lncrawl executable: explicit path, else PATH, else pipx's default bin directory."""
     if path:
@@ -69,7 +73,7 @@ def _run(args: list[str], exe: str | os.PathLike | None, timeout: float) -> str:
         proc = subprocess.run(
             [find_lncrawl(exe), *args],
             check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, env=env,
+            timeout=timeout, env=env, **_NO_WINDOW,
         )
     except subprocess.TimeoutExpired as e:
         raise EngineError(f"lncrawl timed out after {timeout}s") from e

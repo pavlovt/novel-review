@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Novel Review - could not start</title>
+<style>
+  body { font: 16px system-ui, sans-serif; background: #f4f1ea; color: #333; margin: 0; padding: 48px; }
+  h1 { margin-top: 0; color: #a33; }
+  pre { background: #fff; border: 1px solid #ccc; padding: 12px; white-space: pre-wrap; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>Novel Review could not start</h1>
+<p>What went wrong:</p>
+<pre id="msg"></pre>
+<p>The details are in the log file:</p>
+<pre id="log"></pre>
+<p>Close the window and open the app again to retry.</p>
+<script>
+  const q = new URLSearchParams(location.search);
+  document.getElementById("msg").textContent = q.get("msg") || "(no message)";
+  document.getElementById("log").textContent = q.get("log") || "(unknown)";
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.11.0). All build phases from the plan are coded and tested
+**Status:** early development (0.12.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -33,6 +33,7 @@ to change).
 | --- | --- |
 | `novel-review run --want fantasy=3 --want sci-fi=2` | Fills the quotas: discovers, filters, reviews with AI, downloads the ones that pass into the inbox. Without `--want` it uses `default_quota` from the config. |
 | `novel-review serve` | Starts the web UI at http://127.0.0.1:8000. |
+| `novel-review serve --exit-with-parent` | Same as `serve`, but stops when its standard input closes. The desktop app uses this. |
 | `novel-review status` | Prints the latest run, novels per state and the inbox size. |
 | `novel-review discover --category fantasy` | Lists candidates with rating and the stage 1 verdict. No AI, no download. |
 | `novel-review add URL` | Queues any lncrawl-supported novel URL. |
@@ -52,6 +53,10 @@ discovering for what is still missing. `status` shows how many are waiting. Set 
 review everything at once at full price.
 
 A daily run with Windows Task Scheduler is described in [docs/scheduling.md](docs/scheduling.md).
+
+## Desktop app
+
+A Windows desktop app (Tauri window around the same web UI) starts and stops the server itself, so no terminal is needed. Data lives in `%APPDATA%\novel-review` (override with `NOVEL_REVIEW_HOME`). Build, install, data move and debugging are described in [docs/desktop.md](docs/desktop.md).
 
 ## Develop
 

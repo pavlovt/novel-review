@@ -1,0 +1,29 @@
+# Novel Review - starter configuration.
+# The desktop app copies this file to its data folder on first start. Edit it there
+# (or on the Configuration page of the app); it is never overwritten afterwards.
+
+categories:
+  fantasy:
+    genres: [fantasy]
+    describe: Fantasy novels with a coherent plot and readable prose.
+  sci-fi:
+    genres: [sci-fi]
+    describe: Science fiction novels.
+
+default_quota:
+  fantasy: 3
+  sci-fi: 2
+
+filters:
+  min_chapters: 100
+  status: [completed, ongoing]
+  reject_mtl: true
+
+review:
+  accept_at: 7.0
+  reject_at: 5.0
+
+download:
+  format: epub
+  # The app fills in <Documents>\novel-review-library here when it copies this file.
+  library_dir: '@LIBRARY_DIR@'

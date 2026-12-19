@@ -84,6 +84,20 @@ def cmd_calibrate(args, cfg) -> int:
     return 0
 
 
+def watch_parent(stream, on_gone) -> None:
+    """Block until `stream` hits EOF (or breaks), then call on_gone: the parent has exited."""
+    if stream is None:  # a windowed build has no stdin; we cannot tell, so keep serving
+        log.warning("--exit-with-parent: there is no stdin, so the server will not stop by itself "
+                    "when its parent exits")
+        return
+    try:
+        while stream.read(4096):
+            pass
+    except (OSError, ValueError):
+        pass
+    on_gone()
+
+
 def cmd_serve(args, cfg) -> int:
     import uvicorn
 
@@ -98,7 +112,23 @@ def cmd_serve(args, cfg) -> int:
               "machine can start runs, change the config and delete files")
     app = create_app(args.db, args.config,
                      allowed_hosts=["127.0.0.1", "localhost", "[::1]"] if loopback else None)
-    uvicorn.run(app, host=args.host, port=args.port)
+    if not getattr(args, "exit_with_parent", False):
+        uvicorn.run(app, host=args.host, port=args.port)
+        return 0
+    import threading
+    # the shell kills us 5 s after closing stdin; finish first even with a request in flight
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port,
+                                           timeout_graceful_shutdown=3))
+
+    def stop() -> None:
+        server.should_exit = True
+
+    threading.Thread(target=watch_parent, args=(sys.stdin, stop), daemon=True).start()
+    server.run()
+    if cfg is not None:
+        # A run on a thread of this process dies with it; do not leave its lock and 'running' row.
+        with State(args.db) as state:
+            runner.release_on_exit(state, cfg)
     return 0
 
 
@@ -196,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
     sv = sub.add_parser("serve", help="start the review web UI")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8000)
+    sv.add_argument("--exit-with-parent", action="store_true",
+                    help="exit when stdin closes (for the desktop shell)")
     sv.set_defaults(fn=cmd_serve)
     r = sub.add_parser("review", help="run stages 1-5 on a queued URL (needs ANTHROPIC_API_KEY)")
     r.add_argument("url")
@@ -225,6 +257,11 @@ def main(argv: list[str] | None = None) -> int:
     except yaml.YAMLError as e:
         print(f"{args.config}: invalid YAML: {e}")
         return 2
+    except FileNotFoundError as e:
+        if args.cmd != "serve":
+            print(f"cannot read config {args.config}: {e}")
+            return 2
+        cfg = None  # the web UI starts without a config so it can be set up there
     except OSError as e:
         print(f"cannot read config {args.config}: {e}")
         return 2

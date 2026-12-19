@@ -99,6 +99,15 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")  # autoescape on for .html
 
+    @app.get("/run-active")
+    def run_active():
+        """Whether a run or download is working (the desktop shell asks before closing)."""
+        from .. import runner
+        try:
+            return {"active": runner.run_active(load_config(config_path or "config.yaml"))}
+        except Exception:  # noqa: BLE001 - no usable config means no run can be going
+            return {"active": False}
+
     @app.get("/")
     def candidates(request: Request, state: str = "", site: str = "", q: str = "",
                    category: str = "", stage: str = "", verdict: str = "", page: int = 1):

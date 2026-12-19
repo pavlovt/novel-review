@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "novel-review"
-version = "0.11.0"
+version = "0.12.0"
 description = "Finds novels matching chosen categories, judges quality with AI before downloading, and saves the good ones as EPUB"
 readme = "README.md"
 license = "MIT"
@@ -25,6 +25,7 @@ novel-review = "novel_review.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff", "httpx"]
+desktop = ["pyinstaller"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

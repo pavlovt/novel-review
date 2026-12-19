@@ -78,6 +78,30 @@ def recover_interrupted(state: State, cfg: Config, lock_path: str | Path | None 
     return bool(before)
 
 
+def release_on_exit(state: State, cfg: Config, lock_path: str | Path | None = None) -> bool:
+    """For a process about to exit: if this process holds the run lock (a run or download on one of
+    its threads is about to die with it), close the runs still marked 'running' and drop the lock, so
+    a reused pid cannot make the stale lock look alive. A lock held by another process is left alone."""
+    lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
+    try:
+        if int(lock.read_text().strip()) != os.getpid():
+            return False
+    except (OSError, ValueError):
+        return False
+    state.fail_running_runs("interrupted: the run stopped before it finished")
+    lock.unlink(missing_ok=True)
+    return True
+
+
+def run_active(cfg: Config, lock_path: str | Path | None = None) -> bool:
+    """True when a live process holds the run lock (so closing the app would kill work)."""
+    lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
+    try:
+        return _pid_alive(int(lock.read_text().strip()))
+    except (OSError, ValueError):
+        return False
+
+
 def missing(state: State, run_id: int) -> dict[str, int]:
     """Category -> how many books the run is short of (for a 'top up' run)."""
     return {c: w - g for c, (g, w) in state.quota_status(run_id).items() if g < w}
