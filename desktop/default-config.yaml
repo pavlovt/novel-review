@@ -133,6 +133,7 @@ sites:                                          # the novels come from these sit
   freewebnovel.com:   {adapter: freewebnovel,   preferred: 2}
   readnovelfull.com:  {adapter: readnovelfull,  preferred: 3}
   libread.com:        {adapter: freewebnovel,   preferred: 4}
+  novelcool.com:      {adapter: novelcool,      preferred: 5}
 
 download:
   format: epub

@@ -9,7 +9,7 @@ from typing import Any
 import yaml
 
 CRITERIA = ("category_fit", "prose", "grammar_translation", "pacing", "characters", "originality")
-ADAPTERS = ("novelfull", "freewebnovel", "readnovelfull")  # the site layouts in discovery.LAYOUTS
+ADAPTERS = ("novelfull", "freewebnovel", "readnovelfull", "novelcool")  # the site layouts in discovery.LAYOUTS
 
 
 class ConfigError(ValueError):

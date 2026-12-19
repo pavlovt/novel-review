@@ -10,7 +10,7 @@ from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 
 from ..filters import Candidate
-from . import freewebnovel, novelfull, readnovelfull
+from . import freewebnovel, novelcool, novelfull, readnovelfull
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,8 @@ LAYOUTS = {
                            freewebnovel.listing_url),
     "readnovelfull": Layout("readnovelfull", readnovelfull.parse_listing, readnovelfull.parse_novel,
                             readnovelfull.listing_url),
+    "novelcool": Layout("novelcool", novelcool.parse_listing, novelcool.parse_novel,
+                        novelcool.listing_url),
 }
 
 

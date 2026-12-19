@@ -132,6 +132,21 @@ def test_duplicate_skipped_before_ai_and_uncertain_held(world):
     assert world.downloads == ["https://novelfull.com/silver-moon-cultivator.html"]
 
 
+def test_books_on_two_sites_are_split_evenly(world):
+    world.cfg.sites = {"novelfull.com": Site(adapter="novelfull", preferred=1),
+                       "freewebnovel.com": Site(adapter="freewebnovel", preferred=2)}
+
+    def both_sites(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None):
+        if start_page != 1:
+            return []
+        return [cand(t, "Fantasy", 9.5 - i * 0.1, host=host) for i, t in enumerate(FANTASY[:4])]
+
+    rv = FakeReviewer()
+    world.run({"fantasy": 4}, rv, discover=both_sites)
+    assert len(rv.reviewed) == 4                       # one copy per novel, never both
+    assert sorted(u.split("/")[2] for u in world.downloads) == ["freewebnovel.com"] * 2 + ["novelfull.com"] * 2
+
+
 def test_uncertain_is_held_without_review(world):
     world.state.add_novel(url="old.example/silver-moon", site="old.example",
                           title="Silver Moon Cultivator", author="Someone Else")

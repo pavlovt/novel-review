@@ -151,6 +151,7 @@ sites:
   freewebnovel.com:   {adapter: freewebnovel, preferred: 2}
   readnovelfull.com:  {adapter: readnovelfull, preferred: 3}
   libread.com:        {adapter: freewebnovel,  preferred: 4}   # same layout as freewebnovel
+  novelcool.com:      {adapter: novelcool,     preferred: 5}   # also holds manga; only its novels are listed
   # not enabled: novelbin.com (503 to plain requests, needs a Cloudflare-capable adapter)
   alphapolis.co.jp:   {rate_limit: 0.07}         # about 1 req / 15 s, from WebToEpub's table
 

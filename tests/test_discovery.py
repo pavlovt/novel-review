@@ -1,8 +1,10 @@
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from novel_review import cli, discovery
-from novel_review.discovery import freewebnovel, novelfull, readnovelfull
+from novel_review.discovery import freewebnovel, novelcool, novelfull, readnovelfull
 from novel_review.state import State
 
 FX = Path(__file__).parent / "fixtures" / "discovery"
@@ -45,6 +47,31 @@ def test_readnovelfull_novel():
 def test_readnovelfull_listing_url():
     assert readnovelfull.listing_url("https://r.com", "Martial Arts", 2) == "https://r.com/genres/martial+arts?page=2"
     assert readnovelfull.listing_url("https://r.com", "completed-novel", 1) == "https://r.com/novel-list/completed-novel?page=1"
+
+
+def test_novelcool_listing_keeps_only_novels():
+    html = read("novelcool_genre.html")
+    items = novelcool.parse_listing(html, "https://www.novelcool.com")
+    badges = [b.get_text(strip=True) for b in novelcool.BeautifulSoup(html, "lxml").select(".book-type")]
+    assert 0 < len(items) == badges.count("Novel") < len(badges)    # manga share the /novel/ urls
+    assert all(i.url.startswith("https://www.novelcool.com/novel/") and i.title for i in items)
+
+
+def test_novelcool_novel():
+    c = novelcool.parse_novel(read("novelcool_novel.html"), "https://www.novelcool.com/novel/Shadow-Slave.html")
+    assert c.title == "Shadow Slave" and c.author == "Guiltythree"
+    assert c.genres == ["Fantasy", "Action", "Adventure", "Romance"] and c.status == "ongoing"
+    assert (c.rating, c.votes, c.rating_scale) == (4.9, 1240, 5)
+    assert c.chapters == 2500 and c.last_update == datetime(2025, 7, 30)
+    assert c.synopsis == ""                      # the site shows "N/A" when it has none
+
+
+def test_novelcool_listing_url():
+    assert novelcool.listing_url("https://n.com", "popular", 1) == "https://n.com/category/popular.html"
+    assert novelcool.listing_url("https://n.com", "Fantasy", 3) == "https://n.com/category/Fantasy_3.html"
+    assert novelcool.listing_url("https://n.com", "Slice of Life", 2) == "https://n.com/category/Slice%20of%20Life_2.html"
+    with pytest.raises(ValueError):          # unknown names would return a generic list
+        novelcool.listing_url("https://n.com", "Modern Life", 1)
 
 
 def test_freewebnovel_listing():

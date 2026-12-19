@@ -4,8 +4,15 @@ import pytest
 import yaml
 
 from novel_review.config import ConfigError, load_config, parse_config
-from novel_review.dedup import check_duplicate, normalize_url, pick_preferred, title_key
+from novel_review.dedup import (
+    check_duplicate,
+    normalize_url,
+    pick_balanced,
+    pick_preferred,
+    title_key,
+)
 from novel_review.filters import Candidate, bayesian_rating, stage1, stage2_keywords
+from novel_review.runner import spread_copies
 from novel_review.sources_index import SourceIndex
 from novel_review.state import State
 
@@ -167,6 +174,35 @@ def test_pick_preferred(cfg):
     other2 = cand(url="https://yyy.com/x", chapters=200)
     assert pick_preferred(fw, nf, cfg.sites) is nf
     assert pick_preferred(other1, other2, cfg.sites) is other2
+
+
+def test_pick_balanced_takes_the_site_with_fewer_books(cfg):
+    nf = cand(url="https://novelfull.com/x", chapters=100)
+    fw = cand(url="https://freewebnovel.com/x", chapters=100)
+    assert pick_balanced(nf, fw, {"novelfull.com": 5, "freewebnovel.com": 2}, cfg.sites) is fw
+    assert pick_balanced(nf, fw, {"novelfull.com": 1, "freewebnovel.com": 2}, cfg.sites) is nf
+    assert pick_balanced(nf, fw, {}, cfg.sites) is nf                # equal load: `preferred` rank
+    short = cand(url="https://freewebnovel.com/y", chapters=50)      # a cut-off copy never wins
+    assert pick_balanced(nf, short, {"novelfull.com": 9}, cfg.sites) is nf
+
+
+def test_spread_copies_keeps_one_copy_per_novel_and_evens_out_sites(cfg):
+    def copies(title, author):
+        return [(cand(url=f"https://{h}/{title}", title=title, author=author, chapters=100), None)
+                for h in ("novelfull.com", "freewebnovel.com")]
+    items = [x for t, a in [("Sword Saint One", "Ann"), ("Eternal Dawn Online", "Bea"),
+                            ("Crimson Gate Chronicle", "Cy"), ("Silent Tide Rising", "Di")]
+             for x in copies(t, a)]
+    load = {}
+    kept = spread_copies(items, cfg, {}, load)
+    assert len(kept) == 4
+    assert load == {"novelfull.com": 2, "freewebnovel.com": 2}
+
+
+def test_spread_copies_leaves_different_novels_alone(cfg):
+    a = (cand(url="https://novelfull.com/a", title="Sword Saint", author="Zed"), None)
+    b = (cand(url="https://novelfull.com/b", title="Moon Harbor", author="Yan"), None)
+    assert spread_copies([a, b], cfg, {}, {}) == [a, b]
 
 
 # sources index --------------------------------------------------------

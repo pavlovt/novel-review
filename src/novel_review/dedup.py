@@ -120,6 +120,21 @@ def _rank(c, sites: dict[str, Site]) -> int:
     return site.preferred if site and site.preferred is not None else 10**6
 
 
+def pick_balanced(a, b, load: dict[str, int], sites: dict[str, Site]):
+    """Of two copies of one novel: the one on the site we hold fewer books from, so downloads
+    spread evenly over the sites. A copy with under 90% of the other's chapters never wins
+    (it would be a cut-off copy); equal load falls back to `pick_preferred`."""
+    ca, cb = a.chapters or 0, b.chapters or 0
+    if ca and cb and ca < 0.9 * cb:
+        return b
+    if ca and cb and cb < 0.9 * ca:
+        return a
+    la, lb = load.get(host_of(a.url), 0), load.get(host_of(b.url), 0)
+    if la != lb:
+        return a if la < lb else b
+    return pick_preferred(a, b, sites)
+
+
 def pick_preferred(a, b, sites: dict[str, Site]):
     """Of two copies of one novel: best `preferred` rank, then more chapters, then a."""
     ra, rb = _rank(a, sites), _rank(b, sites)

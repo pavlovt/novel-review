@@ -15,7 +15,7 @@ from pathlib import Path
 from . import adding, discovery, engine, library
 from .ai_review import AIFatal
 from .config import Config
-from .dedup import check_duplicate, fetch_url, normalize_url, pick_preferred
+from .dedup import check_duplicate, fetch_url, normalize_url, pick_balanced, pick_preferred
 from .discovery import lncrawl_search
 from .filters import Candidate, bayesian_rating, matching_categories
 from .pipeline import apply_batch_answer, review_novel
@@ -178,6 +178,29 @@ def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = en
     except Exception as e:
         state.set_stage(nid, "error", "hold", f"#{nid} download: {e}")
         raise
+
+
+def spread_copies(items, cfg, decided, load: dict[str, int]):
+    """`items` are (candidate, novel id) pairs, best first. A novel found on several sites is
+    kept once, from the site that has the fewest books so far (`load`, updated here for every
+    novel kept), so downloads spread evenly over the sites. Order is kept."""
+    groups: list[list] = []
+    for item in items:
+        for g in groups:
+            if check_duplicate(item[0], [x[0] for x in g], cfg.dedup, decided).kind == "duplicate":
+                g.append(item)
+                break
+        else:
+            groups.append([item])
+    kept = []
+    for g in groups:
+        pick = g[0]
+        for item in g[1:]:
+            if pick_balanced(pick[0], item[0], load, cfg.sites) is item[0]:
+                pick = item
+        load[host_of(pick[0].url)] = load.get(host_of(pick[0].url), 0) + 1
+        kept.append(pick)
+    return kept
 
 
 def _reason_key(row: dict) -> str:
@@ -407,7 +430,10 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                         except Exception as e:  # noqa: BLE001 - a failed search must not stop the run
                             sm.errors.append(f"search {kw!r}: {e}")
 
-                for c, nid in sorted(found.values(), key=lambda x: best(x[0]), reverse=True):
+                load = Counter(host_of(r["url"]) for r in state.novels_in_states(_TAKEN))
+                ordered = spread_copies(sorted(found.values(), key=lambda x: best(x[0]), reverse=True),
+                                        cfg, state.decided_pairs(), load)
+                for c, nid in ordered:
                     if not needs(cat):
                         break
                     try:

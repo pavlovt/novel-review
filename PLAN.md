@@ -229,8 +229,10 @@ in the inbox, on a shelf, discarded, or rejected earlier.
 3. **Uncertain** (similar title, different or missing author; or similar synopsis) → the
    candidate is held with a *possible duplicate of …* flag and shown side by side in the UI, where
    you choose "same book" or "different book". Your choice is remembered.
-4. When duplicates are found **in the same run**, the copy from the site with the best
-   `preferred` rank in config wins, then the one with more chapters.
+4. When the same novel is found on several sites **in the same run**, only one copy is kept: the
+   one from the site we hold the fewest books from, so downloads spread evenly over the sites
+   (a copy with under 90% of the other's chapters never wins). On equal counts the site with the
+   best `preferred` rank in config wins, then the copy with more chapters.
 
 These checks run twice: at stage 1, so no AI money is spent on a duplicate, and again just before
 the full download, in case another run took the book in the meantime. Existing EPUBs already on
@@ -460,9 +462,8 @@ Dependencies: `anthropic`, `lncrawl-scraper`, `pyyaml`, `rapidfuzz`, `langdetect
 
 - **More sites.** Checked against lncrawl's index on 2026-12-19 (about 360 English crawlers, most
   of them single-translator blogs or dead). In use: novelfull.com, freewebnovel.com,
-  readnovelfull.com, libread.com. Next, each needs its own discovery adapter:
-  - novelcool.com: downloads with lncrawl (7 s for one chapter) and its completed list has
-    thousands of pages, but it also holds comics; check that its listing can be limited to novels.
+  readnovelfull.com, libread.com, novelcool.com (its genre pages also list manga, so the adapter
+  keeps only items badged "Novel" and refuses genre names the site does not have).
   - mvlempyr.io: downloads (14 s), but its listing pages are rendered by JavaScript, so there is
     nothing to parse without a browser.
   - Not usable now: scribblehub.com (the home page loads, but the chapter list endpoint
@@ -470,5 +471,7 @@ Dependencies: `anthropic`, `lncrawl-scraper`, `pyyaml`, `rapidfuzz`, `langdetect
     one-chapter crawl timed out), royalroad.com (Cloudflare challenge), novelbin.com and novelfire.net (503/522),
     allnovelfull.com (listing parses, but lncrawl fails with "Failed to parse chapter list" on 3
     of 3 novels).
+  - empirenovel.com: lncrawl has no crawler for it (checked its dev branch), and plain requests
+    get a Cloudflare 403; nothing to download with.
   - Known limit: freewebnovel and libread listings stop at page 50 (about 1000 novels per genre or
     sort); later pages repeat page 50.
