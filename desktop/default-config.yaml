@@ -125,15 +125,15 @@ filters:
   reject_mtl: true
 
 review:
-  accept_at: 7.0
-  reject_at: 5.0
+  accept_at: 4.0                                 # AI score (0-10) at or above this is acceptable; exclusions, red flags and stages 1-4 can still reject
+  reject_at: 4.0                                 # must not exceed accept_at; equal = no borderline band, so no second (Opus) review on score alone
 
 sites:                                          # the novels come from these sites
   novelfull.com:      {adapter: novelfull,      preferred: 1}
   freewebnovel.com:   {adapter: freewebnovel,   preferred: 2}
   readnovelfull.com:  {adapter: readnovelfull,  preferred: 3}
-  libread.com:        {adapter: freewebnovel,   preferred: 4}
   novelcool.com:      {adapter: novelcool,      preferred: 5}
+  # libread.com is left out: lncrawl 4.14 downloads only the first 40 chapters of any libread book
 
 download:
   format: epub

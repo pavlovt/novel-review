@@ -56,8 +56,15 @@ def title_key(title: str, author: str | None) -> str:
     return normalize_title(title) + "|" + " ".join(sorted(split_authors(author)))
 
 
+# What sites put in the "alternative names" field when a novel has none (novelfull: "N/A").
+_NO_NAME = {"n a", "na", "none", "null", "nil", "unknown", "no", "tba", "tbd"}
+
+
 def _titles(c) -> set[str]:
-    return {t for t in (normalize_title(x) for x in [c.title, *(c.alt_names or [])]) if t}
+    """Normalised title plus alternative names, minus placeholders: two novels that both show
+    "N/A" are not the same novel."""
+    alts = (n for n in (normalize_title(x) for x in c.alt_names or []) if n not in _NO_NAME)
+    return {t for t in (normalize_title(c.title), *alts) if t}
 
 
 def _title_score(a, b) -> float:

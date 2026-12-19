@@ -9,6 +9,8 @@ import re
 import shutil
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -150,12 +152,20 @@ def _acquire(path: Path) -> None:
     raise RunLocked(f"another run is in progress (lock file {path}); if none is, delete it")
 
 
+def _download_file(cfg: Config, row: dict, download_fn: Callable, tmp: Path) -> Path:
+    """The slow part: lncrawl fetches the book into `tmp`. Touches no database, so it may run in
+    a worker thread."""
+    site = cfg.sites.get(row["site"])
+    path = download_fn(fetch_url(row), tmp, rate_limit=site.rate_limit if site else None)
+    engine.check_against_site(path, row.get("chapters"))   # a source that stops early looks complete to lncrawl
+    return path
+
+
 def _download(state: State, cfg: Config, row: dict, download_fn: Callable) -> None:
     """Download the novel's EPUB and move it to the inbox."""
     tmp = library.inbox_dir(cfg) / f".tmp-{row['id']}"
     try:
-        site = cfg.sites.get(row["site"])
-        path = download_fn(fetch_url(row), tmp, rate_limit=site.rate_limit if site else None)
+        path = _download_file(cfg, row, download_fn, tmp)
         library.add_to_inbox(state, cfg, row["id"], path)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -246,11 +256,19 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         except (OSError, ValueError) as e:
             sm.errors.append(f"search: no lncrawl source index ({e}); mirrors are not filtered")
 
+    # Downloads run in worker threads, one worker per site: different sites download at the same
+    # time, one site never gets two at once, and the review of the next candidate goes on meanwhile.
+    # The workers only run lncrawl; every database change happens here, on the main thread.
+    executors: dict[str, ThreadPoolExecutor] = {}
+    inflight: dict[Future, tuple[int, str, dict, Path]] = {}   # future -> novel id, category, row, tmp dir
+    inflight_by_cat: Counter = Counter()
+
     def needs(cat):
-        # books waiting for their Opus answer count as expected, or a big job would review
-        # (and pay for) far more candidates than it needs
+        # books waiting for their Opus answer, or still downloading, count as expected, or a big
+        # job would review (and pay for) far more candidates than it needs
+        harvest()
         got, wanted = state.quota_status(run_id)[cat]
-        return got + sm.pending.get(cat, 0) < wanted
+        return got + sm.pending.get(cat, 0) + inflight_by_cat[cat] < wanted
 
     gave_up: set[int] = set()   # batch failed for good: not reviewed again before the next run
 
@@ -290,11 +308,42 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         sm.errors.append(msg)
         state.set_stage(nid, "error", "hold", msg)
 
+    def finish_download(fut: Future) -> None:
+        """A worker is done: file the book in the inbox (or record why not). Main thread only."""
+        nid, cat, row, tmp = inflight.pop(fut)
+        inflight_by_cat[cat] -= 1
+        try:
+            try:
+                library.add_to_inbox(state, cfg, nid, fut.result())
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+            err(nid, "download", e)
+            return
+        state.add_to_quota(run_id, cat)
+        sm.downloaded.append(row["title"])
+
+    def harvest(wait: bool = False) -> None:
+        """File every finished download; with `wait`, first wait for all that are still running."""
+        while True:
+            running = list(inflight)
+            if wait and running and not any(f.done() for f in running):
+                wait_futures(running, return_when=FIRST_COMPLETED)   # file each book as it arrives
+            finished = [f for f in running if f.done()]
+            for fut in finished:
+                finish_download(fut)
+            if not wait or not inflight:
+                return
+
     def fetch(nid, cat):
-        """Stage 6 for an approved novel: re-check duplicates, download, move to the inbox."""
+        """Stage 6 for an approved novel: re-check duplicates, then start its download."""
+        if any(v[0] == nid for v in inflight.values()):
+            return   # already downloading
         row = state.get_novel(nid)
         cand = Candidate.from_row(row)
         taken = [Candidate.from_row(r) for r in state.novels_in_states(_TAKEN)]
+        # a copy of this novel from another site may still be downloading: it counts as taken
+        taken += [Candidate.from_row(state.get_novel(v[0])) for v in inflight.values()]
         v = check_duplicate(cand, taken, cfg.dedup, state.decided_pairs())
         if v.kind != "new":
             other = state.find_by_url(normalize_url(v.match.url))
@@ -308,12 +357,16 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 sm.held += 1
             return
         try:
-            _download(state, cfg, row, download_fn)
+            tmp = library.inbox_dir(cfg) / f".tmp-{nid}"
+            host = host_of(row["url"])
+            if host not in executors:
+                executors[host] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"download-{host}")
+            fut = executors[host].submit(_download_file, cfg, row, download_fn, tmp)
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
             err(nid, "download", e)
             return
-        state.add_to_quota(run_id, cat)
-        sm.downloaded.append(row["title"])
+        inflight[fut] = (nid, cat, row, tmp)
+        inflight_by_cat[cat] += 1
 
     def consider(c: Candidate, cat: str, nid: int | None = None):
         nid = nid or adding.store(state, c)
@@ -444,13 +497,19 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                         sm.errors.append(f"{c.url}: {e}")
                 if not needs(cat) or (not listed and skipped[0] == skipped_before):
                     break  # quota filled, or every listing has run out of novels
+        harvest(wait=True)   # the last downloads: the run is not over until they are filed
         submit_batches()
     except AIFatal as e:  # no AI call can succeed: stop instead of failing on every novel
         fatal = True
         sm.errors.append(f"run stopped: {e}")
+        harvest(wait=True)   # books already on their way are still worth filing
     except BaseException as e:
+        for ex in executors.values():
+            ex.shutdown(wait=False, cancel_futures=True)
         state.finish_run(run_id, "failed", f"error: {e!r}")
         raise
+    for ex in executors.values():
+        ex.shutdown()
 
     sm.quotas = state.quota_status(run_id)
     sm.usage = getattr(reviewer, "usage_text", lambda: "")()

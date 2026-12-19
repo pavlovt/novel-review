@@ -27,7 +27,9 @@ NOW = datetime(2026, 12, 18, tzinfo=timezone.utc)
 
 @pytest.fixture
 def cfg(tmp_path):
-    return load_config("config.yaml")
+    c = load_config("config.yaml")
+    c.filters.max_months_since_update = 12   # the staleness tests must not depend on the user's setting
+    return c
 
 
 def _raw():
@@ -151,6 +153,15 @@ def test_same_url_and_alt_names(cfg):
     assert check_duplicate(b, [a], cfg.dedup).kind == "duplicate"
     assert check_duplicate(cand(url="http://www.novelfull.com/a-novel.html/"), [a],
                            cfg.dedup).reason == "same URL"
+
+
+def test_placeholder_alt_names_are_not_a_match(cfg):
+    # novelfull shows "N/A" when a novel has no alternative name; two such books are not twins
+    a = cand(title="This Game Is Too Realistic", author="Morning Star LL",
+             url="https://novelfull.com/this-game-is-too-realistic.html", alt_names=["N/A"])
+    b = cand(title="Lich for Hire", author="Someone Else", synopsis="A different tale entirely.",
+             url="https://novelfull.com/lich-for-hire.html", alt_names=["N/A"])
+    assert check_duplicate(b, [a], cfg.dedup).kind == "new"
 
 
 def test_uncertain_and_user_decision(cfg):

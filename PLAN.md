@@ -466,8 +466,14 @@ Dependencies: `anthropic`, `lncrawl-scraper`, `pyyaml`, `rapidfuzz`, `langdetect
 
 - **More sites.** Checked against lncrawl's index on 2026-12-19 (about 360 English crawlers, most
   of them single-translator blogs or dead). In use: novelfull.com, freewebnovel.com,
-  readnovelfull.com, libread.com, novelcool.com (its genre pages also list manga, so the adapter
+  readnovelfull.com, novelcool.com (its genre pages also list manga, so the adapter
   keeps only items badged "Novel" and refuses genre names the site does not have).
+  - libread.com: removed on 2026-12-19. Its listing parses, but lncrawl 4.14's libread source reads
+    only the first 40 chapters of a book and reports 40 as the total (seen on 2 of 2 downloads:
+    the site lists 3,275 and 5,271 chapters). The engine now refuses an EPUB with under 40% of the
+    chapters the site lists, so such a book is caught, but it cannot be completed. Re-enable it
+    (`libread.com: {adapter: freewebnovel}` under `sites:`) only after lncrawl's source is fixed.
+    The same check protects the other sites.
   - mvlempyr.io: downloads (14 s), but its listing pages are rendered by JavaScript, so there is
     nothing to parse without a browser.
   - Not usable now: scribblehub.com (the home page loads, but the chapter list endpoint

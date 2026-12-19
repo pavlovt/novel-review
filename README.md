@@ -14,8 +14,11 @@ Needs Python 3.10 or newer on Windows.
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -e ".[dev]"
-pipx install lightnovel-crawler
+pipx install lightnovel-crawler==4.14.0
 ```
+
+The downloads are checked against lncrawl 4.14.0. It needs Python 3.13 or older (its `grpcio` and
+`zstd` dependencies have no 3.15 builds), so add `--python <path to python 3.13>` if your default is newer.
 
 Before a real run:
 

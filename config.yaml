@@ -130,7 +130,7 @@ exclude:
 filters:
   min_chapters: 50
   status: [completed, ongoing]
-  max_months_since_update: 12                    # ongoing only
+  max_months_since_update: null                  # off: old novels are fine if the quality is good (ongoing only)
   min_bayesian_rating: 7.0                       # 0-10 scale
   min_rating_by_genre: {Comedy: 8.5}             # comedies only when very well rated
   vote_prior: 50                                 # m in the Bayesian average
@@ -140,8 +140,8 @@ filters:
 review:
   sample: {first: 3, last: 1}
   weights: {category_fit: 2, prose: 1.5, grammar_translation: 1.5, pacing: 1, characters: 1, originality: 1}
-  accept_at: 7.0
-  reject_at: 5.0
+  accept_at: 4.0                                 # AI score (0-10) at or above this is acceptable; exclusions, red flags and stages 1-4 can still reject
+  reject_at: 4.0                                 # must not exceed accept_at; equal = no borderline band, so no second (Opus) review on score alone
   screen_model: claude-haiku-5-5
   borderline_model: claude-opus-5-5
   use_batches: true                              # borderline novels go to Opus as a half-price batch; answers are applied by the next run
@@ -150,9 +150,9 @@ sites:
   novelfull.com:      {adapter: novelfull,    preferred: 1}
   freewebnovel.com:   {adapter: freewebnovel, preferred: 2}
   readnovelfull.com:  {adapter: readnovelfull, preferred: 3}
-  libread.com:        {adapter: freewebnovel,  preferred: 4}   # same layout as freewebnovel
   novelcool.com:      {adapter: novelcool,     preferred: 5}   # also holds manga; only its novels are listed
   # not enabled: novelbin.com (503 to plain requests, needs a Cloudflare-capable adapter)
+  # not enabled: libread.com (lncrawl 4.14 downloads only the first 40 chapters of any libread book)
   alphapolis.co.jp:   {rate_limit: 0.07}         # about 1 req / 15 s, from WebToEpub's table
 
 # Route (b): keyword search through lncrawl for each category keyword (no rating signal).

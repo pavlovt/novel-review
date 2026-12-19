@@ -19,7 +19,9 @@ from novel_review.state import State
 from tests.test_heuristics import good
 
 CFG = load_config("config.yaml")
-H = HeuristicsConfig(min_chars=300, min_total_chars=600)
+# the borderline-band tests must not depend on the user's own thresholds in config.yaml
+CFG.review.accept_at, CFG.review.reject_at = 7.0, 5.0
+H =HeuristicsConfig(min_chars=300, min_total_chars=600)
 
 
 def review_result(score, **kw):

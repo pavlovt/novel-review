@@ -1,6 +1,8 @@
 import os
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -47,6 +49,8 @@ class FakeReviewer:
 class World:
     def __init__(self, tmp_path, books):
         self.cfg = load_config("config.yaml")
+        self.cfg.filters.max_months_since_update = 12   # not the user's setting: tests rely on it
+        self.cfg.review.accept_at, self.cfg.review.reject_at = 7.0, 5.0   # likewise
         self.cfg.download.library_dir = str(tmp_path / "lib")
         self.cfg.sites = {"novelfull.com": Site(adapter="novelfull")}
         self.books, self.downloads, self.discovered = books, [], []
@@ -305,3 +309,112 @@ def test_run_reviews_queued_candidates_without_discovering_them(world):
     assert rv.reviewed == ["Queued Tale"] and s.quotas["fantasy"] == (1, 1)
     assert world.downloads == ["http://www.novelfull.com/queued-tale.html"]   # the original url survives
     assert world.state.find_by_url("novelfull.com/queued-tale.html")["source_url"].startswith("http://www.")
+
+
+# parallel downloads: different sites at the same time, one site strictly one after another -------
+
+TWO_SITES = {"novelfull.com": Site(adapter="novelfull"), "freewebnovel.com": Site(adapter="freewebnovel")}
+
+
+def test_downloads_from_different_sites_run_at_the_same_time(world):
+    world.cfg.sites = dict(TWO_SITES)
+    world.books = [cand("Dragon Throne Saga", "Fantasy", 9.5, host="novelfull.com"),
+                   cand("Silver Moon Cultivator", "Fantasy", 9.4, host="freewebnovel.com")]
+    both_running = threading.Barrier(2, timeout=10)
+
+    def download(url, out_dir, rate_limit=None):
+        both_running.wait()          # returns only if the other site's download is running too
+        return world.download(url, out_dir, rate_limit)
+
+    s = world.run({"fantasy": 2}, FakeReviewer(), download=download)
+    assert s.quotas["fantasy"] == (2, 2) and not s.errors
+    assert len(world.state.all_novels("inbox")) == 2
+
+
+def test_one_site_never_has_two_downloads_at_once(world):
+    lock, now, peak = threading.Lock(), [0], [0]
+
+    def download(url, out_dir, rate_limit=None):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        time.sleep(0.05)
+        with lock:
+            now[0] -= 1
+        return world.download(url, out_dir, rate_limit)
+
+    s = world.run({"fantasy": 3}, FakeReviewer(), download=download)
+    assert s.quotas["fantasy"] == (3, 3) and peak[0] == 1
+
+
+def test_a_failed_download_is_recorded_and_the_others_still_arrive(world):
+    def download(url, out_dir, rate_limit=None):
+        if "dragon-throne-saga" in url:
+            raise RuntimeError("no output file reported by lncrawl")
+        return world.download(url, out_dir, rate_limit)
+
+    s = world.run({"fantasy": 3}, FakeReviewer(), download=download)
+    titles = {n["title"] for n in world.state.all_novels("inbox")}
+    # the failure frees its place in the quota, so the run goes on and takes the next candidate
+    assert "Dragon Throne Saga" not in titles and len(titles) == 3 and s.quotas["fantasy"] == (3, 3)
+    bad = world.state.find_by_url("novelfull.com/dragon-throne-saga.html")
+    assert bad["state"] == "approved" and not bad["file_path"]          # retried by the next run
+    assert any("no output file" in e for e in s.errors)
+
+
+def test_a_truncated_book_never_reaches_the_inbox(world, tmp_path):
+    import zipfile
+
+    def download(url, out_dir, rate_limit=None):      # a source that stops after 10 of the 200 chapters
+        out_dir.mkdir(parents=True, exist_ok=True)
+        f = out_dir / "Short.epub"
+        with zipfile.ZipFile(f, "w") as z:
+            for i in range(10):
+                z.writestr(f"EPUB/chapter_{i:05d}.xhtml", "<html/>")
+        return f
+
+    s = world.run({"fantasy": 1}, FakeReviewer(), download=download)
+    assert not world.state.all_novels("inbox") and s.quotas["fantasy"][0] == 0
+    assert any("truncated download" in e for e in s.errors)
+    assert not list((library.inbox_dir(world.cfg)).glob("*.epub"))
+    assert not any(p.name.startswith(".tmp-") for p in library.inbox_dir(world.cfg).iterdir())
+
+
+def test_each_book_is_filed_as_soon_as_it_arrives_not_when_the_slowest_ends(world):
+    world.cfg.sites = dict(TWO_SITES)
+    world.books = [cand("Dragon Throne Saga", "Fantasy", 9.5, host="novelfull.com"),
+                   cand("Silver Moon Cultivator", "Fantasy", 9.4, host="freewebnovel.com")]
+    inbox = library.inbox_dir(world.cfg)
+    seen = []
+
+    def download(url, out_dir, rate_limit=None):
+        if "freewebnovel" in url:                       # the slow one: waits until the quick one is filed
+            for _ in range(100):
+                if list(inbox.glob("*.epub")):
+                    seen.append(True)
+                    break
+                time.sleep(0.05)
+        return world.download(url, out_dir, rate_limit)
+
+    world.run({"fantasy": 2}, FakeReviewer(), download=download)
+    assert seen == [True] and len(world.state.all_novels("inbox")) == 2
+
+
+def test_a_copy_of_a_book_that_is_still_downloading_is_not_downloaded_again(world):
+    world.cfg.sites = dict(TWO_SITES)
+    world.books = [cand("Dragon Throne Saga", "Fantasy", 9.5, host="novelfull.com", author="Same Writer"),
+                   cand("Dragon Throne Saga", "Fantasy", 9.4, host="freewebnovel.com", author="Same Writer")]
+    release = threading.Event()
+
+    def download(url, out_dir, rate_limit=None):
+        release.wait(5)              # the first copy is still downloading while the second is looked at
+        return world.download(url, out_dir, rate_limit)
+
+    class Releasing(FakeReviewer):
+        def review(self, *a, **kw):
+            out = super().review(*a, **kw)
+            release.set()            # let the download finish only once a review has happened
+            return out
+
+    world.run({"fantasy": 2}, Releasing(), download=download)
+    assert len(world.state.all_novels("inbox")) == 1 and len(world.downloads) == 1
