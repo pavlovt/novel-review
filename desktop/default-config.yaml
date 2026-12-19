@@ -5,10 +5,115 @@
 categories:
   fantasy:
     genres: [fantasy]
-    describe: Fantasy novels with a coherent plot and readable prose.
+    describe: "Fantasy novels with a coherent plot and readable prose."
   sci-fi:
     genres: [sci-fi]
     describe: Science fiction novels.
+  action:
+    genres: [Action]
+    describe: "Fast-moving plots built around fights, danger and conflict."
+  adventure:
+    genres: [Adventure]
+    describe: "Journeys, exploration and quests."
+  comedy:
+    genres: [Comedy]
+    describe: "Humour is a main ingredient."
+  drama:
+    genres: [Drama]
+    describe: "Character-driven, emotional storylines."
+  eastern:
+    genres: [Eastern]
+    describe: "Eastern settings and traditions (China, Korea, Japan)."
+  fan-fiction:
+    genres: [Fan-fic, Fan-fiction, Fanfiction]
+    describe: "Fan fiction set in an existing franchise."
+  game:
+    genres: [Game]
+    describe: "Game worlds, VR and gamer protagonists."
+  gender-bender:
+    genres: [Gender Bender]
+    describe: "A character's gender changes or is disguised."
+  historical:
+    genres: [Historical, History]
+    describe: "Set in a real or realistic past."
+  horror:
+    genres: [Horror]
+    describe: "Fear, dread and the macabre."
+  isekai:
+    genres: [Isekai]
+    describe: "Protagonist is taken to another world."
+  josei:
+    genres: [Josei]
+    describe: "Aimed at adult women."
+  magical-realism:
+    genres: [Magical Realism]
+    describe: "Magic inside an otherwise ordinary world."
+  martial-arts:
+    genres: [Martial Arts, Martial]
+    describe: "Martial arts and fighting schools."
+  mature:
+    genres: [Mature]
+    describe: "Darker themes for adult readers."
+  mecha:
+    genres: [Mecha]
+    describe: "Giant robots and powered armour."
+  modern-life:
+    genres: [Modern Life]
+    describe: "Contemporary everyday settings."
+  mystery:
+    genres: [Mystery]
+    describe: "Puzzles, investigation and secrets."
+  psychological:
+    genres: [Psychological, Psychologic]
+    describe: "Minds, motives and mental strain."
+  reincarnation:
+    genres: [Reincarnation]
+    describe: "Protagonist is reborn with memories of a past life."
+  romance:
+    genres: [Romance]
+    describe: "Love story is central."
+  school-life:
+    genres: [School Life]
+    describe: "Set in schools and academies."
+  seinen:
+    genres: [Seinen]
+    describe: "Aimed at adult men."
+  shoujo:
+    genres: [Shoujo]
+    describe: "Aimed at teenage girls."
+  shounen:
+    genres: [Shounen]
+    describe: "Aimed at teenage boys."
+  slice-of-life:
+    genres: [Slice of Life]
+    describe: "Quiet, everyday stories."
+  sports:
+    genres: [Sports]
+    describe: "Competition and athletes."
+  supernatural:
+    genres: [Supernatural]
+    describe: "Ghosts, spirits and the paranormal."
+  system:
+    genres: [System]
+    describe: "Game-like systems, levels and quests inside the story."
+  tragedy:
+    genres: [Tragedy]
+    describe: "Loss and sorrow drive the story."
+  transmigration:
+    genres: [Transmigration]
+    describe: "Protagonist wakes up in another body or world."
+  urban:
+    genres: [Urban]
+    describe: "City and modern-day settings."
+  wuxia:
+    genres: [Wuxia]
+    describe: "Chinese martial-hero tales."
+  xianxia:
+    genres: [Xianxia]
+    describe: "Chinese cultivation toward immortality."
+  xuanhuan:
+    genres: [Xuanhuan]
+    describe: "Chinese fantasy with mixed magic systems."
 
 default_quota:
   fantasy: 3
@@ -22,6 +127,11 @@ filters:
 review:
   accept_at: 7.0
   reject_at: 5.0
+
+sites:                                          # the novels come from these sites
+  novelfull.com:      {adapter: novelfull,      preferred: 1}
+  freewebnovel.com:   {adapter: freewebnovel,   preferred: 2}
+  readnovelfull.com:  {adapter: readnovelfull,  preferred: 3}
 
 download:
   format: epub

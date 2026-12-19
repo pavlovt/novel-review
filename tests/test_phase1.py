@@ -32,8 +32,10 @@ def cand(**kw):
 
 # config ---------------------------------------------------------------
 def test_sample_config_loads(cfg):
-    assert list(cfg.categories) == ["apocalypse", "fantasy", "sci-fi"]
+    assert list(cfg.categories)[:3] == ["apocalypse", "fantasy", "sci-fi"]
+    assert {"romance", "horror", "xianxia", "martial-arts"} <= set(cfg.categories)
     assert cfg.sites["novelfull.com"].preferred == 1
+    assert cfg.sites["readnovelfull.com"].adapter == "readnovelfull"
     assert cfg.dedup.ask_from == 80
 
 
@@ -72,7 +74,7 @@ def test_stage1_passes_good(cfg):
 
 
 @pytest.mark.parametrize("kw,needle", [
-    ({"genres": ["Romance"], "synopsis": "x"}, "no category"),
+    ({"genres": ["Adult"], "synopsis": "x"}, "no category"),
     ({"genres": ["Fantasy", "Harem"]}, "excluded genre"),
     ({"chapters": 10}, "chapters"),
     ({"status": "hiatus"}, "status"),

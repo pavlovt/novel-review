@@ -2,7 +2,7 @@ from datetime import datetime
 from pathlib import Path
 
 from novel_review import cli, discovery
-from novel_review.discovery import freewebnovel, novelfull
+from novel_review.discovery import freewebnovel, novelfull, readnovelfull
 from novel_review.state import State
 
 FX = Path(__file__).parent / "fixtures" / "discovery"
@@ -25,6 +25,26 @@ def test_novelfull_novel():
     assert c.genres == ["Action", "Fantasy", "Slice of Life"]
     assert (c.rating, c.votes, c.rating_scale) == (8.8, 1479, 10)
     assert c.status == "ongoing" and c.synopsis and c.chapters
+
+
+def test_readnovelfull_listing():
+    items = readnovelfull.parse_listing(read("readnovelfull_genre.html"), "https://readnovelfull.com")
+    assert len(items) == 20          # the sidebar's lists are not novels of this listing
+    assert items[0].url.startswith("https://readnovelfull.com/") and items[0].latest_chapter
+    assert items[0].author
+
+
+def test_readnovelfull_novel():
+    c = readnovelfull.parse_novel(read("readnovelfull_novel.html"), "https://readnovelfull.com/x.html")
+    assert c.title == "World Defying Dan God" and c.author == "Ji Xiao Zei, Solitary Little Thief"
+    assert c.genres[:2] == ["Fantasy", "Comedy"] and c.status == "ongoing"
+    assert (c.rating, c.votes, c.rating_scale) == (8.7, 9470, 10)
+    assert c.chapters == 3820 and c.synopsis and "Wddg" in c.alt_names
+
+
+def test_readnovelfull_listing_url():
+    assert readnovelfull.listing_url("https://r.com", "Martial Arts", 2) == "https://r.com/genres/martial+arts?page=2"
+    assert readnovelfull.listing_url("https://r.com", "completed-novel", 1) == "https://r.com/novel-list/completed-novel?page=1"
 
 
 def test_freewebnovel_listing():

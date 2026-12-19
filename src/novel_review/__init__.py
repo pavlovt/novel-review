@@ -1,3 +1,3 @@
 """novel-review: find, judge and download novels as EPUB."""
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"
