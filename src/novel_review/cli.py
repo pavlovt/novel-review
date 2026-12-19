@@ -12,10 +12,10 @@ import yaml
 
 from . import discovery
 from .adding import adapter_for, queue_url, store
-from .config import ConfigError, load_config
+from .config import ConfigError, add_categories, load_config
 from .dedup import normalize_url
 from .engine import EngineError
-from .filters import stage1
+from .filters import Candidate, stage1, uncovered_labels
 from .library import LibraryError
 from .state import State
 
@@ -36,6 +36,19 @@ def setup_logging(db: str) -> Path:
     return path
 
 
+# labels left out of the automatic categories: explicit content, as in the exclude rules
+EXPLICIT = {"adult", "smut", "lolicon", "hentai", "ecchi", "harem", "yaoi", "yuri", "shounen ai",
+            "shoujo ai", "erotica", "pornographic", "fetish", "milf", "netorare/ntr", "gore"}
+
+
+def _add_new(config_path: str, labels: list[dict]) -> None:
+    """New genres and tags found while browsing become categories of the config."""
+    todo = [e["label"] for e in labels if e["label"].lower() not in EXPLICIT]
+    added = add_categories(config_path, todo) if todo else []
+    if added:
+        print(f"\nadded {len(added)} categories from new genres and tags: {', '.join(added)}")
+
+
 def cmd_discover(args, cfg) -> int:
     cat = cfg.categories.get(args.category)
     if cat is None:
@@ -44,16 +57,31 @@ def cmd_discover(args, cfg) -> int:
     sites = [(h, s.adapter) for h, s in cfg.sites.items() if s.adapter]
     if args.site:
         sites = [x for x in sites if x[0] == args.site]
+    seen: list[Candidate] = []
     with State(args.db) as state:
         for host, adapter in sites:
             print(f"== {host} ({adapter}) genres: {', '.join(cat.genres) or 'most-popular'}")
             for c in discovery.discover(host, adapter, cat.genres, pages=args.pages,
                                         limit=args.limit):
                 _store(state, c)
+                seen.append(c)
                 verdict = stage1(c, cfg)
                 rating = f"{c.rating}/{c.rating_scale:g} ({c.votes} votes)" if c.rating else "no rating"
                 flag = "ok" if verdict.passed else "reject: " + "; ".join(verdict.reasons)
                 print(f"{c.title} | {rating} | {', '.join(c.genres)} | {c.chapters} ch | {flag}")
+    _add_new(args.config, uncovered_labels(seen, cfg))
+    return 0
+
+
+def cmd_labels(args, cfg) -> int:
+    with State(args.db) as state:
+        rows = uncovered_labels((Candidate.from_row(r) for r in state.all_novels()), cfg)
+    if not rows:
+        print("every genre and tag seen so far is in a category or an exclude rule")
+    for e in rows:
+        print(f"{e['kind']:5} {e['label']} | {e['novels']} novels | {', '.join(sorted(e['sites']))}")
+    if args.add:
+        _add_new(args.config, rows)
     return 0
 
 
@@ -220,6 +248,9 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--pages", type=int, default=1)
     d.add_argument("--limit", type=int, default=10)
     d.set_defaults(fn=cmd_discover)
+    lb = sub.add_parser("labels", help="genres and tags seen on stored novels that no category covers")
+    lb.add_argument("--add", action="store_true", help="add them to the config as categories")
+    lb.set_defaults(fn=cmd_labels)
     a = sub.add_parser("add", help="queue any lncrawl-supported novel URL")
     a.add_argument("url")
     a.set_defaults(fn=cmd_add)

@@ -78,6 +78,24 @@ def matching_categories(c: Candidate, cfg: Config) -> list[str]:
             if labels & _lower(cat.genres) or any(_mentions(k, text) for k in cat.keywords)]
 
 
+def uncovered_labels(cands, cfg: Config) -> list[dict]:
+    """Genres and tags seen on `cands` that no category lists and no exclude rule names, most
+    common first: {kind, label, novels, sites}. They are the candidates for new categories."""
+    known = {g.lower() for c in cfg.categories.values() for g in c.genres}
+    known |= _lower(cfg.exclude.genres)
+    seen: dict[tuple[str, str], dict] = {}
+    for c in cands:
+        for kind, labels in (("genre", c.genres), ("tag", c.tags)):
+            for label in dict.fromkeys(x.strip() for x in labels or [] if x and x.strip()):
+                if label.lower() in known:
+                    continue
+                e = seen.setdefault((kind, label.lower()), {"kind": kind, "label": label,
+                                                            "novels": 0, "sites": set()})
+                e["novels"] += 1
+                e["sites"].add(c.site)
+    return sorted(seen.values(), key=lambda e: (-e["novels"], e["label"].lower()))
+
+
 def _months_since(when: datetime, now: datetime) -> float:
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)

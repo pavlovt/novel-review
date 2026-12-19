@@ -66,6 +66,17 @@ def test_novelcool_novel():
     assert c.synopsis == ""                      # the site shows "N/A" when it has none
 
 
+def test_novelcool_tags_are_kept_apart_from_genres():
+    html = """<h1 class="bookinfo-title">T</h1><div class="bookinfo-category-list">
+      <div class="bk-cate-item bk-cate-type1"><a href="/category/updated.html">Ongoing</a></div>
+      <div class="bk-cate-item"><a href="/category/Fantasy.html">Fantasy</a></div>
+      <div class="bk-cate-item"><a href="/category/Cheat+Systems.html">Cheat Systems</a></div>
+      <div class="bk-cate-item"><a href="/category/Dungeons.html">Dungeons</a></div>
+      <div class="bk-cate-item"><a href="/category/Completed.html">Completed</a></div></div>"""
+    c = novelcool.parse_novel(html, "https://www.novelcool.com/novel/T.html")
+    assert c.genres == ["Fantasy"] and c.tags == ["Cheat Systems", "Dungeons"] and c.status == "ongoing"
+
+
 def test_novelcool_listing_url():
     assert novelcool.listing_url("https://n.com", "popular", 1) == "https://n.com/category/popular.html"
     assert novelcool.listing_url("https://n.com", "Fantasy", 3) == "https://n.com/category/Fantasy_3.html"

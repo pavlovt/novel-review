@@ -1,6 +1,7 @@
 """Load and validate config.yaml (PLAN section 4)."""
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -284,3 +285,36 @@ def parse_config(raw: Any) -> Config:
 def load_config(path: str | Path = "config.yaml") -> Config:
     with open(path, encoding="utf-8") as f:
         return parse_config(yaml.safe_load(f))
+
+
+def add_categories(path: str | Path, labels: list[str]) -> list[str]:
+    """Append a category for each genre or tag label (name: its slug, genres: [label]) to the
+    categories section of the config file, keeping its comments and line endings. A label whose
+    slug is already a category is skipped. The result is checked before it is written. Returns
+    the names added."""
+    with open(path, encoding="utf-8", newline="") as f:
+        text = f.read()
+    nl = "\r\n" if "\r\n" in text else "\n"
+    existing = set((yaml.safe_load(text) or {}).get("categories") or {})
+    new: dict[str, str] = {}
+    for label in labels:
+        name = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+        if name and name not in existing and name not in new:
+            new[name] = label
+    if not new:
+        return []
+    block = "".join(f"  {n}:{nl}    genres: [{json.dumps(label)}]{nl}"
+                    f"    describe: {json.dumps(f'Novels labelled {label} on the sites.')}{nl}"
+                    for n, label in new.items())
+    lines = text.splitlines(keepends=True)
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("categories:"))
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"\S", lines[i])), len(lines))
+    while end > start + 1 and not lines[end - 1].strip():   # keep the blank line before the next section
+        end -= 1
+    lines[end:end] = [block]
+    out = "".join(lines)
+    parse_config(yaml.safe_load(out))                        # raises ConfigError, nothing is written
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(out)
+    return list(new)
+

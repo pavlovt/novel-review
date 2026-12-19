@@ -437,6 +437,10 @@ Dependencies: `anthropic`, `lncrawl-scraper`, `pyyaml`, `rapidfuzz`, `langdetect
 - **Site tags for discovery and filtering.** Today only genres are read from the sites; `tags`
   stay empty for the novelfull, freewebnovel and readnovelfull adapters and are filled only by
   lncrawl (noisy, see `docs/phase0-findings.md`).
+  Done so far: novelcool.com mixes the site's own tags (Cultivation, Dungeons ...) into its
+  genre list; its adapter keeps them in `tags`. `novel-review labels` (and the end of
+  `discover`) lists every genre and tag seen on stored novels that no category or exclude rule
+  covers, so new categories can be picked from what browsing found.
   1. Find out what each site really offers. The saved novel pages of novelfull, readnovelfull
      and freewebnovel show no tag block; the only tag-like data is the `keywords` meta tag, which
      is the noisy "novel updates / author ..." text lncrawl returns as tags. Check the sites for

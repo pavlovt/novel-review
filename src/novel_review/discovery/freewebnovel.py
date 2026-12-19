@@ -61,7 +61,7 @@ def parse_novel(html: str, url: str) -> Candidate:
         if icon and right:
             fields[icon["title"].lower()] = right
     author = _text(fields["author"]) if "author" in fields else None
-    genres = [_text(a) for a in fields["genre"].select("a")] if "genre" in fields else []
+    genres = [t for t in (_text(a) for a in fields["genre"].select("a")) if t] if "genre" in fields else []
     status = _text(fields["status"]).lower() if "status" in fields else None
     rating = votes = None
     m = re.search(r"([\d.]+)\s*/\s*5\s*\(\s*(\d+)\s*votes?", _text(soup.select_one("p.vote")))

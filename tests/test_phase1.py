@@ -11,7 +11,13 @@ from novel_review.dedup import (
     pick_preferred,
     title_key,
 )
-from novel_review.filters import Candidate, bayesian_rating, stage1, stage2_keywords
+from novel_review.filters import (
+    Candidate,
+    bayesian_rating,
+    stage1,
+    stage2_keywords,
+    uncovered_labels,
+)
 from novel_review.runner import spread_copies
 from novel_review.sources_index import SourceIndex
 from novel_review.state import State
@@ -174,6 +180,45 @@ def test_pick_preferred(cfg):
     other2 = cand(url="https://yyy.com/x", chapters=200)
     assert pick_preferred(fw, nf, cfg.sites) is nf
     assert pick_preferred(other1, other2, cfg.sites) is other2
+
+
+def test_uncovered_labels_lists_what_no_category_or_exclude_covers(cfg):
+    a = cand(genres=["Fantasy", "Harem", "Wuxia"], tags=["Dungeons", "Cheat Systems"], url="https://a.com/1")
+    b = cand(genres=["Fantasy", "Adult", ""], tags=["cheat systems"], url="https://b.com/2")
+    got = uncovered_labels([a, b], cfg)
+    assert [(e["kind"], e["label"], e["novels"]) for e in got] == [
+        ("tag", "Cheat Systems", 2), ("genre", "Adult", 1), ("tag", "Dungeons", 1)]
+    assert got[0]["sites"] == {"a.com", "b.com"}
+
+
+def test_add_categories_keeps_comments_and_line_endings(tmp_path):
+    from novel_review.config import add_categories
+    text = ("categories:\r\n  fantasy:\r\n    genres: [Fantasy]   # kept\r\n\r\n"
+            "exclude:\r\n  genres: [Harem]\r\n")
+    p = tmp_path / "c.yaml"
+    p.write_bytes(text.encode())
+    assert add_categories(p, ["Cheat Systems", "fantasy", "Dungeons", "Cheat Systems"]) == ["cheat-systems", "dungeons"]
+    out = p.read_bytes().decode()
+    assert "# kept" in out and "\n" not in out.replace("\r\n", "")          # still CRLF throughout
+    assert out.index("dungeons:") < out.index("exclude:")
+    cfg = load_config(p)
+    assert cfg.categories["cheat-systems"].genres == ["Cheat Systems"]
+    assert add_categories(p, ["Dungeons"]) == []                              # nothing new, nothing written
+
+
+def test_labels_add_makes_categories_of_new_genres_and_tags(tmp_path):
+    import shutil
+
+    from novel_review import cli
+    shutil.copy("config.yaml", tmp_path / "c.yaml")
+    db = tmp_path / "s.db"
+    with State(db) as st:
+        st.add_novel(url="https://a.com/1", site="a.com", title="One", author="A",
+                     genres=["Fantasy", "Adult", "Steampunk"], tags=["Dungeons", "Gore"])
+    assert cli.main(["--config", str(tmp_path / "c.yaml"), "--db", str(db), "labels", "--add"]) == 0
+    cats = load_config(tmp_path / "c.yaml").categories
+    assert {"steampunk", "dungeons"} <= set(cats)
+    assert "adult" not in cats and "gore" not in cats                      # explicit labels stay out
 
 
 def test_pick_balanced_takes_the_site_with_fewer_books(cfg):

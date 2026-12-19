@@ -49,11 +49,14 @@ def parse_novel(html: str, url: str) -> Candidate:
     soup = BeautifulSoup(html, "lxml")
     author = _text(soup.select_one(".bookinfo-author")).split(":", 1)[-1].strip() or None
     status = _text(soup.select_one(".bk-cate-type1")).lower() or None
-    # the page carries a desktop and a mobile copy of the list
-    genres = list(dict.fromkeys(
+    # the page carries a desktop and a mobile copy of one list, which mixes genres with the
+    # site's own tags (Cultivation, Regression, Dungeons ...); the known genres are told apart
+    labels = list(dict.fromkeys(
         _text(a) for a in soup.select(".bookinfo-category-list .bk-cate-item a[href*='/category/']")
         if "bk-cate-type1" not in (a.parent.get("class") or [])
         and _text(a).lower() not in ("ongoing", "completed", "updated")))
+    genres = [x for x in labels if x.lower() in GENRES]
+    tags = [x for x in labels if x.lower() not in GENRES]
     rating = votes = None
     rate = soup.select_one(".bookinfo-rate")
     if rate:
@@ -72,7 +75,7 @@ def parse_novel(html: str, url: str) -> Candidate:
         if when and (last_update is None or when > last_update):
             last_update = when
     return Candidate(url=url, title=_text(soup.select_one("h1.bookinfo-title")), author=author,
-                     synopsis=synopsis, genres=genres, status=status, chapters=chapters,
+                     synopsis=synopsis, genres=genres, tags=tags, status=status, chapters=chapters,
                      rating=rating, votes=votes, rating_scale=5, last_update=last_update)
 
 
