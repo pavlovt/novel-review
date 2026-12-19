@@ -427,3 +427,48 @@ Dependencies: `anthropic`, `lncrawl-scraper`, `pyyaml`, `rapidfuzz`, `langdetect
   instead of folders, or copies of the file (phase 5).
 - Whether to keep following ongoing novels and fetch new chapters (after phase 5).
 - Which novels go in the calibration set: about 40 titles you already know (phase 4).
+
+---
+
+## 9. Roadmap
+
+- **Site tags for discovery and filtering.** Today only genres are read from the sites; `tags`
+  stay empty for the novelfull, freewebnovel and readnovelfull adapters and are filled only by
+  lncrawl (noisy, see `docs/phase0-findings.md`).
+  1. Find out what each site really offers. The saved novel pages of novelfull, readnovelfull
+     and freewebnovel show no tag block; the only tag-like data is the `keywords` meta tag, which
+     is the noisy "novel updates / author ..." text lncrawl returns as tags. Check the sites for
+     real tag pages or per-novel tags (including other sites worth adding); where there are some,
+     read them in the adapter and store them in `tags`, apart from genres.
+  2. Config: `categories.<name>.tags` to match on tags like on genres, `exclude.tags` for stage 1,
+     and `filters.min_rating_by_tag` next to `min_rating_by_genre`. Tag names compare case-
+     insensitively after trimming; junk such as "novel updates" or "author ..." is dropped.
+  3. Browse listings by tag where a site has such pages, so a category can find novels
+     that carry the tag but not the genre.
+  Optional, after step 3: novelupdates.com as a source of ratings, votes, tags and genres only, never of
+     books (it hosts no chapters; it links to the translators' own sites). A series there would be
+     matched by title and author, with the existing duplicate check, to a novel found on a site we
+     can download from, and its tags and rating added to that novel. Open points: plain requests
+     get a Cloudflare 403 (lncrawl's scraper got one page through, which cannot be relied on),
+     and the site's terms on automated access have not been read. If it blocks us, drop it; the
+     rest of this item does not depend on it.
+  4. Show tags on the candidate and detail screens and let the config screen list the tags seen
+     so far, so they can be picked instead of typed.
+  *Done when* a category defined only by tags lists candidates from each site, a tag in
+  `exclude.tags` rejects at stage 1 with the tag named as the reason, and fixtures of each
+  site that has tags show them parsed.
+
+- **More sites.** Checked against lncrawl's index on 2026-12-19 (about 360 English crawlers, most
+  of them single-translator blogs or dead). In use: novelfull.com, freewebnovel.com,
+  readnovelfull.com, libread.com. Next, each needs its own discovery adapter:
+  - novelcool.com: downloads with lncrawl (7 s for one chapter) and its completed list has
+    thousands of pages, but it also holds comics; check that its listing can be limited to novels.
+  - mvlempyr.io: downloads (14 s), but its listing pages are rendered by JavaScript, so there is
+    nothing to parse without a browser.
+  - Not usable now: scribblehub.com (the home page loads, but the chapter list endpoint
+    `wp-admin/admin-ajax.php` shows a Cloudflare "Verify you are human" check, which is why a
+    one-chapter crawl timed out), royalroad.com (Cloudflare challenge), novelbin.com and novelfire.net (503/522),
+    allnovelfull.com (listing parses, but lncrawl fails with "Failed to parse chapter list" on 3
+    of 3 novels).
+  - Known limit: freewebnovel and libread listings stop at page 50 (about 1000 novels per genre or
+    sort); later pages repeat page 50.

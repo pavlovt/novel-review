@@ -132,6 +132,7 @@ sites:                                          # the novels come from these sit
   novelfull.com:      {adapter: novelfull,      preferred: 1}
   freewebnovel.com:   {adapter: freewebnovel,   preferred: 2}
   readnovelfull.com:  {adapter: readnovelfull,  preferred: 3}
+  libread.com:        {adapter: freewebnovel,   preferred: 4}
 
 download:
   format: epub
