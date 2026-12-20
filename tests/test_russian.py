@@ -326,7 +326,14 @@ def test_each_language_has_its_own_lock(tmp_path):
     assert runner.lock_file(en).name == "_run.lock" and runner.lock_file(ru).name == "_run.ru.lock"
 
 
-def test_an_english_run_does_not_stop_or_close_the_russian_one(ru_world):
+def test_an_english_run_does_not_stop_or_close_the_russian_one(ru_world, monkeypatch):
+    def fake_fetch(row, tmp, cache_dir=None):
+        tmp.mkdir(parents=True, exist_ok=True)
+        f = tmp / "ru.epub"
+        f.write_bytes(_epub())
+        return f
+
+    monkeypatch.setattr(runner.samlib, "fetch_epub", fake_fetch)
     en = load_config("config.yaml")
     en.download.library_dir = ru_world.cfg.download.library_dir
     st = ru_world.state

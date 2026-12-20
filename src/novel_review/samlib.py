@@ -107,7 +107,10 @@ _LETTERS = {
 
 
 def letters_for(name_token: str) -> list[str]:
-    return list(_LETTERS.get(name_token[:1], ""))
+    first = name_token[:1].lower()
+    if "a" <= first <= "z":
+        return [first]
+    return list(_LETTERS.get(first, ""))
 
 
 _AUTHOR_RE = re.compile(r"<DL><a href=/(?P<letter>[a-z])/(?P<slug>[^/>\s\"]+)/?>(?P<name>[^<]+)</a>", re.IGNORECASE)
@@ -135,7 +138,8 @@ def author_index(letter: str, cache_dir: Path | None, get: Callable = _get) -> l
 def find_authors(name: str, cache_dir: Path | None, get: Callable = _get, limit: int = 4) -> list[dict]:
     """Authors of samlib whose name matches `name`. The surname is usually the last word."""
     words = [w for w in _tokens(name) if len(w) > 1]
-    for word in (words[-1:] + words[:1]) if words else []:
+    candidates = list(dict.fromkeys(words[-1:] + words[:1])) if words else []
+    for word in candidates:
         found = [a for letter in letters_for(word) for a in author_index(letter, cache_dir, get)
                  if names_match(name, a["name"])]
         if found:

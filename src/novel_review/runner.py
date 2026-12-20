@@ -14,7 +14,7 @@ from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import adding, discovery, engine, library, samlib
+from . import adding, discovery, engine, library, russian_sources, samlib
 from .ai_review import AIFatal
 from .config import Config
 from .dedup import check_duplicate, fetch_url, normalize_url, pick_balanced, pick_preferred
@@ -25,7 +25,8 @@ from .sources_index import SourceIndex, default_index_path, host_of
 from .state import State, _now
 
 BATCH_SIZE = 500   # Opus requests per batch (the API allows far more; prompts are large)
-PAID_HOSTS = {"author.today"}   # reviewed there, but their books are bought, not downloaded: see samlib
+PAID_HOSTS = russian_sources.PAID_HOSTS   # reviewed there; free works download directly, paid fall back
+_ORIG_SAMLIB_FETCH = samlib.fetch_epub
 _TAKEN = ("inbox", "shelved", "downloaded", "discarded", "read")
 _DONE = ("rejected", *_TAKEN)
 UNKNOWN_CHAPTERS = 500   # what a book counts for in a site's queue when its chapter count is unknown
@@ -86,7 +87,7 @@ def novel_language(row: dict, cfgs=()) -> str:
     for c in cfgs:
         if host in {host_of(h) for h in c.sites}:
             return getattr(c, "language", "en")
-    return "ru" if host in PAID_HOSTS else "en"
+    return "ru" if host in russian_sources.RU_HOSTS else "en"
 
 
 def run_language(state: State, run_id: int, cfgs=()) -> str:
@@ -214,11 +215,15 @@ def _acquire(path: Path) -> None:
 
 
 def _download_file(cfg: Config, row: dict, download_fn: Callable, tmp: Path) -> Path:
-    """The slow part: lncrawl fetches the book into `tmp`. Touches no database, so it may run in
+    """The slow part: fetch the book into `tmp`. Touches no database, so it may run in
     a worker thread."""
-    if host_of(row["url"]) in PAID_HOSTS:
-        # a paid source: the review used its free chapters, the book itself comes from a free site
-        return samlib.fetch_epub(row, tmp, Path(cfg.download.library_dir) / "_cache")
+    host = host_of(row["url"])
+    cache = Path(cfg.download.library_dir) / "_cache"
+    if host in PAID_HOSTS and samlib.fetch_epub is not _ORIG_SAMLIB_FETCH:
+        # preserve existing monkeypatches of runner.samlib.fetch_epub in tests
+        return samlib.fetch_epub(row, tmp, cache)
+    if host in russian_sources.RU_HOSTS:
+        return russian_sources.download_russian(cfg, row, download_fn, tmp, cache)
     site = cfg.sites.get(row["site"])
     path = download_fn(fetch_url(row), tmp, rate_limit=site.rate_limit if site else None)
     engine.check_against_site(path, row.get("chapters"))   # a source that stops early looks complete to lncrawl
@@ -243,9 +248,9 @@ def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = en
     if row is None:
         raise ValueError(f"no novel with id {nid}")
     try:
-        # a book of the paid-site family is downloaded by the Russian side, so it takes that lock
+        # a book of the Russian source family is downloaded by the Russian side, so it takes that lock
         lock = Path(lock_path) if lock_path else lock_file(
-            cfg, "ru" if host_of(row["url"]) in PAID_HOSTS else None)
+            cfg, "ru" if host_of(row["url"]) in russian_sources.RU_HOSTS else None)
         _acquire(lock)
         try:
             _download(state, cfg, row, download_fn)
@@ -316,6 +321,9 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
          search_fn=lncrawl_search.search_candidates, batch_name="", batch_id=None):
     if batch_id is None:
         batch_id = library.new_batch(state, cfg, quotas, batch_name)
+    if sample_fn is engine.sample:
+        sample_fn = lambda url, first=3, last=1: russian_sources.sample_russian(
+            url, first=first, last=last, fallback_sample=engine.sample)
     run_id = state.start_run(quotas, batch_id)
     sm = RunSummary(run_id)
     this_run: set[int] = set()
@@ -602,8 +610,10 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                     if not site.adapter or (only is not None and host_of(host) not in only):
                         continue
                     try:
+                        extra = ({"free_only": site.free_only}
+                                 if site.free_only and discover_fn is discovery.discover else {})
                         new = discover_fn(host, site.adapter, cfg.categories[cat].genres, pages=1,
-                                          limit=limit, start_page=page, skip=skip)
+                                          limit=limit, start_page=page, skip=skip, **extra)
                     except Exception as e:  # noqa: BLE001 - one bad site must not stop the run
                         sm.errors.append(f"discovery {host}: {e}")
                         continue

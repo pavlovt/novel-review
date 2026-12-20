@@ -1,8 +1,9 @@
 # Russian books. Used by the "Start Russian run" button (Run page) and by
 #   novel-review --config config.ru.yaml run --want fantasy-ru=3
-# Books are found and reviewed on author.today (the AI reads its free opening chapters). The
-# full book is downloaded from a free source, samlib.ru, by author and title. A book the AI
-# accepts but samlib.ru does not have goes to the Manual list in the web UI.
+# Books are discovered and reviewed across author.today, litmarket.ru, litnet.com (free),
+# fanfics.me (Originals), ficbook.net (Originals), and fb2.top. Direct EPUB/FB2 downloads are
+# preferred over chapter scraping; FB2 files are converted to EPUB automatically. Paid author.today
+# works fall back across samlib.ru and the other free sources; misses go to the Manual list.
 language: ru
 
 categories:                  # names end in -ru so they never clash with config.yaml
@@ -59,7 +60,12 @@ review:
   use_batches: true
 
 sites:
-  author.today: {adapter: authortoday, preferred: 1}
+  author.today: {adapter: authortoday, preferred: 1}  # add free_only: true to browse only free books
+  litmarket.ru: {adapter: litmarket, preferred: 2, free_only: true}
+  litnet.com: {adapter: litnet, preferred: 3, free_only: true}
+  fanfics.me: {adapter: fanfics, preferred: 4}
+  ficbook.net: {adapter: ficbook, preferred: 5}
+  fb2.top: {adapter: fb2top, preferred: 6}
 
 search: {enabled: false}
 

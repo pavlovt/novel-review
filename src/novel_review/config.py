@@ -11,7 +11,10 @@ import yaml
 
 CRITERIA = ("category_fit", "prose", "grammar_translation", "pacing", "characters", "originality")
 LANGUAGES = ("en", "ru")   # the languages the text checks and AI prompts know
-ADAPTERS = ("novelfull", "freewebnovel", "readnovelfull", "novelcool", "authortoday")  # the site layouts in discovery.LAYOUTS
+ADAPTERS = (
+    "novelfull", "freewebnovel", "readnovelfull", "novelcool", "authortoday",
+    "litmarket", "litnet", "fanfics", "ficbook", "fb2top",
+)  # the site layouts in discovery.LAYOUTS
 
 
 class ConfigError(ValueError):
@@ -68,6 +71,7 @@ class Site:
     adapter: str | None = None
     preferred: int | None = None
     rate_limit: float | None = None
+    free_only: bool = False
 
 
 @dataclass
@@ -248,6 +252,8 @@ def parse_config(raw: Any) -> Config:
             _num(errors, f"sites.{host}.preferred", s["preferred"], 1)
         if s.get("rate_limit") is not None:
             _num(errors, f"sites.{host}.rate_limit", s["rate_limit"], 0.0001)
+        if "free_only" in s and not isinstance(s["free_only"], bool):
+            errors.append(f"sites.{host}.free_only: must be true or false")
 
     quota = _section(errors, raw, "default_quota")
     for name, n in quota.items():

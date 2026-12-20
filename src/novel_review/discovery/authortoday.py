@@ -46,15 +46,17 @@ def _text(el) -> str:
     return re.sub(r"\s+", " ", el.get_text(" ", strip=True)) if el else ""
 
 
-def listing_url(base: str, genre: str, page: int) -> str:
+def listing_url(base: str, genre: str, page: int, free_only: bool = False) -> str:
     """`genre` is a label ('Боевое фэнтези'), a slug, or a sort ('likes') for all genres.
-    Books of the genre, e-books only, the most liked first."""
+    Books of the genre, e-books only, the most liked first. With `free_only=True`, adds
+    `access=free` to list only free works."""
     if genre == "most-popular":      # what discover() asks for when a category lists no genre
         genre = "likes"
+    free = "&access=free" if free_only else ""
     if genre in SORTS:
-        return f"{base}/work/genre/all/ebook?sorting={genre}&page={page}"
+        return f"{base}/work/genre/all/ebook?sorting={genre}{free}&page={page}"
     slug = _BY_CASE.get(genre.casefold(), genre)
-    return f"{base}/work/genre/{slug}/ebook?sorting=likes&page={page}"
+    return f"{base}/work/genre/{slug}/ebook?sorting=likes{free}&page={page}"
 
 
 def _int(text: str) -> int | None:

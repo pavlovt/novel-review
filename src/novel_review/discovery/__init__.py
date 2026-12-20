@@ -2,6 +2,7 @@
 lncrawl-scraper so requests get its pacing and Retry-After handling."""
 from __future__ import annotations
 
+import inspect
 import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -10,7 +11,18 @@ from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 
 from ..filters import Candidate
-from . import authortoday, freewebnovel, novelcool, novelfull, readnovelfull
+from . import (
+    authortoday,
+    fanfics,
+    fb2top,
+    ficbook,
+    freewebnovel,
+    litmarket,
+    litnet,
+    novelcool,
+    novelfull,
+    readnovelfull,
+)
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +46,23 @@ LAYOUTS = {
                         novelcool.listing_url),
     "authortoday": Layout("authortoday", authortoday.parse_listing, authortoday.parse_novel,
                           authortoday.listing_url),
+    "litmarket": Layout("litmarket", litmarket.parse_listing, litmarket.parse_novel,
+                        litmarket.listing_url),
+    "litnet": Layout("litnet", litnet.parse_listing, litnet.parse_novel,
+                     litnet.listing_url),
+    "fanfics": Layout("fanfics", fanfics.parse_listing, fanfics.parse_novel,
+                      fanfics.listing_url),
+    "ficbook": Layout("ficbook", ficbook.parse_listing, ficbook.parse_novel,
+                      ficbook.listing_url),
+    "fb2top": Layout("fb2top", fb2top.parse_listing, fb2top.parse_novel,
+                     fb2top.listing_url),
 }
+
+
+def _call_with_free(fn, *args, free_only: bool = False):
+    if "free_only" in inspect.signature(fn).parameters:
+        return fn(*args, free_only=free_only)
+    return fn(*args)
 
 
 def soup(html: str) -> BeautifulSoup:
@@ -48,7 +76,7 @@ def make_scraper(base_url: str):
 
 def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
              limit: int | None = None, scraper=None, start_page: int = 1,
-             skip: Callable[[str], bool] | None = None) -> Iterator[Candidate]:
+             skip: Callable[[str], bool] | None = None, free_only: bool = False) -> Iterator[Candidate]:
     """Yield full candidates for the novels in the given genre listings.
     `site` is a host such as novelfull.com. Listing order is kept (best first). Per genre it
     reads `pages` listing pages from `start_page` and yields at most `limit` novels. A novel
@@ -62,8 +90,9 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
         n = 0
         for page in range(start_page, start_page + pages):
             try:
-                html = str(scraper.get_soup(layout.listing_url(base, genre, page)))
-                items = layout.parse_listing(html, base)
+                url = _call_with_free(layout.listing_url, base, genre, page, free_only=free_only)
+                html = str(scraper.get_soup(url))
+                items = _call_with_free(layout.parse_listing, html, base, free_only=free_only)
             except Exception as e:  # noqa: BLE001 - a bad listing ends this genre, not the site
                 log.warning("%s: listing %r page %s failed: %s", site, genre, page, e)
                 break
