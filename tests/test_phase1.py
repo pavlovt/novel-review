@@ -29,6 +29,8 @@ NOW = datetime(2026, 12, 18, tzinfo=timezone.utc)
 def cfg(tmp_path):
     c = load_config("config.yaml")
     c.filters.max_months_since_update = 12   # the staleness tests must not depend on the user's setting
+    c.exclude.genres = ["Harem", "Smut", "Yaoi", "Shounen Ai"]   # nor the exclusions or the comedy bar
+    c.filters.min_rating_by_genre = {"Comedy": 8.5}
     return c
 
 
@@ -329,3 +331,13 @@ def test_comedy_needs_a_higher_rating(cfg):
     assert any("no rating" in w for w in unrated.reasons)
     # a non-comedy with the same 8.2 rating is unaffected
     assert stage1(cand(rating=8.2, votes=2000), cfg, now=NOW).passed
+
+
+def test_a_genres_own_minimum_can_be_lower_than_the_general_one(cfg):
+    cfg.filters.min_rating_by_genre = {"Comedy": 6.0}
+    ok = stage1(cand(genres=["Fantasy", "Comedy"], rating=6.8, votes=2000), cfg, now=NOW)
+    assert ok.passed                     # 6.8 is under the general 7.0 but over the comedy minimum
+    low = stage1(cand(genres=["Fantasy", "Comedy"], rating=5.4, votes=2000), cfg, now=NOW)
+    assert not low.passed and any("Comedy needs a rating of 6.0" in w for w in low.reasons)
+    # other genres still use the general minimum
+    assert not stage1(cand(rating=6.8, votes=2000), cfg, now=NOW).passed

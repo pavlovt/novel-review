@@ -4,7 +4,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.16.0). All build phases from the plan are coded and tested
+**Status:** early development (0.17.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -43,6 +43,7 @@ to change).
 | `novel-review review URL --category fantasy` | Runs stages 1 to 5 on a queued URL. |
 | `novel-review import-library DIR` | Registers EPUBs you already have, so they count as duplicates. |
 | `novel-review calibrate [FILE]` | Compares the AI with your verdicts on a calibration set. |
+| `novel-review compare-screen [--model ID] [--limit N]` | Runs an OpenRouter free model over synopses Haiku already screened and counts where they agree. Needs `OPENROUTER_API_KEY`; calls nothing from Anthropic. |
 
 The web UI has these screens: dashboard (live run progress), new run, review inbox, shelves,
 possible duplicates, candidates, novel detail, AI vs you, add URL and configuration.
@@ -56,6 +57,19 @@ discovering for what is still missing. `status` shows how many are waiting. Set 
 review everything at once at full price.
 
 A daily run with Windows Task Scheduler is described in [docs/scheduling.md](docs/scheduling.md).
+
+## Free model for the synopsis screen
+
+`review.free_screen_model` (set in `config.yaml`, left empty in `config.ru.yaml`) sends the stage 2
+synopsis screen to an [OpenRouter](https://openrouter.ai/collections/free-models) free model
+instead of Haiku. It is for English runs only: a Russian config never uses it. Set the
+`OPENROUTER_API_KEY` environment variable. The chapter review (stage 5), the Opus batches and the
+rejection chat stay on Claude. If OpenRouter fails on one book, that book is screened by Haiku; if
+the key is rejected, the model is gone or the daily free limit is used up, the rest of the run
+uses Haiku. Without the key the whole run uses Haiku and the log says so. Each stage 2 result
+records which model answered, and the run's token line lists the free model next to the Claude
+models. Before trusting a free model, run `novel-review compare-screen` to see how often it agrees
+with the Haiku screens already stored in your database.
 
 ## Russian books
 

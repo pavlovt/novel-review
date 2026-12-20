@@ -57,6 +57,9 @@ class Review:
     reject_at: float = 5.0
     screen_model: str = "claude-haiku-5-5"
     borderline_model: str = "claude-opus-5-5"
+    # an OpenRouter model (e.g. a ":free" one) for the stage 2 synopsis screen; "" = use screen_model.
+    # Only English configs use it; needs OPENROUTER_API_KEY, and falls back to screen_model on trouble.
+    free_screen_model: str = ""
     use_batches: bool = True
 
 
@@ -225,6 +228,8 @@ def parse_config(raw: Any) -> Config:
         v = getattr(review, k)
         if not isinstance(v, str) or not v.strip():
             errors.append(f"review.{k}: must be a model name")
+    if not isinstance(review.free_screen_model, str):
+        errors.append("review.free_screen_model: must be a model name, or empty for none")
     if not isinstance(review.use_batches, bool):
         errors.append("review.use_batches: must be true or false")
 

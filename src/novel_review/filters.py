@@ -143,14 +143,19 @@ def stage1(c: Candidate, cfg: Config, site_means: dict[str, float] | None = None
     if c.rating is not None and c.votes is not None:
         mean = (site_means or {}).get(c.site, f.default_site_mean)
         score = bayesian_rating(c.rating, c.votes, c.rating_scale, mean, f.vote_prior)
-        if score < f.min_bayesian_rating:
-            why.append(f"Bayesian rating {score:.2f} below {f.min_bayesian_rating}")
 
+    # a genre's own minimum replaces the general one: it can raise the bar (comedies need more)
+    # or lower it (comedies are fine from 6); with several such genres the strictest applies
     labels = _lower(c.genres) | _lower(c.tags)
-    for genre, need in f.min_rating_by_genre.items():
-        if genre.casefold() in labels and (score is None or score < need):
+    own = {g: need for g, need in f.min_rating_by_genre.items() if g.casefold() in labels}
+    if score is not None and not own and score < f.min_bayesian_rating:
+        why.append(f"Bayesian rating {score:.2f} below {f.min_bayesian_rating}")
+    if own:
+        need = max(own.values())
+        if score is None or score < need:
+            strictest = max(own, key=own.get)
             got = "no rating" if score is None else f"rating {score:.2f}"
-            why.append(f"{genre} needs a rating of {need}: {got}")
+            why.append(f"{strictest} needs a rating of {need}: {got}")
 
     return FilterResult(not why, why, cats, score)
 

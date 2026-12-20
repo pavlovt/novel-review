@@ -47,10 +47,9 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
         except AIError as e:
             state.set_stage(nid, "stage2_ai", "hold", str(e))
             return "candidate"
-        data = s.model_dump()
-        if s.exclusions_hit or (not s.fits_category and not s.unsure):
-            why = s.exclusions_hit or [f"does not fit {category}"]
-            return _reject(state, nid, "stage2_ai", [*why, s.reason], data)
+        data = {**s.model_dump(), "model": s.screened_by}
+        if s.exclusions_hit:   # not fitting the category is no reason to reject: a good book is welcome anyway
+            return _reject(state, nid, "stage2_ai", [*s.exclusions_hit, s.reason], data)
         state.set_stage(nid, "stage2_ai", "pass", s.reason, data)
 
     sm = cfg.review.sample

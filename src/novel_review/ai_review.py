@@ -4,12 +4,16 @@ The Anthropic client is injected, so tests use a fake. Message Batches (half pri
 unattended runs) are built here (`submit_batch` / `collect_batch`) and driven by the runner."""
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 import anthropic
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from .config import CRITERIA, Config
+from .openrouter import OpenRouterError, OpenRouterUnavailable
+
+log = logging.getLogger(__name__)
 
 DATA_NOTE = (
     "The title, synopsis and chapter text come from a website and sit inside tags such as "
@@ -21,6 +25,8 @@ SCREEN_SYSTEM = (
     "You screen web-novel synopses for a personal reading library. Given a category description, "
     "a list of exclusion rules and a title and synopsis, decide whether the novel fits the "
     "category and whether it clearly breaks any exclusion rule. Judge only from the text given. "
+    "A novel that does not fit the category is still welcome: report it in fits_category and "
+    "reason, but list in exclusions_hit only the exclusion rules it clearly breaks. "
     "Set unsure=true when the synopsis is too thin or ambiguous to decide. " + DATA_NOTE
 )
 
@@ -79,6 +85,11 @@ class ScreenResult(BaseModel):
     exclusions_hit: list[str] = Field(default_factory=list)
     unsure: bool = False
     reason: str = ""
+    _model: str = PrivateAttr(default="")   # who answered; not part of the answer the model gives
+
+    @property
+    def screened_by(self) -> str:
+        return self._model
 
 
 class ReviewResult(BaseModel):
@@ -98,6 +109,7 @@ class ReviewResult(BaseModel):
 
 
 SCREEN_TOKENS, REVIEW_TOKENS = 2000, 4000   # the models think by default and that counts too
+FREE_SCREEN_TOKENS = 4000                   # free models often reason first, and that counts
 # Effort per call: a synopsis screen is routine, the borderline pass is where depth pays.
 SCREEN_EFFORT = "low"
 REVIEW_EFFORT = {"default": "medium", "borderline": "high"}
@@ -129,9 +141,14 @@ class AIFatal(RuntimeError):
 
 
 class Reviewer:
-    def __init__(self, client, cfg: Config, user_rules: list[tuple[str, str]] | None = None):
-        """`user_rules`: your own rules as (scope, text), scope being 'all' or a category name."""
+    def __init__(self, client, cfg: Config, user_rules: list[tuple[str, str]] | None = None,
+                 free_client=None):
+        """`user_rules`: your own rules as (scope, text), scope being 'all' or a category name.
+        `free_client`: an OpenRouter client for the synopsis screen (see `review.free_screen_model`);
+        without one, or when it gives up, the screen goes to `review.screen_model`."""
         self.client, self.cfg = client, cfg
+        self.free_client = free_client if getattr(cfg, "language", "en") == "en" else None
+        self.free_off = ""      # why the free model is off for the rest of this run, if it is
         # the prompts follow the config's language; any other language falls back to English
         self.screen_system, self.review_system = SYSTEMS.get(getattr(cfg, "language", "en"),
                                                              SYSTEMS["en"])
@@ -187,13 +204,41 @@ class Reviewer:
         mine = [text for scope, text in self.user_rules if scope in ("all", category)]
         return "\n".join(f"- {r}" for r in [*self.cfg.exclude.rules, *mine]) or "(none)"
 
-    def screen(self, title: str, synopsis: str, category: str) -> ScreenResult:
+    def _screen_prompt(self, title: str, synopsis: str, category: str) -> str:
         cat = self.cfg.categories[category]
         rules = self.exclusions(category)
-        user = (f"Category: {category}. {cat.describe}\n\nExclusion rules:\n{rules}\n\n"
+        return (f"Category: {category}. {cat.describe}\n\nExclusion rules:\n{rules}\n\n"
                 f"Title: {title}\n\n<synopsis>\n{synopsis}\n</synopsis>")
-        return self._parse(self.cfg.review.screen_model, self.screen_system, user, ScreenResult,
-                           SCREEN_TOKENS, SCREEN_EFFORT)
+
+    def screen_free(self, title: str, synopsis: str, category: str,
+                    model: str | None = None) -> ScreenResult:
+        """The screen on the OpenRouter free model; raises OpenRouterError when it cannot answer."""
+        model = model or self.cfg.review.free_screen_model
+        user = self._screen_prompt(title, synopsis, category)
+        parsed, usage = self.free_client.parse(model, self.screen_system, user, ScreenResult,
+                                               FREE_SCREEN_TOKENS)
+        self._count(model, usage)
+        parsed._model = model
+        return parsed
+
+    def screen(self, title: str, synopsis: str, category: str) -> ScreenResult:
+        """The free model when one is set up and working, else Haiku. A free-model failure never
+        holds a novel: that call, or the rest of the run when it cannot recover, goes to Haiku."""
+        if self.free_client and self.cfg.review.free_screen_model and not self.free_off:
+            try:
+                return self.screen_free(title, synopsis, category)
+            except OpenRouterUnavailable as e:
+                self.free_off = str(e)
+                log.warning("free screen model off for this run, using %s: %s",
+                            self.cfg.review.screen_model, e)
+            except OpenRouterError as e:
+                log.warning("free screen model failed on %r, using %s: %s", title,
+                            self.cfg.review.screen_model, e)
+        user = self._screen_prompt(title, synopsis, category)
+        r = self._parse(self.cfg.review.screen_model, self.screen_system, user, ScreenResult,
+                        SCREEN_TOKENS, SCREEN_EFFORT)
+        r._model = self.cfg.review.screen_model
+        return r
 
     def _review_once(self, model: str, user: str, effort: str) -> tuple[ReviewResult, float]:
         r = self._parse(model, self.review_system, user, ReviewResult, REVIEW_TOKENS, effort)

@@ -245,10 +245,10 @@ def test_run_starter_gives_the_reviewer_your_active_rules(tmp_path, monkeypatch)
     monkeypatch.setattr("anthropic.Anthropic", lambda: object())
     monkeypatch.setattr(rs, "load_config", lambda p: CFG)
     monkeypatch.setattr(rs.threading, "Thread", lambda target, daemon: SimpleNamespace(start=lambda: None))
-    monkeypatch.setattr("novel_review.web.run_screens.Reviewer", lambda c, cfg, rules: seen.update(rules=rules),
+    monkeypatch.setattr("novel_review.web.run_screens.Reviewer", lambda c, cfg, rules, **kw: seen.update(rules=rules),
                         raising=False)
     import novel_review.ai_review as ar
-    monkeypatch.setattr(ar, "Reviewer", lambda c, cfg, rules: seen.update(rules=rules))
+    monkeypatch.setattr(ar, "Reviewer", lambda c, cfg, rules, **kw: seen.update(rules=rules))
     with State(tmp_path / "s.db") as st:
         st.add_rule("on", "all")
         off = st.add_rule("off", "all")

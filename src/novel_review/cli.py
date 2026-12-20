@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from collections import Counter
 from logging.handlers import RotatingFileHandler
@@ -235,8 +236,36 @@ def _reviewer(state, cfg):
     import anthropic
 
     from .ai_review import Reviewer
+    from .openrouter import client_for
     return Reviewer(anthropic.Anthropic(), cfg,
-                    [(r["scope"], r["text"]) for r in state.rules(active_only=True)])
+                    [(r["scope"], r["text"]) for r in state.rules(active_only=True)],
+                    free_client=client_for(cfg))
+
+
+def cmd_compare_screen(args, cfg) -> int:
+    """Run a free OpenRouter model over the synopses Haiku has already screened and compare."""
+    from . import compare_screen
+    from .ai_review import Reviewer
+    from .openrouter import KEY_VAR, OpenRouterClient
+    model = args.model or cfg.review.free_screen_model
+    if not model:
+        print("name a model with --model, or set review.free_screen_model in the config")
+        return 2
+    if cfg.language != "en":
+        print("the free screen model is for English runs only")
+        return 2
+    if not os.environ.get(KEY_VAR):
+        print(f"set {KEY_VAR} (an OpenRouter key) first")
+        return 2
+    reviewer = Reviewer(None, cfg, free_client=OpenRouterClient())
+    with State(args.db) as state:
+        pairs = compare_screen.compare(
+            state, cfg, lambda t, s, c: reviewer.screen_free(t, s, c, model), args.limit,
+            args.category, progress=lambda i, n: print(f"\r{i}/{n} screened", end="", flush=True))
+    print()
+    print(compare_screen.report(pairs, model))
+    print(reviewer.usage_text())
+    return 0
 
 
 def cmd_progress(args, cfg) -> int:
@@ -300,6 +329,12 @@ def main(argv: list[str] | None = None) -> int:
     pg.add_argument("--every", type=float, default=0, metavar="SECONDS",
                     help="repeat every N seconds until the run ends (default: once)")
     pg.set_defaults(fn=cmd_progress)
+    cs = sub.add_parser("compare-screen", help="compare a free OpenRouter model with the stored Haiku "
+                        "synopsis screens (needs OPENROUTER_API_KEY; no Anthropic calls)")
+    cs.add_argument("--model", help="OpenRouter model id (default: review.free_screen_model)")
+    cs.add_argument("--limit", type=int, default=50, help="how many stored screens to compare")
+    cs.add_argument("--category", help="screen all as this category (default: the book's own)")
+    cs.set_defaults(fn=cmd_compare_screen)
     k = sub.add_parser("calibrate", help="compare the AI with your verdicts on a calibration set")
     k.add_argument("file", nargs="?", default="calibration/calibration.yaml")
     k.add_argument("--force", action="store_true", help="re-review entries that already have scores")

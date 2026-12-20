@@ -118,13 +118,12 @@ categories:
     describe: "Chinese fantasy with mixed magic systems."
 
 exclude:
-  genres: [Harem, Smut, Yaoi, Shounen Ai]        # stage 1, free
+  genres: [Yaoi, Shounen Ai]                     # stage 1, free (harem, smut and mature books are fine)
   authors: []
   urls: []
   title_regex: []
   keywords: []                                   # stage 2 on title + synopsis, free
   rules:                                         # stage 2 + 5, checked by AI
-    - "Protagonist is reincarnated as a villainess"
     - "Most of the plot is romance rather than the main genre"
 
 filters:
@@ -132,18 +131,19 @@ filters:
   status: [completed, ongoing]
   max_months_since_update: null                  # off: old novels are fine if the quality is good (ongoing only)
   min_bayesian_rating: 7.0                       # 0-10 scale
-  min_rating_by_genre: {Comedy: 8.5}             # comedies only when very well rated
+  min_rating_by_genre: {Comedy: 6.0}             # replaces min_bayesian_rating for that genre; the AI review still decides
   vote_prior: 50                                 # m in the Bayesian average
   default_site_mean: 7.0                         # C when a site's mean is unknown
   reject_mtl: true
 
 review:
   sample: {first: 3, last: 1}
-  weights: {category_fit: 2, prose: 1.5, grammar_translation: 1.5, pacing: 1, characters: 1, originality: 1}
+  weights: {category_fit: 0, prose: 1.5, grammar_translation: 1.5, pacing: 1, characters: 1, originality: 1}
   accept_at: 4.0                                 # AI score (0-10) at or above this is acceptable; exclusions, red flags and stages 1-4 can still reject
   reject_at: 4.0                                 # must not exceed accept_at; equal = no borderline band, so no second (Opus) review on score alone
   screen_model: claude-haiku-5-5
   borderline_model: claude-opus-5-5
+  free_screen_model: z-ai/glm-5.3:free           # stage 2 synopsis screen on an OpenRouter free model (English only; needs OPENROUTER_API_KEY, falls back to screen_model); "" = off
   use_batches: true                              # borderline novels go to Opus as a half-price batch; answers are applied by the next run
 
 sites:

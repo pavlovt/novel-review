@@ -121,9 +121,16 @@ def test_pipeline_stage1_reject_spends_no_ai_and_no_download(tmp_path):
 
 
 def test_pipeline_synopsis_screen_rejects_before_download(tmp_path):
-    bad = ScreenResult(fits_category=False, reason="romance")
+    bad = ScreenResult(fits_category=False, exclusions_hit=["Most of the plot is romance"], reason="romance")
     _, _, out, _, calls = run(tmp_path, {"claude-haiku-5-5": [bad]})
     assert out == "rejected" and not calls
+
+
+def test_a_book_outside_the_category_is_still_reviewed_on_its_merits(tmp_path):
+    off = ScreenResult(fits_category=False, reason="a fishing shop story, not really sci-fi")
+    s, nid, out, _, calls = run(tmp_path, {"claude-haiku-5-5": [off, review_result(8)]})
+    assert out == "approved" and calls
+    assert s.get_stage(nid, "stage2_ai")["verdict"] == "pass"
 
 
 def test_pipeline_text_check_rejects_before_ai_review(tmp_path):

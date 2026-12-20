@@ -79,10 +79,11 @@ def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: lis
 
     from .. import runner
     from ..ai_review import Reviewer
+    from ..openrouter import client_for
     cfg = load_config(config_path or "config.yaml")
     with State(db_path) as st:
         rules = [(r["scope"], r["text"]) for r in st.rules(active_only=True)]
-    reviewer = Reviewer(anthropic.Anthropic(), cfg, rules)
+    reviewer = Reviewer(anthropic.Anthropic(), cfg, rules, free_client=client_for(cfg))
 
     def work() -> None:
         try:
