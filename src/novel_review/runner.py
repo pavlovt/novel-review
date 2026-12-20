@@ -25,7 +25,7 @@ from .sources_index import SourceIndex, default_index_path, host_of
 from .state import State
 
 BATCH_SIZE = 500   # Opus requests per batch (the API allows far more; prompts are large)
-_TAKEN = ("inbox", "shelved", "downloaded", "discarded")
+_TAKEN = ("inbox", "shelved", "downloaded", "discarded", "read")
 _DONE = ("rejected", *_TAKEN)
 
 

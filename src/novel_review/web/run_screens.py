@@ -25,7 +25,7 @@ _NEWER_REJECTABLE = {"candidate", "approved", "downloaded"}
 PIPELINE = [("stage1", "Metadata filter"), ("stage2_keywords", "Keyword screen"),
             ("stage2_ai", "AI synopsis screen"), ("stage4", "Text checks"),
             ("stage5", "AI review"), ("dedup", "Duplicate check")]
-_HAS_FILE = {"downloaded", "inbox", "shelved", "discarded"}
+_HAS_FILE = {"downloaded", "inbox", "shelved", "discarded", "read"}
 
 
 def _fmt(v) -> str:
@@ -234,7 +234,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         form = _form(await request.body())
         act = _one(form, "action")
         ids = [i for i in (_int(x) for x in form.get("id", [])) if i is not None]
-        if act not in ("accept", "discard", "open", "undo") or not ids:
+        if act not in ("accept", "discard", "open", "undo", "read", "unread") or not ids:
             return _back("/inbox", err="choose an action and at least one book")
         done, errors = 0, []
         try:
@@ -251,6 +251,10 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                             library.discard(st, c, nid)
                         elif act == "undo":
                             library.undo_discard(st, c, nid)
+                        elif act == "read":
+                            library.mark_read(st, c, nid)
+                        elif act == "unread":
+                            library.undo_read(st, c, nid)
                         else:
                             novel = st.get_novel(nid)
                             if novel is None or not novel["file_path"]:
@@ -261,7 +265,18 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                         errors.append(str(e))
         except LibraryError as e:
             errors.append(str(e))
-        return _back("/inbox", msg=f"{act}: {done} done" if done else "", err="; ".join(errors))
+        back = _one(form, "next")
+        back = back if back in ("/inbox", "/shelves", "/read") else "/inbox"
+        label = {"read": "marked as read", "unread": "taken off the read list"}.get(act, act)
+        return _back(back, msg=f"{label}: {done} done" if done else "", err="; ".join(errors))
+
+    @app.get("/read")
+    def read_list(request: Request):
+        with State(db_path) as st:
+            books = [{**n, "score": (st.get_scores(n["id"]) or [None])[-1],
+                      "file_name": os.path.basename(n["file_path"] or "")}
+                     for n in st.all_novels("read")]
+        return page(request, "read.html", {"books": books})
 
     @app.get("/inbox/delete-discarded")
     def delete_confirm(request: Request):

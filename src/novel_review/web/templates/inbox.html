@@ -11,6 +11,7 @@
 <form id="bulk" method="post" action="/inbox/action" class="filters">
   <strong>Selected:</strong> {{ shelf_select(none) }}
   <button name="action" value="accept">Accept onto shelf</button>
+  <button name="action" value="read">Already read</button>
   <button name="action" value="discard">Discard (no reason)</button>
 </form>
 {% endif %}
@@ -26,6 +27,7 @@
     <input type="hidden" name="id" value="{{ n.id }}">
     {{ shelf_select(none) }}
     <button name="action" value="accept">Accept</button>
+    <button name="action" value="read">Already read</button>
     <button name="action" value="open">Open</button>
     <a role="button" class="secondary" href="/novel/{{ n.id }}/reject">Reject&hellip;</a>
   </form>

@@ -19,7 +19,7 @@ from .run_screens import pipeline_stages
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
-STATES = ["candidate", "rejected", "approved", "downloaded", "inbox", "shelved", "discarded"]
+STATES = ["candidate", "rejected", "approved", "downloaded", "inbox", "shelved", "discarded", "read"]
 # action -> (new state, decision recorded)
 ACTIONS = {"approve": ("approved", "approve"), "reject": ("rejected", "reject"),
            "re-review": ("candidate", None),

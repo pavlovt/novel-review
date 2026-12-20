@@ -8,7 +8,7 @@ from .. import library
 from ..config import load_config
 from ..state import State
 
-_KEEP = {"accept", "approve"}
+_KEEP = {"accept", "approve", "read"}
 _W, _PAD = 600, 20  # plot width and side padding, in SVG units
 
 

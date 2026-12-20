@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS novels (
     rating REAL, votes INTEGER, rating_scale REAL,
     last_update TEXT,
     state TEXT NOT NULL DEFAULT 'candidate',
-        -- candidate, rejected, approved, downloaded, inbox, shelved, discarded
+        -- candidate, rejected, approved, downloaded, inbox, shelved, discarded, read
     reason TEXT,
     shelf_id INTEGER REFERENCES shelves(id),
     file_path TEXT,

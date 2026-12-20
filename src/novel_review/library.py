@@ -14,7 +14,7 @@ from .config import Config
 from .dedup import check_duplicate
 from .state import State
 
-INBOX, DISCARDED = "_inbox", "_discarded"
+INBOX, DISCARDED, READ = "_inbox", "_discarded", "_read"
 _ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
              *(f"lpt{i}" for i in range(1, 10))}
@@ -42,6 +42,10 @@ def inbox_dir(cfg: Config) -> Path:
 
 def discarded_dir(cfg: Config) -> Path:
     return _dir(_root(cfg) / DISCARDED)
+
+
+def read_dir(cfg: Config) -> Path:
+    return _dir(_root(cfg) / READ)
 
 
 def shelf_dir(cfg: Config, name: str) -> Path:
@@ -144,6 +148,28 @@ def undo_discard(state: State, cfg: Config, nid: int) -> Path:
     novel = _book(state, nid)
     if novel["state"] != "discarded":
         raise LibraryError("book is not discarded")
+    target = _move(state, novel, inbox_dir(cfg))
+    state.set_state(nid, "inbox", file_path=str(target))
+    return target
+
+
+def mark_read(state: State, cfg: Config, nid: int) -> Path:
+    """A book from the inbox or a shelf that you have already read: it goes to the read folder and
+    is never fetched again. The decision counts as a keep for 'AI vs you'."""
+    novel = _book(state, nid)
+    if novel["state"] not in ("inbox", "shelved"):
+        raise LibraryError("only books in the inbox or on a shelf can be marked as read")
+    target = _move(state, novel, read_dir(cfg))
+    state.set_state(nid, "read", file_path=str(target))
+    state.add_decision(nid, "read", None, _latest_total(state, nid))
+    return target
+
+
+def undo_read(state: State, cfg: Config, nid: int) -> Path:
+    """Take a book off the read list: back to the inbox."""
+    novel = _book(state, nid)
+    if novel["state"] != "read":
+        raise LibraryError("book is not on the read list")
     target = _move(state, novel, inbox_dir(cfg))
     state.set_state(nid, "inbox", file_path=str(target))
     return target
