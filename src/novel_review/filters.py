@@ -65,7 +65,11 @@ def _lower(items) -> set[str]:
 
 
 def _mentions(keyword: str, text: str) -> bool:
-    """Whole-word, case-insensitive match ('space' does not hit 'workspace')."""
+    """Whole-word, case-insensitive match ('space' does not hit 'workspace'). A keyword ending in
+    '*' is a stem and also matches its endings: 'апокалипс*' hits 'апокалипсиса' (Russian
+    inflects its words)."""
+    if keyword.endswith("*") and len(keyword) > 1:
+        return re.search(rf"(?<!\w){re.escape(keyword[:-1])}\w*", text, re.IGNORECASE) is not None
     return re.search(rf"(?<!\w){re.escape(keyword)}(?!\w)", text, re.IGNORECASE) is not None
 
 

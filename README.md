@@ -57,6 +57,27 @@ review everything at once at full price.
 
 A daily run with Windows Task Scheduler is described in [docs/scheduling.md](docs/scheduling.md).
 
+## Russian books
+
+A separate run with its own button (**New run → Start Russian run**) and its own settings in
+`config.ru.yaml`, next to `config.yaml`. The English run never reads it. From the command line:
+`novel-review --config config.ru.yaml run --want fantasy-ru=3`.
+
+- **Find and review: author.today.** The listing is read most-liked first, one genre at a time.
+  The AI reads the book's free opening chapters (lncrawl sees only the free ones), with Russian
+  text checks and Russian review prompts. Most books there are paid and cannot be downloaded.
+- **Download: samlib.ru (Самиздат).** Authors publish there for free and the site offers an EPUB per
+  work. Its own search is closed to guests, so a book is found through the author: the author index
+  of the letter (cached for two weeks), then the author's works. It is accepted only when the author
+  and the title match, the volume number is the same and the text is at least 60% as long as the
+  book on author.today. Requests are paced at one every 1.5 seconds.
+- **No free copy: the manual list.** A book the AI accepts but samlib.ru does not have counts toward
+  the quota and shows up under **Manual list** with its author.today link. You get the file
+  yourself, put it in the library folder and run `novel-review import-library DIR`, then dismiss it.
+  It is not searched for again.
+
+Only sources that offer the books for free are used. Sites that mirror paid books are not.
+
 ## Desktop app
 
 A Windows desktop app (Tauri window around the same web UI) starts and stops the server itself, so no terminal is needed. Data lives in `%APPDATA%\novel-review` (override with `NOVEL_REVIEW_HOME`). Build, install, data move and debugging are described in [docs/desktop.md](docs/desktop.md).

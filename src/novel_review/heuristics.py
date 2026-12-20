@@ -109,6 +109,38 @@ COMMON = {
     *FEMALE,
 }
 
+# Russian: the same checks with Russian word lists. Verbs inflect by gender, so the he/she
+# pronoun-flip check has no Russian counterpart and is skipped.
+WORD_RE_RU = re.compile(r"[\u0400-\u04ff]+(?:-[\u0400-\u04ff]+)*")
+JUNK_RES_RU = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"читать (?:далее|онлайн|полностью|все главы|новые главы)",
+        r"(?:перевод(?:чик)?|редакт(?:ор|ура)|бета|вычитка)\s*[:\u2014-]",
+        r"\b(?:boosty|бусти|telegram|телеграм\w*|вконтакте|vk\.com)\b",
+        r"(?:подписывайтесь|поддержите|поддержать) (?:на|нас|автора|переводчика|проект)",
+        r"(?:эта )?глава (?:платная|заблокирована|недоступна|закрыта)",
+        r"\bреклама\b",
+    )
+]
+COMMON_RU = {
+    "и", "в", "не", "на", "я", "он", "она", "оно", "они", "мы", "ты", "вы", "с", "со", "что",
+    "а", "как", "это", "по", "но", "к", "ко", "у", "из", "за", "от", "же", "бы", "был", "была",
+    "было", "были", "мне", "его", "ее", "её", "их", "все", "всё", "так", "то", "уже", "только",
+    "ещё", "еще", "для", "меня", "тебя", "когда", "если", "или", "да", "нет", "там", "тут",
+    "ни", "до", "о", "об", "мой", "свой", "себя", "себе", "ему", "ей", "им", "нас", "вас",
+    "чтобы", "потому", "очень", "который", "которая", "которые", "этот", "эта", "эти", "того",
+    "при", "без", "под", "над", "про", "можно", "будет", "есть", "быть", "чем", "даже", "тоже",
+}
+
+
+def _en_profile():
+    return WORD_RE, COMMON, JUNK_RES, 0.25
+
+
+def _ru_profile():
+    return WORD_RE_RU, COMMON_RU, [*JUNK_RES, *JUNK_RES_RU], 0.18
+
 
 @dataclass
 class HeuristicsConfig:
@@ -119,7 +151,7 @@ class HeuristicsConfig:
     max_junk_hits: int = 2
     max_duplicate_paragraph_ratio: float = 0.15
     max_repeated_sentence_ratio: float = 0.2
-    min_common_word_ratio: float = 0.25  # proxy for unknown-word rate
+    min_common_word_ratio: float | None = None  # proxy for unknown-word rate; None = the language's own (en 0.25, ru 0.18)
     max_pronoun_mix_ratio: float = 0.3  # sentences mixing he and she, among sentences with pronouns
     min_pronoun_sentences: int = 10  # below this the pronoun check is skipped
 
@@ -137,6 +169,11 @@ def _paragraphs(text: str) -> list[str]:
 
 def check_chapters(chapters: list[str], config: HeuristicsConfig | None = None) -> HeuristicsResult:
     cfg = config or HeuristicsConfig()
+    word_re, common, junk_res, min_common = _ru_profile() if cfg.language == "ru" else _en_profile()
+    if cfg.min_common_word_ratio is not None:
+        min_common = cfg.min_common_word_ratio
+    # the common-word check needs a word list: only English and Russian have one
+    has_wordlist = cfg.language in ("en", "ru")
     reasons: list[str] = []
     m: dict[str, float | str | int] = {}
 
@@ -169,7 +206,7 @@ def check_chapters(chapters: list[str], config: HeuristicsConfig | None = None) 
         reasons.append("untranslated CJK characters")
 
     # junk
-    m["junk_hits"] = sum(len(r.findall(full)) for r in JUNK_RES)
+    m["junk_hits"] = sum(len(r.findall(full)) for r in junk_res)
     if m["junk_hits"] > cfg.max_junk_hits:
         reasons.append("ads/watermark/site junk")
 
@@ -186,13 +223,13 @@ def check_chapters(chapters: list[str], config: HeuristicsConfig | None = None) 
         reasons.append("repeated sentences")
 
     # machine translation signs
-    words = [w.lower() for w in WORD_RE.findall(full)]
-    m["common_word_ratio"] = round(sum(w in COMMON for w in words) / max(len(words), 1), 3)
-    if cfg.language == "en" and words and m["common_word_ratio"] < cfg.min_common_word_ratio:
+    words = [w.lower() for w in word_re.findall(full)]
+    m["common_word_ratio"] = round(sum(w in common for w in words) / max(len(words), 1), 3)
+    if has_wordlist and words and m["common_word_ratio"] < min_common:
         reasons.append("high unknown-word rate")
 
     mixed = pron = 0
-    for s in SENT_RE.split(full):
+    for s in SENT_RE.split(full) if cfg.language != "ru" else ():   # no Russian counterpart
         toks = set(WORD_RE.findall(s.lower()))
         male, female = bool(toks & MALE), bool(toks & FEMALE)
         pron += male or female

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Manual list{% endblock %}
+{% block body %}
+<h1>Manual list</h1>
+<p>Books the AI liked, with no free copy to download automatically. Get the file yourself, then put it
+in your library folder and run <code>novel-review import-library DIR</code> so it counts as a duplicate
+from now on. Tick the ones you are done with and dismiss them.</p>
+{% if not books %}<p>Nothing waits for a manual download.</p>{% else %}
+<form method="post" action="/manual/dismiss">
+<table>
+<tr><th></th><th>Book</th><th>Score</th><th>Why no file</th></tr>
+{% for b in books %}
+<tr><td><input type="checkbox" name="id" value="{{ b.id }}"></td>
+<td><a href="{{ b.url }}" rel="noreferrer">{{ b.title }}</a>{% if b.author %}<br><small>{{ b.author }}</small>{% endif %}
+<br><small><a href="/novel/{{ b.id }}">details</a></small></td>
+<td>{% if b.score %}{{ "%.1f"|format(b.score.total) }}{% endif %}</td>
+<td><small>{{ b.reason }}</small></td></tr>
+{% endfor %}
+</table>
+<p><button type="submit">Dismiss ticked</button></p>
+</form>
+{% endif %}
+{% endblock %}

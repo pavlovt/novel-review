@@ -14,7 +14,7 @@ from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import adding, discovery, engine, library
+from . import adding, discovery, engine, library, samlib
 from .ai_review import AIFatal
 from .config import Config
 from .dedup import check_duplicate, fetch_url, normalize_url, pick_balanced, pick_preferred
@@ -25,6 +25,7 @@ from .sources_index import SourceIndex, default_index_path, host_of
 from .state import State
 
 BATCH_SIZE = 500   # Opus requests per batch (the API allows far more; prompts are large)
+PAID_HOSTS = {"author.today"}   # reviewed there, but their books are bought, not downloaded: see samlib
 _TAKEN = ("inbox", "shelved", "downloaded", "discarded", "read")
 _DONE = ("rejected", *_TAKEN)
 
@@ -39,6 +40,7 @@ class RunSummary:
     quotas: dict[str, tuple[int, int]] = field(default_factory=dict)   # category -> (got, wanted)
     rejections: dict[str, Counter] = field(default_factory=dict)       # category -> reason counts
     downloaded: list[str] = field(default_factory=list)
+    manual: list[str] = field(default_factory=list)                    # accepted, no free copy found
     duplicates: int = 0
     held: int = 0
     pending: dict[str, int] = field(default_factory=dict)             # category -> waiting for Opus
@@ -56,6 +58,9 @@ class RunSummary:
                 line += (f" ({self.pending[cat]} waiting for the Opus batch review; top up once "
                          "it has finished)")
             lines.append(line)
+        if self.manual:
+            lines.append(f"{len(self.manual)} accepted but no free copy found: they are on the manual "
+                         "list (get the files yourself, then import them)")
         if self.duplicates:
             lines.append(f"{self.duplicates} duplicates skipped")
         if self.held:
@@ -102,6 +107,12 @@ def run_active(cfg: Config, lock_path: str | Path | None = None) -> bool:
         return _pid_alive(int(lock.read_text().strip()))
     except (OSError, ValueError):
         return False
+
+
+def manual_books(state: State) -> list[dict]:
+    """Books the AI accepted whose file has to be fetched by hand (newest first)."""
+    return [n for n in reversed(state.all_novels("approved"))
+            if not n["file_path"] and state.get_stage(n["id"], "manual")]
 
 
 def missing(state: State, run_id: int) -> dict[str, int]:
@@ -155,6 +166,9 @@ def _acquire(path: Path) -> None:
 def _download_file(cfg: Config, row: dict, download_fn: Callable, tmp: Path) -> Path:
     """The slow part: lncrawl fetches the book into `tmp`. Touches no database, so it may run in
     a worker thread."""
+    if host_of(row["url"]) in PAID_HOSTS:
+        # a paid source: the review used its free chapters, the book itself comes from a free site
+        return samlib.fetch_epub(row, tmp, Path(cfg.download.library_dir) / "_cache")
     site = cfg.sites.get(row["site"])
     path = download_fn(fetch_url(row), tmp, rate_limit=site.rate_limit if site else None)
     engine.check_against_site(path, row.get("chapters"))   # a source that stops early looks complete to lncrawl
@@ -317,6 +331,13 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 library.add_to_inbox(state, cfg, nid, fut.result())
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
+        except samlib.NoFreeCopy as e:
+            # good enough to keep, but there is no free file: it waits on the manual list, and
+            # it counts toward the quota (it is a book the run found for you)
+            state.set_stage(nid, "manual", "hold", str(e))
+            state.add_to_quota(run_id, cat)
+            sm.manual.append(row["title"])
+            return
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
             err(nid, "download", e)
             return
@@ -339,6 +360,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         """Stage 6 for an approved novel: re-check duplicates, then start its download."""
         if any(v[0] == nid for v in inflight.values()):
             return   # already downloading
+        if state.get_stage(nid, "manual"):
+            return   # no free copy was found: it waits on the manual list, not searched again
         row = state.get_novel(nid)
         cand = Candidate.from_row(row)
         taken = [Candidate.from_row(r) for r in state.novels_in_states(_TAKEN)]
@@ -478,7 +501,9 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                     for kw in cfg.categories[cat].keywords:
                         try:
                             for c in search_fn(kw, index=index, limit=cfg.search.per_query_limit,
-                                               concurrency=cfg.search.sources_limit):
+                                               concurrency=cfg.search.sources_limit,
+                                               **({"language": cfg.language}
+                                                  if cfg.language != "en" else {})):
                                 found[normalize_url(c.url)] = (c, None)
                         except Exception as e:  # noqa: BLE001 - a failed search must not stop the run
                             sm.errors.append(f"search {kw!r}: {e}")

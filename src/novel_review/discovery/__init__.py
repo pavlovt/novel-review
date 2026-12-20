@@ -10,7 +10,7 @@ from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 
 from ..filters import Candidate
-from . import freewebnovel, novelcool, novelfull, readnovelfull
+from . import authortoday, freewebnovel, novelcool, novelfull, readnovelfull
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +32,8 @@ LAYOUTS = {
                             readnovelfull.listing_url),
     "novelcool": Layout("novelcool", novelcool.parse_listing, novelcool.parse_novel,
                         novelcool.listing_url),
+    "authortoday": Layout("authortoday", authortoday.parse_listing, authortoday.parse_novel,
+                          authortoday.listing_url),
 }
 
 
@@ -71,7 +73,9 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
                 if skip and skip(item.url):
                     continue
                 try:
-                    novel = layout.parse_novel(str(scraper.get_soup(item.url)), item.url)
+                    # a layout whose listing already holds the whole card needs no novel page
+                    novel = getattr(item, "candidate", None) or layout.parse_novel(
+                        str(scraper.get_soup(item.url)), item.url)
                 except Exception as e:  # noqa: BLE001 - one bad page must not end the listing
                     log.warning("%s: novel page failed: %s", item.url, e)
                     continue

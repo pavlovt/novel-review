@@ -27,6 +27,9 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
     the Opus batch and the result is "pending": it stays a candidate until the answer is applied."""
     row = state.get_novel(nid)
     c = Candidate.from_row(row)
+    lang = getattr(cfg, "language", "en")
+    if hcfg is None and lang != "en":    # English keeps the defaults it always had
+        hcfg = heuristics.HeuristicsConfig(language=lang)
 
     r1 = stage1(c, cfg, site_means=state.site_means())
     if not r1.passed:
@@ -52,6 +55,9 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
 
     sm = cfg.review.sample
     meta, chapters = sample_fn(fetch_url(row), first=sm.get("first", 3), last=sm.get("last", 1))
+    # kept whatever the verdict, so a rejected book's chapters can be read later
+    state.save_samples(nid, [(getattr(ch, "serial", i), getattr(ch, "title", ""), ch.text)
+                             for i, ch in enumerate(chapters, 1)])
     if cfg.filters.reject_mtl and getattr(meta, "mtl", False):
         return _reject(state, nid, "stage4", ["source is flagged machine-translated by lncrawl"])
     texts = [ch.text for ch in chapters]

@@ -35,6 +35,20 @@ REVIEW_SYSTEM = (
     "one or two sentence reason. " + DATA_NOTE
 )
 
+# The Russian run: same scoring, but the text is Russian and has to read as Russian. The answer
+# fields stay in English so the web UI shows one language.
+RU_NOTE = (
+    "The synopsis and chapters are in Russian; judge them as Russian prose. Write exclusions_hit, "
+    "red_flags and reason in English."
+)
+SCREEN_SYSTEM_RU = SCREEN_SYSTEM + " " + RU_NOTE
+REVIEW_SYSTEM_RU = REVIEW_SYSTEM.replace(
+    "grammar_translation (grammar, natural English, translation quality)",
+    "grammar_translation (grammar, spelling and punctuation, natural idiomatic Russian; for a "
+    "translation also its quality: calques, wrong gender or case agreement, unnatural word "
+    "order and other machine-translation traces score low)") + " " + RU_NOTE
+SYSTEMS = {"en": (SCREEN_SYSTEM, REVIEW_SYSTEM), "ru": (SCREEN_SYSTEM_RU, REVIEW_SYSTEM_RU)}
+
 
 CHAT_SYSTEM = (
     "You help one reader turn the reasons they rejected a downloaded web novel into a short, "
@@ -118,6 +132,9 @@ class Reviewer:
     def __init__(self, client, cfg: Config, user_rules: list[tuple[str, str]] | None = None):
         """`user_rules`: your own rules as (scope, text), scope being 'all' or a category name."""
         self.client, self.cfg = client, cfg
+        # the prompts follow the config's language; any other language falls back to English
+        self.screen_system, self.review_system = SYSTEMS.get(getattr(cfg, "language", "en"),
+                                                             SYSTEMS["en"])
         self.user_rules = list(user_rules or [])
         self.usage: dict[str, dict[str, int]] = {}     # model -> input / output / cached tokens
 
@@ -175,11 +192,11 @@ class Reviewer:
         rules = self.exclusions(category)
         user = (f"Category: {category}. {cat.describe}\n\nExclusion rules:\n{rules}\n\n"
                 f"Title: {title}\n\n<synopsis>\n{synopsis}\n</synopsis>")
-        return self._parse(self.cfg.review.screen_model, SCREEN_SYSTEM, user, ScreenResult,
+        return self._parse(self.cfg.review.screen_model, self.screen_system, user, ScreenResult,
                            SCREEN_TOKENS, SCREEN_EFFORT)
 
     def _review_once(self, model: str, user: str, effort: str) -> tuple[ReviewResult, float]:
-        r = self._parse(model, REVIEW_SYSTEM, user, ReviewResult, REVIEW_TOKENS, effort)
+        r = self._parse(model, self.review_system, user, ReviewResult, REVIEW_TOKENS, effort)
         return r, weighted_score(r.criteria(), self.cfg.review.weights)
 
     def decide(self, model: str, r: ReviewResult, total: float,
@@ -240,7 +257,7 @@ class Reviewer:
         """One Opus review request per novel id; returns the batch id."""
         model = self.cfg.review.borderline_model
         params = {
-            "model": model, "max_tokens": REVIEW_TOKENS, "system": REVIEW_SYSTEM,
+            "model": model, "max_tokens": REVIEW_TOKENS, "system": self.review_system,
             "output_config": {"effort": REVIEW_EFFORT["borderline"],
                               "format": {"type": "json_schema",
                                          "schema": anthropic.transform_schema(ReviewResult)}},

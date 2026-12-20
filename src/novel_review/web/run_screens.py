@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 from collections import Counter
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import FastAPI, Request
@@ -40,7 +41,7 @@ def pipeline_stages(st: State, novel: dict) -> list[dict]:
     """One row per pipeline stage for the inbox badges and the detail page. verdict is
     pass / reject / hold, or "none" when the stage has not run. Stages that only record failures
     (keyword screen, duplicate check) count as passed when a later stage ran or the file exists."""
-    rows = {key: st.get_stage(novel["id"], key) for key, _ in PIPELINE + [("error", "")]}
+    rows = {key: st.get_stage(novel["id"], key) for key, _ in PIPELINE + [("error", ""), ("manual", "")]}
     out = []
     for i, (key, label) in enumerate(PIPELINE):
         r = rows[key]
@@ -56,9 +57,10 @@ def pipeline_stages(st: State, novel: dict) -> list[dict]:
                     "ts": r["ts"] if r else ""})
     has_file = bool(novel.get("file_path"))
     out.append({"key": "download", "label": "Full download",
-                "verdict": "pass" if has_file else ("hold" if rows["error"] else "none"),
+                "verdict": "pass" if has_file else ("hold" if rows["error"] or rows["manual"] else "none"),
                 "reason": os.path.basename(novel["file_path"]) if has_file
-                else (rows["error"]["reason"] if rows["error"] else ""),
+                else (rows["error"]["reason"] if rows["error"]
+                      else rows["manual"]["reason"] if rows["manual"] else ""),
                 "data": [], "ts": ""})
     return out
 
@@ -128,6 +130,25 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         except Exception as e:
             raise LibraryError(f"cannot load config: {e}") from e
 
+    # The Russian run has its own config (config.ru.yaml next to config.yaml): its own categories,
+    # sources and prompts. The English run never reads it.
+    ru_path = Path(config_path or "config.yaml").with_name("config.ru.yaml")
+
+    def ru_cfg():
+        """(config, error text): the Russian config, or why there is none."""
+        if not ru_path.is_file():
+            return None, f"{ru_path.name} not found next to the config; Russian runs need it"
+        try:
+            return load_config(ru_path), ""
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            return None, f"cannot load {ru_path.name}: {e}"
+
+    def config_for(quotas: dict) -> Path | None:
+        """The config file whose categories these quotas are for: the Russian one when every
+        category is its own, else the normal one (None = the default config)."""
+        ru, _ = ru_cfg()
+        return ru_path if ru and quotas and all(c in ru.categories for c in quotas) else config_path
+
     def page(request: Request, name: str, ctx: dict):
         q = request.query_params
         return templates.TemplateResponse(request, name, {
@@ -173,13 +194,37 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     # new run -----------------------------------------------------------------
     @app.get("/run")
     def run_form(request: Request):
+        ru, ru_error = ru_cfg()
+        ru_ctx = {"ru_categories": {k: ru.default_quota.get(k, 3) for k in ru.categories} if ru else {},
+                  "ru_error": ru_error}
         try:
             c = cfg()
         except LibraryError as e:
-            return page(request, "run.html", {"categories": {}, "sites": [], "load_error": str(e)})
+            return page(request, "run.html", {"categories": {}, "sites": [], "load_error": str(e), **ru_ctx})
         return page(request, "run.html", {
             "categories": {k: c.default_quota.get(k, 5) for k in c.categories},
-            "sites": sorted(c.sites), "load_error": ""})
+            "sites": sorted(c.sites), "load_error": "", **ru_ctx})
+
+    @app.post("/run/ru")
+    async def run_start_ru(request: Request):
+        """A run for Russian books: reviewed on author.today, downloaded from a free site."""
+        form = _form(await request.body())
+        ru, error = ru_cfg()
+        if ru is None:
+            return _back("/run", err=error)
+        quotas = {}
+        for cat in form.get("cat", []):
+            n = _int(_one(form, f"n_{cat}"))
+            if cat not in ru.categories or not n:
+                return _back("/run", err=f"enter a whole number above 0 for {cat}")
+            quotas[cat] = n
+        if not quotas:
+            return _back("/run", err="tick at least one Russian category")
+        try:
+            run_starter(db_path, ru_path, quotas, [])
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            return _back("/run", err=f"could not start the run: {e}")
+        return _back("/dashboard", msg="Russian run started: " + ", ".join(f"{c} {n}" for c, n in quotas.items()))
 
     @app.post("/run")
     async def run_start(request: Request):
@@ -206,10 +251,34 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         if not short:
             return _back("/dashboard", err="nothing to top up")
         try:
-            run_starter(db_path, config_path, short, [])
+            run_starter(db_path, config_for(short), short, [])
         except Exception as e:  # noqa: BLE001 - shown to the user
             return _back("/dashboard", err=f"could not start the run: {e}")
         return _back("/dashboard", msg="top-up run started")
+
+    # manual list: accepted books that have no free file ------------------------------------
+    @app.get("/manual")
+    def manual(request: Request):
+        from .. import runner
+        with State(db_path) as st:
+            books = [{**n, "reason": (st.get_stage(n["id"], "manual") or {}).get("reason", ""),
+                      "score": (st.get_scores(n["id"]) or [None])[-1]}
+                     for n in runner.manual_books(st)]
+        return page(request, "manual.html", {"books": books})
+
+    @app.post("/manual/dismiss")
+    async def manual_dismiss(request: Request):
+        ids = [i for i in (_int(x) for x in _form(await request.body()).get("id", [])) if i is not None]
+        if not ids:
+            return _back("/manual", err="tick at least one book")
+        done = 0
+        with State(db_path) as st:
+            for nid in ids:
+                n = st.get_novel(nid)
+                if n and n["state"] == "approved" and not n["file_path"] and st.get_stage(nid, "manual"):
+                    st.set_state(nid, "rejected", "manual list: dismissed by user")
+                    done += 1
+        return _back("/manual", msg=f"dismissed: {done}")
 
     # inbox -------------------------------------------------------------------
     def _inbox_ctx(st: State) -> dict:

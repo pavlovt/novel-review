@@ -16,16 +16,34 @@ def _plain(s: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", " ", s or "")).strip()
 
 
+def _hits(query: str, index: SourceIndex | None, limit: int, concurrency: int | None,
+          language: str | None, search_fn: Callable) -> list:
+    """Search hits for one keyword. With a `language` (and an index) only the searchable sources
+    of that language are asked, one by one; without, lncrawl searches all of its sources."""
+    if not language:
+        return search_fn(query, limit=limit, concurrency=concurrency)
+    if index is None:
+        raise engine.EngineError(f"searching in {language!r} needs lncrawl's source index")
+    hits: list = []
+    for src in index.searchable(language):
+        for host in sorted(src.hosts)[:1]:
+            hits += search_fn(query, limit=limit, concurrency=concurrency, source=host)
+    return hits
+
+
 def search_candidates(query: str, index: SourceIndex | None = None, limit: int = 5,
                       concurrency: int | None = None,
                       search_fn: Callable = engine.search,
-                      info_fn: Callable = engine.info) -> list[Candidate]:
+                      info_fn: Callable = engine.info,
+                      language: str | None = None) -> list[Candidate]:
     """Candidates for one keyword. Mirrors on disabled or unknown sources are skipped when an
     index is given. Each hit's mirrors are tried in order until one returns metadata; a hit
-    with no usable URL, or whose every mirror fails, is dropped."""
+    with no usable URL, or whose every mirror fails, is dropped. `language` limits the search to
+    the sources of that language, and drops any hit whose source is of another language."""
     out: list[Candidate] = []
-    for hit in search_fn(query, limit=limit, concurrency=concurrency)[:limit]:
-        urls = [u for u in hit.urls if index is None or index.can_download(u)]
+    for hit in _hits(query, index, limit, concurrency, language, search_fn)[:limit * 3]:
+        urls = [u for u in hit.urls if (index is None or index.can_download(u))
+                and (not language or (index.find(u) and index.find(u).language == language))]
         for url in urls:
             try:
                 i = info_fn(url)

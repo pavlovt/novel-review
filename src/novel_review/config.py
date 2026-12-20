@@ -10,7 +10,8 @@ from typing import Any
 import yaml
 
 CRITERIA = ("category_fit", "prose", "grammar_translation", "pacing", "characters", "originality")
-ADAPTERS = ("novelfull", "freewebnovel", "readnovelfull", "novelcool")  # the site layouts in discovery.LAYOUTS
+LANGUAGES = ("en", "ru")   # the languages the text checks and AI prompts know
+ADAPTERS = ("novelfull", "freewebnovel", "readnovelfull", "novelcool", "authortoday")  # the site layouts in discovery.LAYOUTS
 
 
 class ConfigError(ValueError):
@@ -98,6 +99,7 @@ class Config:
     download: Download
     search: Search = field(default_factory=Search)
     lncrawl_index: str = ""  # optional path to lncrawl's sources/_index.json
+    language: str = "en"     # language of the books this config looks for (config.ru.yaml: ru)
 
 
 def _num(errors: list[str], where: str, value: Any, lo: float, hi: float | None = None) -> None:
@@ -276,10 +278,15 @@ def parse_config(raw: Any) -> Config:
         errors.append("lncrawl_index: must be a path string")
         lncrawl_index = ""
 
+    language = raw.get("language") or "en"
+    if language not in LANGUAGES:
+        errors.append(f"language: must be one of {', '.join(LANGUAGES)}")
+        language = "en"
+
     if errors:
         raise ConfigError("\n".join(errors))
     return Config(categories, exclude, filters, review, sites, dict(quota), dedup, download,
-                  search=search, lncrawl_index=lncrawl_index)
+                  search=search, lncrawl_index=lncrawl_index, language=language)
 
 
 def load_config(path: str | Path = "config.yaml") -> Config:
