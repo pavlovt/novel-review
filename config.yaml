@@ -170,4 +170,4 @@ dedup:
 
 download:
   format: epub
-  library_dir: D:/Books/novels                   # _inbox/, _discarded/, and one folder per shelf
+  library_dir: D:/Books/novels                   # <lang>/_inbox/<batch>/, <lang>/_read/, <lang>/_discarded/ and <lang>/<shelf>/

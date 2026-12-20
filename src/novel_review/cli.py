@@ -196,7 +196,7 @@ def cmd_run(args, cfg) -> int:
     with State(args.db) as state:
         try:
             summary = runner.run(state, cfg, quotas, _reviewer(state, cfg),
-                                sites=args.site or None)
+                                sites=args.site or None, batch_name=args.name or "")
         except (runner.RunLocked, ValueError) as e:
             print(e)
             return 2
@@ -280,6 +280,33 @@ def cmd_progress(args, cfg) -> int:
     return 0
 
 
+def cmd_migrate_library(args, cfg) -> int:
+    """Move the books of the old flat library (one _inbox, _read, _discarded and shelves for both
+    languages) into the folder per language. Shows the list; moves only with --apply."""
+    from . import library
+    from .config import LANGUAGES
+    if not cfg.download.library_dir:
+        print("download.library_dir is not set in config.yaml")
+        return 2
+    with State(args.db) as state:
+        plan = library.plan_legacy_move(state, cfg, LANGUAGES)
+        if not plan:
+            print("nothing to move: no book is in the old layout")
+            return 0
+        root = Path(cfg.download.library_dir)
+        for e in plan:
+            dst = f"SKIPPED ({e['skip']})" if e["skip"] else str(e["dst_dir"].relative_to(root))
+            print(f"[{e['lang']}] {e['title'][:60]}: {e['src'].relative_to(root)} -> {dst}")
+        todo = sum(1 for e in plan if not e["skip"])
+        if not args.apply:
+            print(f"\n{todo} books would move (inbox books into a 'legacy' batch). "
+                  "Nothing was changed; run again with --apply to move them.")
+            return 0
+        moved, skipped = library.apply_legacy_move(state, cfg, plan)
+    print(f"\nmoved {moved}, skipped {skipped}")
+    return 0
+
+
 def cmd_import_library(args, cfg) -> int:
     from . import library
     with State(args.db) as state:
@@ -320,7 +347,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="quota per category (repeatable); default: default_quota from config")
     ru.add_argument("--site", action="append", metavar="HOST",
                     help="only discover on this host (repeatable); also skips keyword search")
+    ru.add_argument("--name", help="name for this batch (default: the date and the categories)")
     ru.set_defaults(fn=cmd_run)
+    ml = sub.add_parser("migrate-library", help="move the old flat library into a folder per language "
+                        "(shows the list; --apply moves the files)")
+    ml.add_argument("--apply", action="store_true", help="really move the files")
+    ml.set_defaults(fn=cmd_migrate_library)
     im = sub.add_parser("import-library", help="register existing EPUBs so they count as duplicates")
     im.add_argument("dir")
     im.set_defaults(fn=cmd_import_library)

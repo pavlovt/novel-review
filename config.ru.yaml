@@ -75,4 +75,4 @@ dedup:
 
 download:
   format: epub
-  library_dir: D:/Books/novels   # the same folder as config.yaml: one inbox, one run lock
+  library_dir: D:/Books/novels   # the same folder as config.yaml: Russian books go to its ru/ folder, with their own run lock

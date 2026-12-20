@@ -12,6 +12,9 @@
 <h2>Sites</h2>
 <p>None ticked means all sites.</p>
 {% for s in sites %}<label><input type="checkbox" name="site" value="{{ s }}"> {{ s }}</label><br>{% endfor %}
+<h2>Batch</h2>
+<p>Every run is a batch: its books go into one folder of the inbox. Leave the name empty for the date and the categories.</p>
+<p><input name="batch_name" placeholder="batch name (optional)"></p>
 <p><button type="submit">Start run</button></p>
 </form>
 <h1>Russian books</h1>
@@ -23,6 +26,7 @@ downloaded from a free site (samlib.ru). Books with no free copy go to the <a hr
 <p><label><input type="checkbox" name="cat" value="{{ cat }}"> {{ cat }}</label>
 <input type="number" name="n_{{ cat }}" value="{{ n }}" min="1" style="width:5rem"></p>
 {% endfor %}
+<p><input name="batch_name" placeholder="batch name (optional)"></p>
 <p><button type="submit">Start Russian run</button></p>
 </form>
 {% endif %}

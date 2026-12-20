@@ -3,18 +3,21 @@
 {% block body %}
 <h1>Shelves</h1>
 {% include "_langbar.html" %}
+{% include "_batchbar.html" %}
 <form method="post" action="/shelves/create" class="filters">
-<input name="name" placeholder="new shelf name"><button type="submit">Create shelf</button></form>
+<input name="name" placeholder="new shelf name">
+<select name="lang"><option value="en"{% if lang != "ru" %} selected{% endif %}>English</option><option value="ru"{% if lang == "ru" %} selected{% endif %}>Russian</option></select>
+<button type="submit">Create shelf</button></form>
 {% for s in shelves %}
 <div class="card">
-<h2>{{ s.name }} ({{ s.books|length }})</h2>
+<h2>{{ s.name }} ({{ s.books|length }}) <small>{{ s.language }}</small></h2>
 <form method="post" action="/shelves/{{ s.id }}/rename" class="actions">
 <input name="name" value="{{ s.name }}"><button type="submit">Rename</button></form>
 <form method="post" action="/shelves/{{ s.id }}/delete" class="actions"><button type="submit">Delete</button></form>
 <table>
 {% for b in s.books %}<tr><td><a href="/novel/{{ b.id }}">{{ b.title }}</a></td><td>{{ b.author or "" }}</td>
 <td><form method="post" action="/shelves/move" class="actions"><input type="hidden" name="id" value="{{ b.id }}">
-<select name="shelf">{% for t in shelves if t.id != s.id %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select>
+<select name="shelf">{% for t in shelves if t.id != s.id and t.language == s.language %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select>
 <button type="submit">Move</button></form>
 <form method="post" action="/inbox/action" class="actions"><input type="hidden" name="id" value="{{ b.id }}">
 <input type="hidden" name="next" value="/shelves"><button name="action" value="read">Already read</button></form></td></tr>

@@ -32,7 +32,7 @@ class Env:
 
     def inbox_book(self, st, n=1, title=None):
         nid = st.add_novel(url=f"https://x.com/{n}", site="x.com", title=title or f"Book {n}")
-        f = self.lib / "_inbox" / f"book{n}.epub"
+        f = self.lib / "en" / "_inbox" / f"book{n}.epub"
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(b"epub")
         st.set_state(nid, "inbox", file_path=str(f))
@@ -56,7 +56,7 @@ def test_inbox_card_and_accept(env):
         sid = st.shelves()[0]["id"]
     r = env.post("/inbox/action", action="accept", id=nid, shelf=sid)
     assert "accept: 1 done" in r.text
-    assert not f.exists() and (env.lib / "Fav" / "book1.epub").is_file()
+    assert not f.exists() and (env.lib / "en" / "Fav" / "book1.epub").is_file()
     with State(env.db) as st:
         assert st.get_novel(nid)["state"] == "shelved"
 
@@ -65,14 +65,14 @@ def test_discard_bulk_undo_and_delete_needs_confirm(env):
     with State(env.db) as st:
         a, b = env.inbox_book(st, 1)[0], env.inbox_book(st, 2)[0]
     env.post("/inbox/action", action="discard", id=[a, b])
-    assert (env.lib / "_discarded" / "book1.epub").is_file() and (env.lib / "_discarded" / "book2.epub").is_file()
+    assert (env.lib / "en" / "_discarded" / "book1.epub").is_file() and (env.lib / "en" / "_discarded" / "book2.epub").is_file()
     env.post("/inbox/action", action="undo", id=a)
-    assert (env.lib / "_inbox" / "book1.epub").is_file()
+    assert (env.lib / "en" / "_inbox" / "added by hand" / "book1.epub").is_file()
     assert "Yes, delete" in env.client.get("/inbox/delete-discarded").text
     env.post("/inbox/delete-discarded")  # no confirmation
-    assert (env.lib / "_discarded" / "book2.epub").is_file()
+    assert (env.lib / "en" / "_discarded" / "book2.epub").is_file()
     r = env.post("/inbox/delete-discarded", confirm="yes")
-    assert "deleted 1" in r.text and not (env.lib / "_discarded" / "book2.epub").exists()
+    assert "deleted 1" in r.text and not (env.lib / "en" / "_discarded" / "book2.epub").exists()
 
 
 def test_accept_without_shelf_and_open(env):
@@ -98,9 +98,9 @@ def test_shelves_crud_and_errors(env):
     assert "Book 1" in env.client.get("/shelves").text
     assert "is not empty" in env.post(f"/shelves/{sid}/delete").text
     assert "book moved" in env.post("/shelves/move", id=nid, shelf=other).text
-    assert (env.lib / "Other" / "book1.epub").is_file()
+    assert (env.lib / "en" / "Other" / "book1.epub").is_file()
     assert "shelf renamed" in env.post(f"/shelves/{other}/rename", name="Renamed").text
-    assert (env.lib / "Renamed" / "book1.epub").is_file()
+    assert (env.lib / "en" / "Renamed" / "book1.epub").is_file()
     assert "shelf deleted" in env.post(f"/shelves/{sid}/delete").text
     assert "no shelf" in env.post("/shelves/999/delete").text
 
@@ -209,7 +209,8 @@ def test_default_run_starter_passes_the_ticked_sites(env, tmp_path, monkeypatch)
     cfgp = tmp_path / "config.yaml"
     screens.default_run_starter(env.db, cfgp, {"fantasy": 2}, ["x.com"])
     screens.default_run_starter(env.db, cfgp, {"fantasy": 2}, [])
-    assert calls == [({"fantasy": 2}, {"sites": ["x.com"]}), ({"fantasy": 2}, {"sites": None})]
+    assert calls == [({"fantasy": 2}, {"sites": ["x.com"], "batch_name": "", "batch_id": None}),
+                     ({"fantasy": 2}, {"sites": None, "batch_name": "", "batch_id": None})]
 
 
 def test_detail_shows_the_kept_chapters_of_a_rejected_book_and_lets_you_take_it(env):

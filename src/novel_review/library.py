@@ -1,11 +1,15 @@
 """Library on disk (PLAN 3a): inbox, shelves, discarded files and importing existing EPUBs.
 A library: no CLI or HTTP code. Files are only moved, never overwritten; the only deletion is
-delete_discarded (plus removing an emptied shelf folder)."""
+delete_discarded (plus removing an emptied shelf folder).
+
+Layout: <library_dir>/<language>/_inbox/<batch folder>/ holds the books of one run (a batch);
+<language>/_read, <language>/_discarded and <language>/<shelf> are flat. Each language has its own."""
 from __future__ import annotations
 
 import re
 import shutil
 import zipfile
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
@@ -15,6 +19,8 @@ from .dedup import check_duplicate
 from .state import State
 
 INBOX, DISCARDED, READ = "_inbox", "_discarded", "_read"
+LEGACY_BATCH = "legacy"            # books that were here before batches existed
+HAND_BATCH = "added by hand"       # books that no run found: added by URL, imported, downloaded singly
 _ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
              *(f"lpt{i}" for i in range(1, 10))}
@@ -36,20 +42,64 @@ def _dir(path: Path) -> Path:
     return path
 
 
-def inbox_dir(cfg: Config) -> Path:
-    return _dir(_root(cfg) / INBOX)
+def inbox_dir(cfg: Config, lang: str | None = None, folder: str | None = None) -> Path:
+    """The language's inbox, or one batch folder in it."""
+    base = _root(cfg) / (lang or cfg.language) / INBOX
+    return _dir(base / folder if folder else base)
 
 
-def discarded_dir(cfg: Config) -> Path:
-    return _dir(_root(cfg) / DISCARDED)
+def discarded_dir(cfg: Config, lang: str | None = None) -> Path:
+    return _dir(_root(cfg) / (lang or cfg.language) / DISCARDED)
 
 
-def read_dir(cfg: Config) -> Path:
-    return _dir(_root(cfg) / READ)
+def read_dir(cfg: Config, lang: str | None = None) -> Path:
+    return _dir(_root(cfg) / (lang or cfg.language) / READ)
 
 
-def shelf_dir(cfg: Config, name: str) -> Path:
-    return _dir(_root(cfg) / name)
+def shelf_dir(cfg: Config, name: str, lang: str | None = None) -> Path:
+    return _dir(_root(cfg) / (lang or cfg.language) / name)
+
+
+# batches ------------------------------------------------------------------
+def book_language(state: State, novel: dict) -> str:
+    """The language of a stored book: its batch's, else the one its site belongs to."""
+    batch = state.get_batch(novel.get("batch_id"))
+    if batch:
+        return batch["language"]
+    from .runner import novel_language   # runner imports this module
+    return novel_language(novel)
+
+
+def batch_folder_name(day: str, name: str, quotas: dict[str, int]) -> str:
+    """'2026-12-20 fantasy 60, sci-fi 40', or 'day name' when you typed a name."""
+    label = name.strip() or ", ".join(f"{c} {n}" for c, n in quotas.items())
+    return _safe_name(f"{day} {label}")
+
+
+def new_batch(state: State, cfg: Config, quotas: dict[str, int], name: str = "") -> int:
+    """Start a batch for a run of this config's language. A folder name already taken gets (2), (3)..."""
+    lang = cfg.language
+    base = batch_folder_name(date.today().isoformat(), _safe_name(name), quotas)
+    folder, n = base, 2
+    while state.find_batch(lang, folder) or (_root(cfg) / lang / INBOX / folder).exists():
+        folder = f"{base} ({n})"
+        n += 1
+    return state.add_batch(lang, name.strip(), folder)
+
+
+def named_batch(state: State, lang: str, name: str) -> dict:
+    """The batch with this folder name, made when it does not exist yet (legacy, added by hand)."""
+    return state.find_batch(lang, name) or state.get_batch(state.add_batch(lang, name, name))
+
+
+def _batch_of(state: State, novel: dict, lang: str) -> dict:
+    """The batch whose folder holds this book; a book with none goes to 'added by hand'."""
+    batch = state.get_batch(novel.get("batch_id"))
+    if batch is None:
+        batch = named_batch(state, lang, HAND_BATCH)
+        state.set_novel_batch(novel["id"], batch["id"])
+        novel["batch_id"] = batch["id"]
+    return batch
 
 
 def _safe_name(text: str, limit: int = 100) -> str:
@@ -100,7 +150,9 @@ def add_to_inbox(state: State, cfg: Config, nid: int, epub_path: str | Path) -> 
     src = Path(epub_path)
     if not src.is_file():
         raise LibraryError(f"EPUB not found: {src}")
-    target = _unique(inbox_dir(cfg), _filename(novel))
+    lang = book_language(state, novel)
+    batch = _batch_of(state, novel, lang)
+    target = _unique(inbox_dir(cfg, lang, batch["folder"]), _filename(novel))
     shutil.move(str(src), str(target))
     state.set_state(nid, "inbox", file_path=str(target))
     return target
@@ -115,7 +167,11 @@ def _to_shelf(state: State, cfg: Config, novel: dict, shelf_id: int) -> Path:
     shelf = state.get_shelf(shelf_id)
     if shelf is None:
         raise LibraryError(f"no shelf with id {shelf_id}")
-    target = _move(state, novel, shelf_dir(cfg, shelf["name"]))
+    lang = book_language(state, novel)
+    if shelf["language"] != lang:
+        raise LibraryError(f"shelf '{shelf['name']}' is for {shelf['language']} books, "
+                           f"this book is {lang}")
+    target = _move(state, novel, shelf_dir(cfg, shelf["name"], lang))
     state.set_state(novel["id"], "shelved", file_path=str(target), shelf_id=shelf_id)
     return target
 
@@ -128,7 +184,7 @@ def accept(state: State, cfg: Config, nid: int, shelf_id: int) -> Path:
 
 def discard(state: State, cfg: Config, nid: int) -> Path:
     novel = _book(state, nid)
-    target = _move(state, novel, discarded_dir(cfg))
+    target = _move(state, novel, discarded_dir(cfg, book_language(state, novel)))
     state.set_state(nid, "discarded", file_path=str(target))
     state.add_decision(nid, "discard", None, _latest_total(state, nid))
     return target
@@ -144,11 +200,17 @@ def reject(state: State, cfg: Config, nid: int, tags: list[str], note: str,
     return state.add_rejection(nid, category, tags, note.strip())
 
 
+def _own_batch_dir(state: State, cfg: Config, novel: dict) -> Path:
+    """The inbox folder of the batch the book came from (a book taken back lands where it started)."""
+    lang = book_language(state, novel)
+    return inbox_dir(cfg, lang, _batch_of(state, novel, lang)["folder"])
+
+
 def undo_discard(state: State, cfg: Config, nid: int) -> Path:
     novel = _book(state, nid)
     if novel["state"] != "discarded":
         raise LibraryError("book is not discarded")
-    target = _move(state, novel, inbox_dir(cfg))
+    target = _move(state, novel, _own_batch_dir(state, cfg, novel))
     state.set_state(nid, "inbox", file_path=str(target))
     return target
 
@@ -159,7 +221,7 @@ def mark_read(state: State, cfg: Config, nid: int) -> Path:
     novel = _book(state, nid)
     if novel["state"] not in ("inbox", "shelved"):
         raise LibraryError("only books in the inbox or on a shelf can be marked as read")
-    target = _move(state, novel, read_dir(cfg))
+    target = _move(state, novel, read_dir(cfg, book_language(state, novel)))
     state.set_state(nid, "read", file_path=str(target))
     state.add_decision(nid, "read", None, _latest_total(state, nid))
     return target
@@ -170,7 +232,7 @@ def undo_read(state: State, cfg: Config, nid: int) -> Path:
     novel = _book(state, nid)
     if novel["state"] != "read":
         raise LibraryError("book is not on the read list")
-    target = _move(state, novel, inbox_dir(cfg))
+    target = _move(state, novel, _own_batch_dir(state, cfg, novel))
     state.set_state(nid, "inbox", file_path=str(target))
     return target
 
@@ -192,6 +254,7 @@ def delete_discarded(state: State, cfg: Config) -> int:
 
 # shelves ------------------------------------------------------------------
 def _valid_shelf_name(state: State, name: str, ignore_id: int | None = None) -> str:
+    # one name list for both languages: a shelf name is taken once, whatever its language
     name = name.strip()
     if not name or name.startswith("_"):
         raise LibraryError("shelf name must not be empty or start with '_'")
@@ -203,10 +266,11 @@ def _valid_shelf_name(state: State, name: str, ignore_id: int | None = None) -> 
     return name
 
 
-def create_shelf(state: State, cfg: Config, name: str) -> int:
+def create_shelf(state: State, cfg: Config, name: str, lang: str | None = None) -> int:
+    lang = lang or cfg.language
     name = _valid_shelf_name(state, name)
-    shelf_dir(cfg, name)
-    return state.add_shelf(name)
+    shelf_dir(cfg, name, lang)
+    return state.add_shelf(name, lang)
 
 
 def rename_shelf(state: State, cfg: Config, shelf_id: int, new_name: str) -> None:
@@ -214,7 +278,8 @@ def rename_shelf(state: State, cfg: Config, shelf_id: int, new_name: str) -> Non
     if shelf is None:
         raise LibraryError(f"no shelf with id {shelf_id}")
     new_name = _valid_shelf_name(state, new_name, ignore_id=shelf_id)
-    old, new = _root(cfg) / shelf["name"], _root(cfg) / new_name
+    base = _root(cfg) / shelf["language"]
+    old, new = base / shelf["name"], base / new_name
     if new.exists() and old.resolve() != new.resolve():
         raise LibraryError(f"folder '{new}' already exists")
     if old.is_dir():
@@ -232,7 +297,7 @@ def delete_shelf(state: State, cfg: Config, shelf_id: int) -> None:
     shelf = state.get_shelf(shelf_id)
     if shelf is None:
         raise LibraryError(f"no shelf with id {shelf_id}")
-    folder = _root(cfg) / shelf["name"]
+    folder = _root(cfg) / shelf["language"] / shelf["name"]
     if folder.is_dir() and any(folder.iterdir()):
         raise LibraryError(f"shelf '{shelf['name']}' is not empty")
     try:
@@ -274,7 +339,7 @@ def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int
     """Register existing EPUBs under dir so duplicate checks count them. Files stay in place.
     Returns (imported, skipped)."""
     base = Path(dir)
-    root = _root(cfg).resolve() if cfg.download.library_dir else None
+    root = (_root(cfg) / cfg.language).resolve() if cfg.download.library_dir else None
     known = [SimpleNamespace(**n) for n in state.all_novels()]
     decided = state.decided_pairs()
     imported = skipped = 0
@@ -307,13 +372,92 @@ def _url(path: Path) -> str:
 
 
 def _shelf_for(state: State, root: Path | None, path: Path) -> int | None:
-    """Existing shelf whose folder holds the file, if any."""
+    """Existing shelf whose folder holds the file, if any (`root` is the language's folder)."""
     if root is None or path.resolve().parent.parent != root:
         return None
-    for s in state.shelves():
+    for s in state.shelves(root.name):
         if s["name"] == path.resolve().parent.name:
             return s["id"]
     return None
+
+
+# the move from the old flat layout ------------------------------------------
+def _old_layout(root: Path, path: Path, languages) -> bool:
+    """True for a file straight inside one folder of the library root (_inbox/x.epub, a shelf's
+    x.epub): the layout before there was a folder per language."""
+    try:
+        parts = path.resolve().relative_to(root.resolve()).parts
+    except ValueError:
+        return False
+    return len(parts) == 2 and parts[0] not in languages
+
+
+def plan_legacy_move(state: State, cfg: Config, languages=("en", "ru")) -> list[dict]:
+    """What `migrate-library` would move: one entry per book still in the old flat layout, with the
+    folder it goes to. Inbox books go to the language's 'legacy' batch. Nothing is changed here.
+    A book on a shelf whose books are of two languages is left out with a reason."""
+    root = _root(cfg)
+    books = [n for n in state.novels_in_states(("inbox", "shelved", "read", "discarded"))
+             if n["file_path"] and Path(n["file_path"]).is_file()
+             and _old_layout(root, Path(n["file_path"]), languages)]
+    shelf_langs: dict[int, set[str]] = {}
+    for n in books:
+        if n["state"] == "shelved":
+            shelf_langs.setdefault(n["shelf_id"], set()).add(book_language(state, n))
+    plan = []
+    for n in books:
+        lang = book_language(state, n)
+        entry = {"id": n["id"], "title": n["title"], "state": n["state"], "lang": lang,
+                 "src": Path(n["file_path"]), "skip": ""}
+        if n["state"] == "inbox":
+            entry["dst_dir"] = root / lang / INBOX / LEGACY_BATCH
+        elif n["state"] == "read":
+            entry["dst_dir"] = root / lang / READ
+        elif n["state"] == "discarded":
+            entry["dst_dir"] = root / lang / DISCARDED
+        else:
+            shelf = state.get_shelf(n["shelf_id"]) if n["shelf_id"] else None
+            if shelf is None:
+                entry["skip"] = "on a shelf that no longer exists"
+            elif len(shelf_langs.get(n["shelf_id"], ())) > 1:
+                entry["skip"] = f"shelf '{shelf['name']}' mixes languages: split it by hand"
+            else:
+                entry["dst_dir"] = root / lang / shelf["name"]
+        plan.append(entry)
+    return plan
+
+
+def apply_legacy_move(state: State, cfg: Config, plan: list[dict]) -> tuple[int, int]:
+    """Do the plan: move each file (never overwriting), record its new path, put the book in the
+    language's 'legacy' batch and set the language of the shelves it moved to. Removes the old
+    folders that end up empty. Returns (moved, skipped)."""
+    moved = skipped = 0
+    old_dirs: set[Path] = set()
+    for e in plan:
+        if e["skip"]:
+            skipped += 1
+            continue
+        novel = _book(state, e["id"])
+        src = Path(novel["file_path"] or "")
+        if not src.is_file():
+            skipped += 1
+            continue
+        dst_dir = _dir(e["dst_dir"])
+        target = _unique(dst_dir, src.name)
+        shutil.move(str(src), str(target))
+        state.set_file_path(novel["id"], str(target))
+        old_dirs.add(src.parent)
+        if e["state"] == "shelved" and novel["shelf_id"]:
+            state.set_shelf_language(novel["shelf_id"], e["lang"])
+        if novel.get("batch_id") is None:
+            state.assign_batch(novel["id"], named_batch(state, e["lang"], LEGACY_BATCH)["id"])
+        moved += 1
+    for d in old_dirs:
+        try:
+            d.rmdir()   # only when empty
+        except OSError:
+            pass
+    return moved, skipped
 
 
 # covers ---------------------------------------------------------------------

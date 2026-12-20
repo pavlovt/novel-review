@@ -140,7 +140,7 @@ def test_runner_download_now_moves_to_inbox_and_respects_lock(env, tmp_path):
         runner.download_now(st, cfg, nid, fake, lock_path=lock)
         novel = st.get_novel(nid)
     assert seen == ["https://x.com/1"] and novel["state"] == "inbox"
-    assert (env.lib / "_inbox" / "One.epub").is_file() and not lock.exists()
+    assert (env.lib / "en" / "_inbox" / "added by hand" / "One.epub").is_file() and not lock.exists()
 
 
 def test_candidate_filters_category_stage_verdict(env):

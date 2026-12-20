@@ -4,7 +4,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.18.0). All build phases from the plan are coded and tested
+**Status:** early development (0.19.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -24,8 +24,8 @@ Before a real run:
 
 - `lightnovel-crawler` (the download engine) must be on PATH.
 - Set `ANTHROPIC_API_KEY` as a user environment variable; the AI review uses it.
-- Set `download.library_dir` in `config.yaml`. It holds `_inbox/`, `_discarded/` and one folder
-  per shelf.
+- Set `download.library_dir` in `config.yaml`. It holds one folder per language (`en/`, `ru/`);
+  see [Batches](#batches-and-the-library-layout).
 
 ## Use
 
@@ -34,7 +34,8 @@ to change).
 
 | Command | What it does |
 | --- | --- |
-| `novel-review run --want fantasy=3 --want sci-fi=2` | Fills the quotas: discovers, filters, reviews with AI, downloads the ones that pass into the inbox. Without `--want` it uses `default_quota` from the config. |
+| `novel-review run --want fantasy=3 --want sci-fi=2 [--name "Winter picks"]` | Fills the quotas: discovers, filters, reviews with AI, downloads the ones that pass into the inbox, in a batch of its own (the optional name is the batch's name). Without `--want` it uses `default_quota` from the config. |
+| `novel-review migrate-library [--apply]` | Moves a library made before 0.19 (one shared `_inbox`, `_read`, `_discarded` and shelves) into the folder per language. Without `--apply` it only lists what it would move. |
 | `novel-review serve` | Starts the web UI at http://127.0.0.1:8000. |
 | `novel-review serve --exit-with-parent` | Same as `serve`, but stops when its standard input closes. The desktop app uses this. |
 | `novel-review status` | Prints the latest run, novels per state and the inbox size. |
@@ -57,6 +58,40 @@ discovering for what is still missing. `status` shows how many are waiting. Set 
 review everything at once at full price.
 
 A daily run with Windows Task Scheduler is described in [docs/scheduling.md](docs/scheduling.md).
+
+## Batches and the library layout
+
+Every run is a **batch**: the books it finds are kept together, so you can read a batch one book at
+a time. Each language has its own folder, and inside it one folder per batch:
+
+```
+<library_dir>/
+  en/
+    _inbox/
+      2026-12-20 fantasy 60, sci-fi 40/     <- one run (named after the date and the categories)
+      2026-12-22 Winter picks/              <- a run you gave a name (New run form or --name)
+      legacy/                               <- books from before batches (migrate-library)
+      added by hand/                        <- books no run found (Add URL, Download now, imports)
+    _read/   _discarded/                    <- flat; the database remembers each book's batch
+    <shelf>/                                <- shelves belong to one language
+  ru/
+    (the same)
+```
+
+- The date always comes first, so batches sort in order. A name that is already taken gets ` (2)`.
+- A book keeps the batch of the run that first looked at it, wherever its file ends up later, and
+  **Undo** puts it back in that batch's folder. The "Top up" button goes on with the batch of the run it finishes.
+- The inbox, Already read and Shelves screens have a language selector and a batch selector.
+- The database is shared by both languages: a book already downloaded, read or discarded in any
+  earlier batch is never fetched again, and a copy of it on another site counts as a duplicate.
+- English and Russian runs have separate run locks (`_run.lock`, `_run.ru.lock` in `library_dir`),
+  so they can go at the same time.
+- Shelf names are unique across both languages.
+
+Upgrading from 0.18: the database changes by itself. Move the files with
+`novel-review migrate-library` (check the list) and then `novel-review migrate-library --apply`.
+Inbox books go to the `legacy` batch of their language; a shelf that mixes two languages is left
+where it is.
 
 ## Free model for the synopsis screen
 

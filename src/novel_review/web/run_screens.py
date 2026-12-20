@@ -73,8 +73,10 @@ def open_file(path: str) -> None:
     os.startfile(path)  # type: ignore[attr-defined]
 
 
-def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: list[str]) -> None:
-    """Start a run in a background thread. runner/anthropic are imported lazily."""
+def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: list[str],
+                        batch_name: str = "", batch_id: int | None = None) -> None:
+    """Start a run in a background thread (a batch of its own, named `batch_name` if you gave a
+    name, or the old `batch_id` for a top-up). runner/anthropic are imported lazily."""
     import anthropic
 
     from .. import runner
@@ -88,7 +90,8 @@ def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: lis
     def work() -> None:
         try:
             with State(db_path) as st:
-                runner.run(st, cfg, quotas, reviewer, sites=sites or None)
+                runner.run(st, cfg, quotas, reviewer, sites=sites or None,
+                           batch_name=batch_name, batch_id=batch_id)
         except Exception:
             log.exception("background run failed")
 
@@ -109,6 +112,12 @@ def _form(body: bytes) -> dict[str, list[str]]:
 
 def _one(form: dict, key: str) -> str:
     return (form.get(key) or [""])[0].strip()
+
+
+def _batch_args(form: dict) -> tuple:
+    """The optional batch name of a new-run form, as extra arguments for the run starter."""
+    name = _one(form, "batch_name")
+    return (name,) if name else ()
 
 
 def _int(text: str) -> int | None:
@@ -154,7 +163,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     def page(request: Request, name: str, ctx: dict):
         q = request.query_params
         return templates.TemplateResponse(request, name, {
-            "lang": "", **ctx, "msg": q.get("msg", ""), "err": q.get("err", "")})
+            "lang": "", "batches": [], "batch": 0, "batch_names": {}, **ctx, "msg": q.get("msg", ""), "err": q.get("err", "")})
 
     def only_lang(request: Request, novels: list[dict]) -> tuple[str, list[dict]]:
         """(language, novels of that language) for ?lang=en|ru; anything else keeps them all. The
@@ -168,6 +177,20 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         except Exception:  # noqa: BLE001 - without configs the site names decide
             cfgs = []
         return lang, [n for n in novels if runner.novel_language(n, cfgs) == lang]
+
+    def only_batch(request: Request, st: State, novels: list[dict], lang: str):
+        """(batch id or 0, the batches that have books in `novels`, novels of the chosen batch) for
+        ?batch=ID. Books are kept per batch, so this is how you read one batch at a time."""
+        counts = Counter(n.get("batch_id") for n in novels)
+        bar = [{"id": b["id"], "name": b["folder"], "n": counts[b["id"]], "language": b["language"]}
+               for b in st.batches(lang or None) if counts.get(b["id"])]
+        chosen = _int(request.query_params.get("batch", "")) or 0
+        if chosen and chosen not in {b["id"] for b in bar}:
+            chosen = 0
+        return chosen, bar, ([n for n in novels if n.get("batch_id") == chosen] if chosen else novels)
+
+    def batch_names(st: State) -> dict:
+        return {b["id"]: b["folder"] for b in st.batches()}
 
     # dashboard ---------------------------------------------------------------
     def dashboard_ctx() -> dict:
@@ -249,7 +272,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         if not quotas:
             return _back("/run", err="tick at least one Russian category")
         try:
-            run_starter(db_path, ru_path, quotas, [])
+            run_starter(db_path, ru_path, quotas, [], *_batch_args(form))
         except Exception as e:  # noqa: BLE001 - shown to the user
             return _back("/run", err=f"could not start the run: {e}")
         return _back("/dashboard", msg="Russian run started: " + ", ".join(f"{c} {n}" for c, n in quotas.items()))
@@ -266,7 +289,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         if not quotas:
             return _back("/run", err="tick at least one category")
         try:
-            run_starter(db_path, config_path, quotas, form.get("site", []))
+            run_starter(db_path, config_path, quotas, form.get("site", []), *_batch_args(form))
         except Exception as e:  # noqa: BLE001 - shown to the user
             return _back("/run", err=f"could not start the run: {e}")
         return _back("/dashboard", msg="run started: " + ", ".join(f"{c} {n}" for c, n in quotas.items()))
@@ -276,10 +299,13 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         run_id = _int(_one(_form(await request.body()), "run_id"))
         with State(db_path) as st:
             short = missing(st, run_id) if run_id else None
+            run = st.get_run(run_id) if run_id else None
         if not short:
             return _back("/dashboard", err="nothing to top up")
         try:
-            run_starter(db_path, config_for(short), short, [])
+            # the top-up goes on with the batch of the run it finishes
+            run_starter(db_path, config_for(short), short, [],
+                        *(("", run["batch_id"]) if run and run.get("batch_id") else ()))
         except Exception as e:  # noqa: BLE001 - shown to the user
             return _back("/dashboard", err=f"could not start the run: {e}")
         return _back("/dashboard", msg="top-up run started")
@@ -324,9 +350,14 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     def inbox(request: Request):
         with State(db_path) as st:
             ctx = _inbox_ctx(st)
-        lang, ctx["inbox"] = only_lang(request, ctx["inbox"])
-        ctx["discarded"] = only_lang(request, ctx["discarded"])[1]
-        return page(request, "inbox.html", {**ctx, "lang": lang})
+            lang, ctx["inbox"] = only_lang(request, ctx["inbox"])
+            ctx["discarded"] = only_lang(request, ctx["discarded"])[1]
+            chosen, bar, ctx["inbox"] = only_batch(request, st, ctx["inbox"], lang)
+            if chosen:
+                ctx["discarded"] = [n for n in ctx["discarded"] if n.get("batch_id") == chosen]
+            names = batch_names(st)
+        return page(request, "inbox.html", {**ctx, "lang": lang, "batches": bar, "batch": chosen,
+                                            "batch_names": names})
 
     @app.post("/inbox/action")
     async def inbox_action(request: Request):
@@ -375,8 +406,11 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             books = [{**n, "score": (st.get_scores(n["id"]) or [None])[-1],
                       "file_name": os.path.basename(n["file_path"] or "")}
                      for n in st.all_novels("read")]
-        lang, books = only_lang(request, books)
-        return page(request, "read.html", {"books": books, "lang": lang})
+            lang, books = only_lang(request, books)
+            chosen, bar, books = only_batch(request, st, books, lang)
+            names = batch_names(st)
+        return page(request, "read.html", {"books": books, "lang": lang, "batches": bar,
+                                           "batch": chosen, "batch_names": names})
 
     @app.get("/inbox/delete-discarded")
     def delete_confirm(request: Request):
@@ -399,12 +433,15 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     @app.get("/shelves")
     def shelves(request: Request):
         with State(db_path) as st:
-            shelf_list = st.shelves()
             books = st.all_novels("shelved")
             lang, books = only_lang(request, books)
+            shelf_list = st.shelves(lang or None)     # a language's shelves hold its books only
+            chosen, bar, books = only_batch(request, st, books, lang)
             for s in shelf_list:
                 s["books"] = [b for b in books if b["shelf_id"] == s["id"]]
-        return page(request, "shelves.html", {"shelves": shelf_list, "lang": lang})
+            names = batch_names(st)
+        return page(request, "shelves.html", {"shelves": shelf_list, "lang": lang, "batches": bar,
+                                              "batch": chosen, "batch_names": names})
 
     async def shelf_op(request: Request, fn) -> RedirectResponse:
         form = _form(await request.body())
@@ -418,7 +455,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     @app.post("/shelves/create")
     async def shelf_create(request: Request):
         def fn(st, c, form):
-            library.create_shelf(st, c, _one(form, "name"))
+            lang = _one(form, "lang")
+            library.create_shelf(st, c, _one(form, "name"), lang if lang in ("en", "ru") else None)
             return "shelf created"
         return await shelf_op(request, fn)
 

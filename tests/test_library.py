@@ -71,8 +71,8 @@ def test_discard_undo_and_delete(state, cfg, tmp_path):
     p = lib.discard(state, cfg, nid)
     assert p.parent == lib.discarded_dir(cfg) and state.get_novel(nid)["state"] == "discarded"
     assert state.decisions(nid)[0]["decision"] == "discard"
-    p = lib.undo_discard(state, cfg, nid)
-    assert p.parent == lib.inbox_dir(cfg) and state.get_novel(nid)["state"] == "inbox"
+    p = lib.undo_discard(state, cfg, nid)   # back into the folder of its batch
+    assert p.parent == lib.inbox_dir(cfg, "en", lib.HAND_BATCH) and state.get_novel(nid)["state"] == "inbox"
     p = lib.discard(state, cfg, nid)
     assert lib.delete_discarded(state, cfg) == 1
     assert not p.exists()

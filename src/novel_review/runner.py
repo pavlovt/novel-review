@@ -227,7 +227,7 @@ def _download_file(cfg: Config, row: dict, download_fn: Callable, tmp: Path) -> 
 
 def _download(state: State, cfg: Config, row: dict, download_fn: Callable) -> None:
     """Download the novel's EPUB and move it to the inbox."""
-    tmp = library.inbox_dir(cfg) / f".tmp-{row['id']}"
+    tmp = library.inbox_dir(cfg, library.book_language(state, row)) / f".tmp-{row['id']}"
     try:
         path = _download_file(cfg, row, download_fn, tmp)
         library.add_to_inbox(state, cfg, row["id"], path)
@@ -290,24 +290,33 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
         discover_fn: Callable = discovery.discover, sample_fn: Callable = engine.sample,
         download_fn: Callable = engine.download, hcfg=None, lock_path: str | Path | None = None,
         pages: int = 5, limit: int | None = 30, sites: list[str] | None = None,
-        search_fn: Callable = lncrawl_search.search_candidates) -> RunSummary:
+        search_fn: Callable = lncrawl_search.search_candidates,
+        batch_name: str = "", batch_id: int | None = None) -> RunSummary:
+    """Every run is a batch: its books are kept together in their own folder of the inbox. Pass
+    `batch_name` to name it yourself, or `batch_id` to carry on an earlier run's batch (a top-up)."""
     unknown = [c for c in quotas if c not in cfg.categories]
     if unknown:
         raise ValueError(f"unknown categories: {', '.join(unknown)}")
+    if batch_id is not None:
+        batch = state.get_batch(batch_id)
+        if batch is None or batch["language"] != cfg.language:
+            raise ValueError(f"batch {batch_id} is not a {cfg.language} batch")
     lock = Path(lock_path) if lock_path else lock_file(cfg)
     _acquire(lock)
     try:
         # we hold this language's lock, so a run of it still marked 'running' died without finishing
         _fail_own_runs(state, cfg, "interrupted: the run stopped before it finished")
         return _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
-                    pages, limit, sites, search_fn)
+                    pages, limit, sites, search_fn, batch_name, batch_id)
     finally:
         lock.unlink(missing_ok=True)
 
 
 def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg, pages, limit, sites=None,
-         search_fn=lncrawl_search.search_candidates):
-    run_id = state.start_run(quotas)
+         search_fn=lncrawl_search.search_candidates, batch_name="", batch_id=None):
+    if batch_id is None:
+        batch_id = library.new_batch(state, cfg, quotas, batch_name)
+    run_id = state.start_run(quotas, batch_id)
     sm = RunSummary(run_id)
     this_run: set[int] = set()
     order = [c for c in cfg.categories if c in quotas]
@@ -453,6 +462,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             return   # already downloading
         if state.get_stage(nid, "manual"):
             return   # no free copy was found: it waits on the manual list, not searched again
+        state.assign_batch(nid, batch_id)   # a book found by an earlier run keeps that run's batch
         row = state.get_novel(nid)
         cand = Candidate.from_row(row)
         taken = [Candidate.from_row(r) for r in state.novels_in_states(_TAKEN)]
@@ -471,7 +481,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 sm.held += 1
             return
         try:
-            tmp = library.inbox_dir(cfg) / f".tmp-{nid}"
+            tmp = library.inbox_dir(cfg) / f".tmp-{nid}"      # this run's language
             host = host_of(row["url"])
             if host not in executors:
                 executors[host] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"download-{host}")
@@ -496,6 +506,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             return
         if nid in gave_up:
             return
+        state.assign_batch(nid, batch_id)   # the batch of the run that first looked at the book
         if state.is_pending(nid):
             sm.pending[cat] = sm.pending.get(cat, 0) + 1   # its answer comes with a batch
             return

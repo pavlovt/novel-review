@@ -31,7 +31,8 @@ def test_mark_read_moves_the_file_keeps_the_book_known_and_can_be_undone(tmp_pat
     assert [p["kept"] for p in ai_vs_you(st, 7.0)["points"]] == [True]
     assert nid in [n["id"] for n in st.known_for_dedup(nid + 1)]   # a copy elsewhere is a duplicate
     library.undo_read(st, cfg, nid)
-    assert st.get_novel(nid)["state"] == "inbox" and (library.inbox_dir(cfg) / "b.epub").is_file()
+    assert st.get_novel(nid)["state"] == "inbox"
+    assert (library.inbox_dir(cfg, "en", library.HAND_BATCH) / "b.epub").is_file()   # no run found it
 
 
 def test_a_shelved_book_can_be_marked_read_but_a_candidate_cannot(tmp_path):
@@ -61,11 +62,11 @@ def test_inbox_button_read_page_and_undo(env):
     assert "No books yet" in env.client.get("/read").text
     r = env.post("/inbox/action", action="read", id=nid, next="/read")
     assert "marked as read: 1 done" in r.text and "Finished Tale" in r.text and "Already read (1)" in r.text
-    assert (env.lib / "_read" / "book1.epub").is_file() and not f.exists()
+    assert (env.lib / "en" / "_read" / "book1.epub").is_file() and not f.exists()
     assert "Finished Tale" not in env.client.get("/inbox").text.split("Discarded")[0]
     r = env.post("/inbox/action", action="unread", id=nid, next="/read")
     assert "taken off the read list: 1 done" in r.text and "No books yet" in r.text
-    assert (env.lib / "_inbox" / "book1.epub").is_file()
+    assert (env.lib / "en" / "_inbox" / "added by hand" / "book1.epub").is_file()
 
 
 def test_shelf_page_offers_already_read(env):

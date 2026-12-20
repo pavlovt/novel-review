@@ -99,6 +99,15 @@ MIGRATIONS = [
      " PRIMARY KEY (novel_id, serial));"),
     # 6: a rule can be judged from the sample chapters only, not from the synopsis
     ("ALTER TABLE user_rules ADD COLUMN chapters_only INTEGER NOT NULL DEFAULT 0;"),
+    # 7: batches (one per run, in a language) and per-language shelves. A novel belongs to the
+    # batch of the run that first reviewed it; its file sits in that batch's folder in the inbox.
+    ("CREATE TABLE batches ("
+     " id INTEGER PRIMARY KEY, language TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',"
+     " folder TEXT NOT NULL, created TEXT NOT NULL, UNIQUE (language, folder));"
+     " ALTER TABLE runs ADD COLUMN batch_id INTEGER REFERENCES batches(id);"
+     " ALTER TABLE novels ADD COLUMN batch_id INTEGER REFERENCES batches(id);"
+     " ALTER TABLE shelves ADD COLUMN language TEXT NOT NULL DEFAULT 'en';"
+     " CREATE INDEX idx_novels_batch ON novels(batch_id);"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -332,9 +341,10 @@ class State:
             self.db.execute("DELETE FROM pending_reviews WHERE novel_id=?", (novel_id,))
 
     # runs and quotas -----------------------------------------------------
-    def start_run(self, quotas: dict[str, int]) -> int:
+    def start_run(self, quotas: dict[str, int], batch_id: int | None = None) -> int:
         with self.db:
-            run_id = self.db.execute("INSERT INTO runs (started) VALUES (?)", (_now(),)).lastrowid
+            run_id = self.db.execute("INSERT INTO runs (started, batch_id) VALUES (?,?)",
+                                     (_now(), batch_id)).lastrowid
             self.db.executemany(
                 "INSERT INTO run_quotas (run_id, category, wanted) VALUES (?,?,?)",
                 [(run_id, c, n) for c, n in quotas.items()])
@@ -366,10 +376,48 @@ class State:
         row = self.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         return dict(row) if row else None
 
-    # shelves -------------------------------------------------------------
-    def add_shelf(self, name: str) -> int:
+    # batches ---------------------------------------------------------------
+    def add_batch(self, language: str, name: str, folder: str) -> int:
+        """A batch: the books one run finds, kept together in `folder` of the language's inbox."""
         with self.db:
-            return self.db.execute("INSERT INTO shelves (name) VALUES (?)", (name,)).lastrowid
+            return self.db.execute(
+                "INSERT INTO batches (language, name, folder, created) VALUES (?,?,?,?)",
+                (language, name, folder, _now())).lastrowid
+
+    def get_batch(self, batch_id: int | None) -> dict | None:
+        if batch_id is None:
+            return None
+        row = self.db.execute("SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()
+        return dict(row) if row else None
+
+    def find_batch(self, language: str, folder: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM batches WHERE language=? AND folder=? COLLATE NOCASE",
+                              (language, folder)).fetchone()
+        return dict(row) if row else None
+
+    def batches(self, language: str | None = None) -> list[dict]:
+        """Newest first."""
+        if language:
+            rows = self.db.execute("SELECT * FROM batches WHERE language=? ORDER BY id DESC", (language,))
+        else:
+            rows = self.db.execute("SELECT * FROM batches ORDER BY id DESC")
+        return [dict(r) for r in rows]
+
+    def assign_batch(self, novel_id: int, batch_id: int) -> None:
+        """Put a novel in a batch unless it already has one: a book keeps the batch that found it."""
+        with self.db:
+            self.db.execute("UPDATE novels SET batch_id=? WHERE id=? AND batch_id IS NULL",
+                            (batch_id, novel_id))
+
+    def set_novel_batch(self, novel_id: int, batch_id: int) -> None:
+        with self.db:
+            self.db.execute("UPDATE novels SET batch_id=? WHERE id=?", (batch_id, novel_id))
+
+    # shelves -------------------------------------------------------------
+    def add_shelf(self, name: str, language: str = "en") -> int:
+        with self.db:
+            return self.db.execute("INSERT INTO shelves (name, language) VALUES (?,?)",
+                                   (name, language)).lastrowid
 
     def rename_shelf(self, shelf_id: int, name: str) -> None:
         with self.db:
@@ -385,8 +433,16 @@ class State:
             self.db.execute("UPDATE novels SET shelf_id=NULL WHERE shelf_id=?", (shelf_id,))
             self.db.execute("DELETE FROM shelves WHERE id=?", (shelf_id,))
 
-    def shelves(self) -> list[dict]:
-        return [dict(r) for r in self.db.execute("SELECT * FROM shelves ORDER BY name")]
+    def shelves(self, language: str | None = None) -> list[dict]:
+        if language:
+            rows = self.db.execute("SELECT * FROM shelves WHERE language=? ORDER BY name", (language,))
+        else:
+            rows = self.db.execute("SELECT * FROM shelves ORDER BY language, name")
+        return [dict(r) for r in rows]
+
+    def set_shelf_language(self, shelf_id: int, language: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE shelves SET language=? WHERE id=?", (language, shelf_id))
 
     # duplicate links -----------------------------------------------------
     def link_duplicates(self, a: int, b: int, status: str, score: float | None = None) -> None:

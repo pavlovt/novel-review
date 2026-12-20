@@ -93,7 +93,7 @@ def test_quotas_inbox_and_second_run_touches_nothing(world):
     assert rv.reviewed == FANTASY[:3] + SCIFI[:2]          # best-rated first, stopped exactly
     inbox = world.state.all_novels("inbox")
     assert len(inbox) == 5 and all(n["file_path"] for n in inbox)
-    assert len(list((library.inbox_dir(world.cfg)).glob("*.epub"))) == 5
+    assert len(list(library.inbox_dir(world.cfg).rglob("*.epub"))) == 5
     assert not world.lock.exists()
 
     library.discard(world.state, world.cfg, inbox[0]["id"])  # you discard one
@@ -390,7 +390,7 @@ def test_each_book_is_filed_as_soon_as_it_arrives_not_when_the_slowest_ends(worl
     def download(url, out_dir, rate_limit=None):
         if "freewebnovel" in url:                       # the slow one: waits until the quick one is filed
             for _ in range(100):
-                if list(inbox.glob("*.epub")):
+                if list(inbox.rglob("*.epub")):
                     seen.append(True)
                     break
                 time.sleep(0.05)
@@ -478,7 +478,7 @@ def test_a_finished_download_is_filed_while_the_run_is_still_listing(world):
         assert finished.wait(5)                  # a long listing: the download is done meanwhile
         time.sleep(0.3)
         skip("https://novelfull.com/some-other-book.html")      # discovery asks this between fetches
-        inbox_count.append(len(list(library.inbox_dir(world.cfg).glob("*.epub"))))
+        inbox_count.append(len(list(library.inbox_dir(world.cfg).rglob("*.epub"))))
         return []
 
     world.run({"fantasy": 2}, FakeReviewer(), download=download, discover=discover)

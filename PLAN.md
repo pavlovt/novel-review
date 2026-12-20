@@ -178,7 +178,7 @@ weights until it matches your taste. Re-run it whenever the prompt or model chan
 
 ### Stage 6: full download
 `lncrawl crawl URL --noin --all --format epub --resume [--rate-limit R]` into the **inbox**
-folder (`library_dir/_inbox/`); the path is stored in the DB. Later runs can check followed
+folder (`library_dir/<language>/_inbox/<batch>/`, one batch per run); the path is stored in the DB. Later runs can check followed
 ongoing novels for new chapters.
 
 ### 3a. Quotas, your review, and local shelves
@@ -200,7 +200,7 @@ scheduled runs.
 **Review inbox (your final say).** Every downloaded book lands in the inbox with its metadata,
 the AI scores and reasons, and the sample chapters. For each book you can:
 - **Accept onto a shelf**: the EPUB moves to `library_dir/<shelf name>/`;
-- **Discard**: the EPUB moves to `library_dir/_discarded/` (not deleted, so a mistake can be
+- **Discard**: the EPUB moves to `library_dir/<language>/_discarded/` (not deleted, so a mistake can be
   undone). A *Delete discarded files* action empties that folder after a confirmation. The DB
   record stays either way, so the book is never fetched again (§3b).
 - **Open**: read the full EPUB in a reader, or open it in your default EPUB app.
@@ -301,7 +301,7 @@ dedup:
 
 download:
   format: epub
-  library_dir: D:/Books/novels                   # _inbox/, _discarded/, and one folder per shelf
+  library_dir: D:/Books/novels                   # <lang>/_inbox/<batch>/, <lang>/_read/, <lang>/_discarded/ and <lang>/<shelf>/
 ```
 
 ---

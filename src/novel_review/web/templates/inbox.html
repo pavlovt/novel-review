@@ -4,9 +4,10 @@
 {% block body %}
 <h1>Review inbox ({{ inbox|length }})</h1>
 {% include "_langbar.html" %}
+{% include "_batchbar.html" %}
 {% macro shelf_select(form_id) %}
 <select name="shelf"{% if form_id %} form="{{ form_id }}"{% endif %}>
-{% for s in shelves %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}</select>
+{% for s in shelves %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }})</option>{% endfor %}</select>
 {% endmacro %}
 {% if inbox %}
 <form id="bulk" method="post" action="/inbox/action" class="filters">
@@ -23,7 +24,7 @@
   <a href="/novel/{{ n.id }}">{{ n.title }}</a> &middot; {{ n.site }}
   {% if n.score %}&middot; AI {{ n.score.total }}: {{ n.score.reason }}{% endif %}
   <br>{{ badges(n.stages) }}
-  <br><small>{{ n.file_name }}</small>
+  <br><small>{{ n.file_name }}{% if batch_names.get(n.batch_id) %} &middot; batch: {{ batch_names[n.batch_id] }}{% endif %}</small>
   <form method="post" action="/inbox/action" class="actions">
     <input type="hidden" name="id" value="{{ n.id }}">
     {{ shelf_select(none) }}
