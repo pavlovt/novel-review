@@ -480,7 +480,9 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     means = state.site_means()   # each site's own mean rating, for ordering candidates
 
     def skip(url: str) -> bool:
-        """Decided novels need neither a page fetch nor a review."""
+        """Decided novels need neither a page fetch nor a review. Discovery calls this between its
+        page fetches, so it is also where finished downloads get filed during a long listing."""
+        harvest()
         row = state.find_by_url(normalize_url(url))
         done = row is not None and row["state"] in _DONE
         skipped[0] += done

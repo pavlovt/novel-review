@@ -462,3 +462,24 @@ def test_books_held_back_for_a_busy_site_are_taken_when_the_queue_has_room(world
 def test_the_queue_limit_is_in_the_config_and_checked():
     assert load_config("config.yaml").download.max_queued_chapters_per_site == 3000
 
+
+def test_a_finished_download_is_filed_while_the_run_is_still_listing(world):
+    world.books = [cand("Dragon Throne Saga", "Fantasy", 9.5)]
+    finished, inbox_count = threading.Event(), []
+
+    def download(url, out_dir, rate_limit=None):
+        path = world.download(url, out_dir, rate_limit)
+        finished.set()
+        return path
+
+    def discover(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None):
+        if start_page == 1:
+            return world.discover(host, adapter, genres, pages, limit, start_page, skip)
+        assert finished.wait(5)                  # a long listing: the download is done meanwhile
+        time.sleep(0.3)
+        skip("https://novelfull.com/some-other-book.html")      # discovery asks this between fetches
+        inbox_count.append(len(list(library.inbox_dir(world.cfg).glob("*.epub"))))
+        return []
+
+    world.run({"fantasy": 2}, FakeReviewer(), download=download, discover=discover)
+    assert inbox_count == [1]                    # filed during the listing, not after it
