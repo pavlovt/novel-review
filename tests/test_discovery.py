@@ -44,6 +44,15 @@ def test_readnovelfull_novel():
     assert c.chapters == 3820 and c.synopsis and "Wddg" in c.alt_names
 
 
+def test_readnovelfull_listing_url_for_a_category_without_genres():
+    assert readnovelfull.listing_url("https://r.com", "most-popular", 1) == \
+        "https://r.com/novel-list/most-popular-novel?page=1"
+
+
+def test_novelcool_listing_url_for_a_category_without_genres():
+    assert novelcool.listing_url("https://n.com", "most-popular", 2) == "https://n.com/category/popular_2.html"
+
+
 def test_readnovelfull_listing_url():
     assert readnovelfull.listing_url("https://r.com", "Martial Arts", 2) == "https://r.com/genres/martial+arts?page=2"
     assert readnovelfull.listing_url("https://r.com", "completed-novel", 1) == "https://r.com/novel-list/completed-novel?page=1"
@@ -163,3 +172,47 @@ def test_start_page_and_empty_listing_ends_the_genre():
     got = list(discovery.discover("novelfull.com", "novelfull", ["Fantasy"], pages=5, limit=1,
                                   scraper=fake, start_page=2))
     assert got == [] and fake.fetched == ["https://novelfull.com/genre/Fantasy?page=2"]
+
+
+def test_a_novel_listed_under_two_genres_is_fetched_once():
+    fake = FakeScraper("novelfull_genre.html", "novelfull_novel.html")   # both genres list the same novels
+    got = list(discovery.discover("novelfull.com", "novelfull", ["Fantasy", "Xianxia"], limit=2, scraper=fake))
+    novel_pages = [u for u in fake.fetched if "genre" not in u]
+    assert len(got) == 4 and len(novel_pages) == 2 == len(set(novel_pages))
+    assert [c.url for c in got[2:]] == [c.url for c in got[:2]]          # the second genre still yields them
+
+
+@pytest.mark.parametrize("page", ["boom", "<html><body>blocked</body></html>"])   # fails, or has no title
+def test_a_bad_novel_page_is_not_fetched_again_for_another_genre(page):
+    class Scraper(FakeScraper):
+        def get_soup(self, url):
+            self.fetched.append(url)
+            if "genre" in url:
+                return read(self.listing)
+            if page == "boom":
+                raise RuntimeError("timeout")
+            return page
+
+    fake = Scraper("novelfull_genre.html", "novelfull_novel.html")
+    got = list(discovery.discover("novelfull.com", "novelfull", ["Fantasy", "Xianxia"], scraper=fake))
+    novel_pages = [u for u in fake.fetched if "genre" not in u]
+    assert got == [] and novel_pages and len(novel_pages) == len(set(novel_pages))
+
+
+def test_rate_limit_spaces_the_page_fetches(monkeypatch):
+    now, sleeps = [100.0], []
+    monkeypatch.setattr(discovery, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(discovery, "_sleep", lambda s: (sleeps.append(s), now.__setitem__(0, now[0] + s)))
+    class Slow(FakeScraper):
+        def get_soup(self, url):
+            now[0] += 0.5                   # each fetch takes half a second
+            return super().get_soup(url)
+
+    fake = Slow("novelfull_genre.html", "novelfull_novel.html")
+    got = list(discovery.discover("novelfull.com", "novelfull", ["Fantasy"], limit=2, scraper=fake,
+                                  rate_limit=0.5))
+    # 0.5 requests/s: fetches start 2 s apart, the time a fetch took counts; the first does not wait
+    assert len(got) == 2 and len(fake.fetched) == 3 and sleeps == [1.5, 1.5]
+    sleeps.clear()
+    list(discovery.discover("novelfull.com", "novelfull", ["Fantasy"], limit=2, scraper=fake))
+    assert sleeps == []                 # no rate limit: no waiting

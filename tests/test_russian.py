@@ -9,7 +9,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from novel_review import runner, samlib
+from novel_review import runner, russian_sources, samlib
 from novel_review.ai_review import REVIEW_SYSTEM, REVIEW_SYSTEM_RU, SCREEN_SYSTEM_RU, Reviewer
 from novel_review.config import ConfigError, load_config, parse_config
 from novel_review.discovery import authortoday
@@ -225,14 +225,14 @@ def ru_world(tmp_path):
 
 
 def test_run_downloads_free_copies_and_lists_the_rest(ru_world, monkeypatch):
-    def fetch_epub(row, tmp, cache_dir=None):
+    def download_russian(cfg, row, download_fn, tmp, cache_dir=None, get=None):
         if row["title"] == "Хроники Пустоши":
             raise samlib.NoFreeCopy("no complete work called 'Хроники Пустоши' on samlib.ru")
         tmp.mkdir(parents=True, exist_ok=True)
         f = tmp / "b.epub"
         f.write_bytes(_epub())
         return f
-    monkeypatch.setattr(runner.samlib, "fetch_epub", fetch_epub)
+    monkeypatch.setattr(russian_sources, "download_russian", download_russian)
     rv = FakeReviewer()
     s = ru_world.run({"fantasy-ru": 2}, rv)
     assert s.quotas == {"fantasy-ru": (2, 2)}                 # a manual book counts: the run found it
@@ -243,9 +243,9 @@ def test_run_downloads_free_copies_and_lists_the_rest(ru_world, monkeypatch):
     assert [n["title"] for n in manual] == ["Хроники Пустоши"] and manual[0]["state"] == "approved"
     # the next run neither searches samlib for it again nor reviews it again
     calls = []
-    monkeypatch.setattr(runner.samlib, "fetch_epub", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(russian_sources, "download_russian", lambda *a, **k: calls.append(a))
     ru_world.run({"fantasy-ru": 3}, rv)
-    assert all(a[0]["title"] != "Хроники Пустоши" for a in calls) and rv.reviewed.count("Хроники Пустоши") == 1
+    assert all(a[1]["title"] != "Хроники Пустоши" for a in calls) and rv.reviewed.count("Хроники Пустоши") == 1
 
 
 # --- the web button and the manual list --------------------------------------------------------
@@ -318,6 +318,27 @@ def test_manual_list_page_and_dismiss(tmp_path):
     assert "Nothing waits" in env.client.get("/manual").text
 
 
+def _manual_book(env, url, **kw):
+    with State(env.db) as st:
+        nid = st.add_novel(url=url, site="author.today", title="Ссылка", **kw)
+        st.set_state(nid, "approved", "AI 8.0")
+        st.set_stage(nid, "manual", "hold", "no file")
+
+
+def test_manual_list_links_a_scheme_less_stored_url(tmp_path):
+    env = WebEnv(tmp_path)
+    _manual_book(env, "author.today/work/14466")          # as the app stores them
+    page = env.client.get("/manual").text
+    assert 'href="https://author.today/work/14466"' in page
+
+
+def test_manual_list_never_links_a_script_url(tmp_path):
+    env = WebEnv(tmp_path)
+    _manual_book(env, "evil/1", source_url="javascript://x/%0Aalert(1)")
+    page = env.client.get("/manual").text
+    assert "Ссылка" in page and "javascript:" not in page
+
+
 # --- English and Russian runs side by side -----------------------------------------------------
 
 def test_each_language_has_its_own_lock(tmp_path):
@@ -327,13 +348,13 @@ def test_each_language_has_its_own_lock(tmp_path):
 
 
 def test_an_english_run_does_not_stop_or_close_the_russian_one(ru_world, monkeypatch):
-    def fake_fetch(row, tmp, cache_dir=None):
+    def fake_download(cfg, row, download_fn, tmp, cache_dir=None, get=None):
         tmp.mkdir(parents=True, exist_ok=True)
         f = tmp / "ru.epub"
         f.write_bytes(_epub())
         return f
 
-    monkeypatch.setattr(runner.samlib, "fetch_epub", fake_fetch)
+    monkeypatch.setattr(russian_sources, "download_russian", fake_download)
     en = load_config("config.yaml")
     en.download.library_dir = ru_world.cfg.download.library_dir
     st = ru_world.state

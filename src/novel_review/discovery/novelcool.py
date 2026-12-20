@@ -23,6 +23,8 @@ GENRES = frozenset(g.lower() for g in (
 
 
 def listing_url(base: str, genre: str, page: int) -> str:
+    if genre.lower() == "most-popular":    # what discover() asks for when a category lists no genre
+        genre = "popular"
     if genre.lower() in SORTS:
         name = genre.lower()
     elif genre.lower() in GENRES:

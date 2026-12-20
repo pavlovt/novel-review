@@ -1,11 +1,13 @@
 """Library on disk (PLAN 3a): inbox, shelves, discarded files and importing existing EPUBs.
 A library: no CLI or HTTP code. Files are only moved, never overwritten; the only deletion is
-delete_discarded (plus removing an emptied shelf folder).
+delete_discarded (plus removing an emptied shelf folder, and sweep_tmp for downloads' leftover
+temp folders).
 
 Layout: <library_dir>/<language>/_inbox/<batch folder>/ holds the books of one run (a batch);
 <language>/_read, <language>/_discarded and <language>/<shelf> are flat. Each language has its own."""
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import zipfile
@@ -48,6 +50,27 @@ def inbox_dir(cfg: Config, lang: str | None = None, folder: str | None = None) -
     return _dir(base / folder if folder else base)
 
 
+_TMP = re.compile(r"\.tmp-\d+")   # a download's temp folder: runner writes .tmp-<novel id>
+
+
+def sweep_tmp(cfg: Config, lang: str | None = None) -> int:
+    """Delete the temp folders that downloads left in the language's inbox (an aborted or killed
+    run). Only directories named .tmp-<id> directly inside the inbox, never a link. The caller must
+    hold the language's run lock, so no live download owns one. Returns how many were removed."""
+    if not cfg.download.library_dir:
+        return 0
+    base = Path(cfg.download.library_dir) / (lang or cfg.language) / INBOX
+    if not base.is_dir():
+        return 0
+    isjunction = getattr(os.path, "isjunction", lambda p: False)   # Python 3.12+
+    n = 0
+    for p in base.iterdir():
+        if _TMP.fullmatch(p.name) and not p.is_symlink() and not isjunction(p) and p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+            n += 1
+    return n
+
+
 def discarded_dir(cfg: Config, lang: str | None = None) -> Path:
     return _dir(_root(cfg) / (lang or cfg.language) / DISCARDED)
 
@@ -61,13 +84,20 @@ def shelf_dir(cfg: Config, name: str, lang: str | None = None) -> Path:
 
 
 # batches ------------------------------------------------------------------
-def book_language(state: State, novel: dict) -> str:
-    """The language of a stored book: its batch's, else the one its site belongs to."""
+_CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
+
+
+def book_language(state: State, novel: dict, cfgs=()) -> str:
+    """The language of a stored book, the one rule every screen uses: its batch's, else that of
+    the config (in `cfgs`) that lists its site, else the site's own. An imported file with no batch
+    (imported before import-library set one) has no site to go by: a Cyrillic title makes it Russian."""
     batch = state.get_batch(novel.get("batch_id"))
     if batch:
         return batch["language"]
-    from .runner import novel_language   # runner imports this module
-    return novel_language(novel)
+    if str(novel.get("url") or "").startswith("file:"):
+        return "ru" if _CYRILLIC.search(f"{novel.get('title') or ''} {novel.get('author') or ''}") else "en"
+    from .runner import novel_language  # runner imports this module
+    return novel_language(novel, cfgs)
 
 
 def batch_folder_name(day: str, name: str, quotas: dict[str, int]) -> str:
@@ -337,12 +367,14 @@ def read_epub_meta(path: Path) -> tuple[str, str | None]:
 
 def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int]:
     """Register existing EPUBs under dir so duplicate checks count them. Files stay in place.
-    Returns (imported, skipped)."""
+    Each book goes into the 'added by hand' batch of the config's language: that is its language
+    from then on (an imported file has no site to tell it). Returns (imported, skipped)."""
     base = Path(dir)
     root = (_root(cfg) / cfg.language).resolve() if cfg.download.library_dir else None
     known = [SimpleNamespace(**n) for n in state.all_novels()]
     decided = state.decided_pairs()
     imported = skipped = 0
+    batch = None
     for path in sorted(base.rglob("*.epub")):
         parts = path.relative_to(base).parts[:-1]
         if DISCARDED in parts or state.find_by_url(_url(path)):
@@ -359,6 +391,8 @@ def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int
             skipped += 1
             continue
         nid = state.add_novel(url=cand.url, site="local", title=title, author=author)
+        batch = batch or named_batch(state, cfg.language, HAND_BATCH)
+        state.assign_batch(nid, batch["id"])
         shelf_id = _shelf_for(state, root, path)
         state.set_state(nid, "inbox" if INBOX in (*parts, base.name) else "shelved",
                         file_path=str(path.resolve()), shelf_id=shelf_id)

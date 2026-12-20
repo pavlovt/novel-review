@@ -11,7 +11,7 @@ from now on. Tick the ones you are done with and dismiss them.</p>
 <tr><th></th><th>Book</th><th>Score</th><th>Why no file</th></tr>
 {% for b in books %}
 <tr><td><input type="checkbox" name="id" value="{{ b.id }}"></td>
-<td><a href="{{ b.url }}" rel="noreferrer">{{ b.title }}</a>{% if b.author %}<br><small>{{ b.author }}</small>{% endif %}
+<td>{% if b.link %}<a href="{{ b.link }}" rel="noreferrer">{{ b.title }}</a>{% else %}{{ b.title }}{% endif %}{% if b.author %}<br><small>{{ b.author }}</small>{% endif %}
 <br><small><a href="/novel/{{ b.id }}">details</a></small></td>
 <td>{% if b.score %}{{ "%.1f"|format(b.score.total) }}{% endif %}</td>
 <td><small>{{ b.reason }}</small></td></tr>

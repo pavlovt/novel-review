@@ -93,7 +93,7 @@ def test_next_page_is_limited_to_our_own_pages(env):
 
 def test_detail_page_has_the_inbox_buttons_and_returns_to_itself(env):
     with State(env.db) as st:
-        nid, f = env.inbox_book(st, title="Detail Tale")
+        nid, _f = env.inbox_book(st, title="Detail Tale")
     env.post("/shelves/create", name="Fav")
     page = env.client.get(f"/novel/{nid}").text
     for value in ("accept", "read", "open", "discard"):

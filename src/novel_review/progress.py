@@ -11,7 +11,7 @@ import os
 import sqlite3
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .dedup import fetch_url
@@ -76,9 +76,13 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
     if not run:
         return out
     lang = runner.run_language(state, run_id, cfgs)
+    # a finished run lists only what changed while it ran, not later hand actions (undo, dismiss);
+    # timestamps are fixed-width UTC ISO strings, so they compare correctly as text
+    until = " AND updated <= ?" if run["finished"] else ""
     novels = state.db.execute(
-        "SELECT * FROM novels WHERE state = 'approved' OR (updated >= ? AND state IN "
-        "('downloaded','inbox','rejected')) ORDER BY updated", (run["started"],))
+        "SELECT * FROM novels WHERE state = 'approved' OR (updated >= ?" + until + " AND state IN "
+        "('downloaded','inbox','rejected')) ORDER BY updated",
+        (run["started"], run["finished"]) if until else (run["started"],))
     accepted, rejected = [], []
     for r in novels:
         n = dict(r)
@@ -124,7 +128,7 @@ def _clock(seconds: float) -> str:
 def _since(started: str) -> str:
     try:
         t = datetime.fromisoformat(started)
-        return _clock((datetime.now(UTC) - t).total_seconds())
+        return _clock((datetime.now(timezone.utc) - t).total_seconds())
     except ValueError:
         return "?"
 

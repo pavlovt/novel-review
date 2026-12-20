@@ -4,6 +4,7 @@ shelved, discarded and downloaded are never reviewed or downloaded again, and an
 without a file is downloaded without a new review."""
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import shutil
@@ -26,7 +27,6 @@ from .state import State, _now
 
 BATCH_SIZE = 500   # Opus requests per batch (the API allows far more; prompts are large)
 PAID_HOSTS = russian_sources.PAID_HOSTS   # reviewed there; free works download directly, paid fall back
-_ORIG_SAMLIB_FETCH = samlib.fetch_epub
 _TAKEN = ("inbox", "shelved", "downloaded", "discarded", "read")
 _DONE = ("rejected", *_TAKEN)
 UNKNOWN_CHAPTERS = 500   # what a book counts for in a site's queue when its chapter count is unknown
@@ -57,7 +57,7 @@ class RunSummary:
                 top = ", ".join(f"{r} x{n}" for r, n in self.rejections[cat].most_common(3))
                 line += f" (main rejection reasons: {top})"
             if self.pending.get(cat):
-                line += (f" ({self.pending[cat]} waiting for the Opus batch review; top up once "
+                line += (f" ({self.pending[cat]} waiting for the second-opinion batch; top up once "
                          "it has finished)")
             lines.append(line)
         if self.manual:
@@ -214,20 +214,30 @@ def _acquire(path: Path) -> None:
     raise RunLocked(f"another run is in progress (lock file {path}); if none is, delete it")
 
 
+def sample_novel(url: str, first: int = 3, last: int = 1):
+    """The default sampler: the Russian sites natively (see `russian_sources.sample_russian`),
+    every other site through lncrawl (`engine.sample`)."""
+    return russian_sources.sample_russian(url, first=first, last=last)
+
+
 def _download_file(cfg: Config, row: dict, download_fn: Callable, tmp: Path) -> Path:
     """The slow part: fetch the book into `tmp`. Touches no database, so it may run in
     a worker thread."""
     host = host_of(row["url"])
-    cache = Path(cfg.download.library_dir) / "_cache"
-    if host in PAID_HOSTS and samlib.fetch_epub is not _ORIG_SAMLIB_FETCH:
-        # preserve existing monkeypatches of runner.samlib.fetch_epub in tests
-        return samlib.fetch_epub(row, tmp, cache)
+
+    def lncrawl(url: str, out_dir: Path, **kw) -> Path:
+        path = download_fn(url, out_dir, **kw)
+        engine.check_against_site(path, row.get("chapters"))   # a source that stops early looks complete to lncrawl
+        return path
+
     if host in russian_sources.RU_HOSTS:
-        return russian_sources.download_russian(cfg, row, download_fn, tmp, cache)
+        # Only lncrawl's files are counted against the row here (a truncated one makes the Russian
+        # side try its other sources): a site's own EPUB or FB2 numbers its chapters its own way
+        # (fb2.top's count is pages), and russian_sources checks what it builds from reader pages.
+        return russian_sources.download_russian(cfg, row, lncrawl, tmp,
+                                                Path(cfg.download.library_dir) / "_cache")
     site = cfg.sites.get(row["site"])
-    path = download_fn(fetch_url(row), tmp, rate_limit=site.rate_limit if site else None)
-    engine.check_against_site(path, row.get("chapters"))   # a source that stops early looks complete to lncrawl
-    return path
+    return lncrawl(fetch_url(row), tmp, rate_limit=site.rate_limit if site else None)
 
 
 def _download(state: State, cfg: Config, row: dict, download_fn: Callable) -> None:
@@ -243,22 +253,23 @@ def _download(state: State, cfg: Config, row: dict, download_fn: Callable) -> No
 def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = engine.download,
                  lock_path: str | Path | None = None) -> None:
     """'Download now' from the novel detail screen: one book straight to the inbox, without a
-    review or a duplicate check. Takes the run lock; a failure is recorded as an 'error' stage."""
+    review or a duplicate check. Takes the run lock (RunLocked if a run holds it; nothing is
+    recorded for that); a download failure is recorded as an 'error' stage."""
     row = state.get_novel(nid)
     if row is None:
         raise ValueError(f"no novel with id {nid}")
+    # a book of the Russian source family is downloaded by the Russian side, so it takes that lock
+    lock = Path(lock_path) if lock_path else lock_file(
+        cfg, "ru" if host_of(row["url"]) in russian_sources.RU_HOSTS else None)
+    _acquire(lock)
     try:
-        # a book of the Russian source family is downloaded by the Russian side, so it takes that lock
-        lock = Path(lock_path) if lock_path else lock_file(
-            cfg, "ru" if host_of(row["url"]) in russian_sources.RU_HOSTS else None)
-        _acquire(lock)
-        try:
-            _download(state, cfg, row, download_fn)
-        finally:
-            lock.unlink(missing_ok=True)
+        _download(state, cfg, row, download_fn)
+        state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
     except Exception as e:
         state.set_stage(nid, "error", "hold", f"#{nid} download: {e}")
         raise
+    finally:
+        lock.unlink(missing_ok=True)
 
 
 def spread_copies(items, cfg, decided, load: dict[str, int]):
@@ -284,6 +295,17 @@ def spread_copies(items, cfg, decided, load: dict[str, int]):
     return kept
 
 
+def _accepted(fn: Callable, kwargs: dict) -> dict:
+    """The keywords of `kwargs` that `fn` takes (all of them if it has **kwargs)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    if any(p.kind is p.VAR_KEYWORD for p in params.values()):
+        return kwargs
+    return {k: v for k, v in kwargs.items() if k in params}
+
+
 def _reason_key(row: dict) -> str:
     stage, _, rest = (row.get("reason") or "unknown").partition(": ")
     first = rest.split("; ")[0] if rest else stage
@@ -292,7 +314,7 @@ def _reason_key(row: dict) -> str:
 
 
 def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
-        discover_fn: Callable = discovery.discover, sample_fn: Callable = engine.sample,
+        discover_fn: Callable = discovery.discover, sample_fn: Callable = sample_novel,
         download_fn: Callable = engine.download, hcfg=None, lock_path: str | Path | None = None,
         pages: int = 5, limit: int | None = 30, sites: list[str] | None = None,
         search_fn: Callable = lncrawl_search.search_candidates,
@@ -311,6 +333,7 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
     try:
         # we hold this language's lock, so a run of it still marked 'running' died without finishing
         _fail_own_runs(state, cfg, "interrupted: the run stopped before it finished")
+        library.sweep_tmp(cfg)   # ... and no live download of it owns a temp folder in its inbox
         return _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
                     pages, limit, sites, search_fn, batch_name, batch_id)
     finally:
@@ -321,9 +344,6 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
          search_fn=lncrawl_search.search_candidates, batch_name="", batch_id=None):
     if batch_id is None:
         batch_id = library.new_batch(state, cfg, quotas, batch_name)
-    if sample_fn is engine.sample:
-        sample_fn = lambda url, first=3, last=1: russian_sources.sample_russian(
-            url, first=first, last=last, fallback_sample=engine.sample)
     run_id = state.start_run(quotas, batch_id)
     sm = RunSummary(run_id)
     this_run: set[int] = set()
@@ -392,6 +412,13 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         row = state.get_novel(nid)
         return row is not None and novel_language(row, [cfg]) == getattr(cfg, "language", "en")
 
+    def ours(row: dict) -> bool:
+        """A stored book this run may take up: of its language, and of its sites when the run is
+        limited to some. (Held books and the approved ones `consider` meets come from these lists or
+        from this run's own discovery, so this is the one place stored books are filtered.)"""
+        return (novel_language(row, [cfg]) == getattr(cfg, "language", "en")
+                and (only is None or host_of(row["url"]) in only))
+
     def collect_batches():
         """Apply the Opus answers of finished batches (the previous runs' borderline novels)."""
         for bid in state.batches_in_flight():
@@ -449,6 +476,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
             err(nid, "download", e)
             return
+        state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
         state.add_to_quota(run_id, cat)
         sm.downloaded.append(row["title"])
 
@@ -582,7 +610,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         for cat in order:
             # approved earlier but never downloaded: no new review
             for r in state.all_novels("approved"):
-                if needs(cat) and not r["file_path"] and cat in matching_categories(Candidate.from_row(r), cfg):
+                if (needs(cat) and not r["file_path"] and ours(r)
+                        and cat in matching_categories(Candidate.from_row(r), cfg)):
                     if site_full(r):
                         hold(r, cat)
                     else:
@@ -603,15 +632,16 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 if page == 1:  # queued with `add`, discovered earlier but never reviewed, re-reviews
                     for r in state.all_novels("candidate"):
                         c = Candidate.from_row(r)
-                        if cat in matching_categories(c, cfg):
+                        if ours(r) and cat in matching_categories(c, cfg):
                             found[c.url] = (c, r["id"])
                 listed, skipped_before = 0, skipped[0]
                 for host, site in cfg.sites.items():
                     if not site.adapter or (only is not None and host_of(host) not in only):
                         continue
                     try:
-                        extra = ({"free_only": site.free_only}
-                                 if site.free_only and discover_fn is discovery.discover else {})
+                        extra = _accepted(discover_fn, {
+                            **({"free_only": True} if site.free_only else {}),
+                            **({"rate_limit": site.rate_limit} if site.rate_limit else {})})
                         new = discover_fn(host, site.adapter, cfg.categories[cat].genres, pages=1,
                                           limit=limit, start_page=page, skip=skip, **extra)
                     except Exception as e:  # noqa: BLE001 - one bad site must not stop the run
@@ -673,6 +703,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     except BaseException as e:
         for ex in executors.values():
             ex.shutdown(wait=False, cancel_futures=True)
+        for _, _, _, tmp in inflight.values():   # downloads never filed leave no half-written folder
+            shutil.rmtree(tmp, ignore_errors=True)
         state.finish_run(run_id, "failed", f"error: {e!r}")
         raise
     for ex in executors.values():

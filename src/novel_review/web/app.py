@@ -12,10 +12,11 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from ..config import language_configs, load_config
+from .. import library
+from ..config import load_config
 from ..filters import Candidate, matching_categories
 from ..state import State
-from .run_screens import pipeline_stages
+from .run_screens import configs_by_language, pipeline_stages
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -113,10 +114,10 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
     @app.get("/")
     def candidates(request: Request, state: str = "", site: str = "", q: str = "",
                    category: str = "", stage: str = "", verdict: str = "", page: int = 1):
-        try:
-            cfg = load_config(config_path or "config.yaml")
-        except Exception:  # noqa: BLE001 - without a config there is just no category filter
-            cfg = None
+        # the categories of every language's config (their names differ: Russian ones end in -ru);
+        # a category is matched with the config it belongs to. No config: no category filter.
+        owner = {cat: c for c in configs_by_language(config_path).values() for cat in c.categories}
+        cfg = owner.get(category)
         with State(db_path) as st:
             novels = st.all_novels(state or None)
             sites = sorted({n["site"] for n in st.all_novels()})
@@ -126,9 +127,9 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
                 novels = [n for n in novels if n["site"] == site]
             if q:
                 novels = [n for n in novels if q.lower() in n["title"].lower()]
-            if category and cfg:
+            if category and owner:      # a category no config has matches nothing
                 novels = [n for n in novels
-                          if category in matching_categories(Candidate.from_row(n), cfg)]
+                          if cfg and category in matching_categories(Candidate.from_row(n), cfg)]
             by_novel = st.stage_rows_by_novel()
             shown = []
             for n in novels:
@@ -141,16 +142,17 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
                     f"{s['stage']}: {s['verdict']}" + (f" ({s['reason']})" if s["reason"] else "")
                     for s in stages)
                 shown.append(n)
-        pages = max(1, -(-len(shown) // PAGE_SIZE))
+        total = len(shown)                  # matches after every filter, before the page slice
+        pages = max(1, -(-total // PAGE_SIZE))
         page = min(max(page, 1), pages)
         shown = shown[(page - 1) * PAGE_SIZE: page * PAGE_SIZE]
         link = lambda n: str(request.url.include_query_params(page=n))
         return templates.TemplateResponse(request, "candidates.html", {
-            "page": page, "pages": pages, "total": len(novels),
+            "page": page, "pages": pages, "total": total,
             "prev_url": link(page - 1) if page > 1 else None,
             "next_url": link(page + 1) if page < pages else None,
             "novels": shown, "states": STATES, "sites": sites, "stages": stage_names,
-            "categories": list(cfg.categories) if cfg else [], "verdicts": VERDICTS,
+            "categories": list(owner), "verdicts": VERDICTS,
             "f_state": state, "f_site": site, "q": q, "f_category": category,
             "f_stage": stage, "f_verdict": verdict})
 
@@ -166,13 +168,9 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
                    "scores": st.get_scores(novel_id), "decisions": st.decisions(novel_id),
                    "samples": st.samples(novel_id), "shelves": [], "batch": None}
             if novel["state"] in ("inbox", "shelved"):
-                from .. import runner
-                try:
-                    cfgs = list(language_configs(config_path or "config.yaml").values())
-                except Exception:  # noqa: BLE001 - without configs the site names decide
-                    cfgs = []
                 # a book goes onto a shelf of its own language
-                ctx["shelves"] = st.shelves(runner.novel_language(novel, cfgs))
+                cfgs = list(configs_by_language(config_path).values())
+                ctx["shelves"] = st.shelves(library.book_language(st, novel, cfgs))
             ctx["batch"] = st.get_batch(novel.get("batch_id"))
         return templates.TemplateResponse(request, "detail.html", ctx)
 
@@ -191,6 +189,13 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
                 raise HTTPException(400, f"'{act}' is not possible for a novel that is "
                                          f"{novel['state']}" + (" and has a file" if novel["file_path"] else ""))
             scores = st.get_scores(novel_id)
+            if act == "re-review":
+                # a fresh review: old stage rows (an earlier synopsis pass, a manual or error
+                # note) and a waiting batch entry would short-cut or mislabel it
+                st.clear_stages(novel_id)
+                st.drop_pending(novel_id)
+            elif decision == "approve":
+                st.clear_stages(novel_id, ["manual", "error"])   # else the fetch skips the book
             st.set_state(novel_id, new_state, reason=f"{act} by user")
             if decision:
                 st.add_decision(novel_id, decision, ai_total=scores[-1]["total"] if scores else None)

@@ -15,6 +15,8 @@ SORTS = ("most-popular-novel", "hot-novel", "completed-novel", "latest-release-n
 
 
 def listing_url(base: str, genre: str, page: int) -> str:
+    if genre == "most-popular":            # what discover() asks for when a category lists no genre
+        genre = "most-popular-novel"
     if genre in SORTS:
         return f"{base}/novel-list/{genre}?page={page}"
     return f"{base}/genres/{quote_plus(genre.lower())}?page={page}"

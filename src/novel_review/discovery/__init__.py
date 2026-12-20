@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from urllib.parse import quote, urljoin
@@ -25,6 +26,7 @@ from . import (
 )
 
 log = logging.getLogger(__name__)
+_monotonic, _sleep = time.monotonic, time.sleep   # the pacing clock (tests replace these)
 
 
 @dataclass
@@ -76,22 +78,41 @@ def make_scraper(base_url: str):
 
 def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
              limit: int | None = None, scraper=None, start_page: int = 1,
-             skip: Callable[[str], bool] | None = None, free_only: bool = False) -> Iterator[Candidate]:
+             skip: Callable[[str], bool] | None = None, free_only: bool = False,
+             rate_limit: float | None = None) -> Iterator[Candidate]:
     """Yield full candidates for the novels in the given genre listings.
     `site` is a host such as novelfull.com. Listing order is kept (best first). Per genre it
     reads `pages` listing pages from `start_page` and yields at most `limit` novels. A novel
     whose url `skip` accepts is passed over without fetching its page and does not count toward
     the limit; a listing page with no novels, or one that fails, ends that genre; a novel page
-    that fails or has no title is passed over."""
+    that fails or has no title is passed over. A novel page is fetched once per call, however
+    many genres list it (a failed one is not tried again), and so is a listing page that two
+    genres share (an adapter may map several genres to one listing). With `rate_limit` (requests per
+    second, as in the site config) two page fetches are at least 1/rate_limit seconds apart."""
     layout = LAYOUTS[adapter]
     base = f"https://{site}"
     scraper = scraper or make_scraper(base)
+    gap = 1 / rate_limit if rate_limit else 0.0
+    last = [None]   # when the previous page fetch started
+    novels: dict[str, Candidate | None] = {}   # novel page url -> its candidate, None if it failed
+    listings: dict[str, str] = {}               # listing page url -> its html, fetched once per call
+
+    def get(url: str):
+        if gap and last[0] is not None:
+            wait = last[0] + gap - _monotonic()
+            if wait > 0:
+                _sleep(wait)
+        last[0] = _monotonic()
+        return scraper.get_soup(url)
+
     for genre in genres or ["most-popular"]:
         n = 0
         for page in range(start_page, start_page + pages):
             try:
                 url = _call_with_free(layout.listing_url, base, genre, page, free_only=free_only)
-                html = str(scraper.get_soup(url))
+                if url not in listings:
+                    listings[url] = str(get(url))
+                html = listings[url]
                 items = _call_with_free(layout.parse_listing, html, base, free_only=free_only)
             except Exception as e:  # noqa: BLE001 - a bad listing ends this genre, not the site
                 log.warning("%s: listing %r page %s failed: %s", site, genre, page, e)
@@ -101,13 +122,21 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
             for item in items:
                 if skip and skip(item.url):
                     continue
-                try:
-                    # a layout whose listing already holds the whole card needs no novel page
-                    novel = getattr(item, "candidate", None) or layout.parse_novel(
-                        str(scraper.get_soup(item.url)), item.url)
-                except Exception as e:  # noqa: BLE001 - one bad page must not end the listing
-                    log.warning("%s: novel page failed: %s", item.url, e)
-                    continue
+                # a layout whose listing already holds the whole card needs no novel page
+                novel = getattr(item, "candidate", None)
+                if novel is None:
+                    if item.url in novels:   # listed under an earlier genre too: not fetched again
+                        novel = novels[item.url]
+                        if novel is None:
+                            continue
+                    else:
+                        try:
+                            novel = layout.parse_novel(str(get(item.url)), item.url)
+                        except Exception as e:  # noqa: BLE001 - one bad page must not end the listing
+                            log.warning("%s: novel page failed: %s", item.url, e)
+                            novels[item.url] = None
+                            continue
+                        novels[item.url] = novel if novel.title else None
                 if not novel.title:  # a block or error page, not a novel
                     log.warning("%s: page has no title, ignored", item.url)
                     continue

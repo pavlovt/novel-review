@@ -8,7 +8,7 @@ import os
 import threading
 from collections import Counter
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
@@ -34,7 +34,7 @@ def _fmt(v) -> str:
     if isinstance(v, dict):
         return ", ".join(f"{k}: {_fmt(x)}" for k, x in v.items())
     if isinstance(v, (list, tuple)):
-        return ", ".join(_fmt(x) for x in v)
+        return ", ".join(_fmt(x) for x in v) or "none"
     return f"{v:.2f}" if isinstance(v, float) else str(v)
 
 
@@ -53,8 +53,10 @@ def pipeline_stages(st: State, novel: dict) -> list[dict]:
             implied = (key == "stage2_keywords" and later) or (
                 key == "dedup" and novel["state"] in _HAS_FILE and novel.get("file_path"))
             verdict, reason, data = ("pass", "nothing flagged", {}) if implied else ("none", "", {})
+        flags = data.get("red_flags")   # the stage 5 review's red flags; older rows have none
         out.append({"key": key, "label": label, "verdict": verdict, "reason": reason,
                     "data": [(k, _fmt(v)) for k, v in data.items()],
+                    "flags": [str(f) for f in flags] if isinstance(flags, list) else [],
                     "ts": r["ts"] if r else ""})
     has_file = bool(novel.get("file_path"))
     out.append({"key": "download", "label": "Full download",
@@ -62,7 +64,7 @@ def pipeline_stages(st: State, novel: dict) -> list[dict]:
                 "reason": os.path.basename(novel["file_path"]) if has_file
                 else (rows["error"]["reason"] if rows["error"]
                       else rows["manual"]["reason"] if rows["manual"] else ""),
-                "data": [], "ts": ""})
+                "data": [], "flags": [], "ts": ""})
     return out
 
 
@@ -71,6 +73,15 @@ def open_file(path: str) -> None:
     if not hasattr(os, "startfile"):
         raise LibraryError("opening files is only supported on Windows")
     os.startfile(path)  # type: ignore[attr-defined]
+
+
+def configs_by_language(config_path) -> dict:
+    """{language: config} for config.yaml and the config.<language>.yaml files next to it; {} when
+    none can be read (the screens then go by site names and offer no categories)."""
+    try:
+        return language_configs(config_path or "config.yaml")
+    except Exception:  # noqa: BLE001 - a screen must still open without a usable config
+        return {}
 
 
 def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: list[str],
@@ -165,23 +176,21 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         return templates.TemplateResponse(request, name, {
             "lang": "", "batches": [], "batch": 0, "batch_names": {}, **ctx, "msg": q.get("msg", ""), "err": q.get("err", "")})
 
-    def only_lang(request: Request, novels: list[dict]) -> tuple[str, list[dict]]:
+    def only_lang(request: Request, st: State, novels: list[dict]) -> tuple[str, list[dict]]:
         """(language, novels of that language) for ?lang=en|ru; anything else keeps them all. The
-        language of a book is that of the site it comes from."""
+        language of a book is library.book_language: its batch's, else its site's."""
         lang = request.query_params.get("lang", "")
         if lang not in ("en", "ru"):
             return "", novels
-        from .. import runner
-        try:
-            cfgs = list(language_configs(config_path or "config.yaml").values())
-        except Exception:  # noqa: BLE001 - without configs the site names decide
-            cfgs = []
-        return lang, [n for n in novels if runner.novel_language(n, cfgs) == lang]
+        cfgs = list(configs_by_language(config_path).values())
+        return lang, [n for n in novels if library.book_language(st, n, cfgs) == lang]
 
-    def only_batch(request: Request, st: State, novels: list[dict], lang: str):
-        """(batch id or 0, the batches that have books in `novels`, novels of the chosen batch) for
-        ?batch=ID. Books are kept per batch, so this is how you read one batch at a time."""
-        counts = Counter(n.get("batch_id") for n in novels)
+    def only_batch(request: Request, st: State, novels: list[dict], lang: str, also=()):
+        """(batch id or 0, the batches that have books in `novels` or `also`, novels of the chosen
+        batch) for ?batch=ID. Books are kept per batch, so this is how you read one batch at a time.
+        `also` holds the other books the page lists (the inbox's discarded ones), so that a batch
+        whose books were all discarded can still be chosen."""
+        counts = Counter(n.get("batch_id") for n in [*novels, *also])
         # Only the chosen language's batches. Under "All" the languages' batches can share a name
         # (each has its own "legacy"), so the language goes in front to tell them apart.
         bar = [{"id": b["id"], "name": b["folder"] if lang else f"{b['language']}: {b['folder']}",
@@ -318,10 +327,14 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     @app.get("/manual")
     def manual(request: Request):
         from .. import runner
+        from ..dedup import fetch_url
         with State(db_path) as st:
             books = [{**n, "reason": (st.get_stage(n["id"], "manual") or {}).get("reason", ""),
                       "score": (st.get_scores(n["id"]) or [None])[-1]}
                      for n in runner.manual_books(st)]
+        for b in books:       # stored urls have no scheme: put https:// back, never link other schemes
+            u = fetch_url(b)
+            b["link"] = u if urlsplit(u).scheme in ("http", "https") else ""
         return page(request, "manual.html", {"books": books})
 
     @app.post("/manual/dismiss")
@@ -340,11 +353,15 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
 
     # inbox -------------------------------------------------------------------
     def _inbox_ctx(st: State) -> dict:
+        cfgs = list(configs_by_language(config_path).values())
+
         def card(n):
             scores = st.get_scores(n["id"])
             return {**n, "score": scores[-1] if scores else None,
                     "stages": pipeline_stages(st, n),
                     "file_name": os.path.basename(n["file_path"] or ""),
+                    # its card offers only the shelves of its own language
+                    "language": library.book_language(st, n, cfgs),
                     "rejection": st.rejection_of(n["id"]) if n["state"] == "discarded" else None}
         return {"inbox": [card(n) for n in st.all_novels("inbox")],
                 "discarded": [card(n) for n in st.all_novels("discarded")],
@@ -354,9 +371,11 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     def inbox(request: Request):
         with State(db_path) as st:
             ctx = _inbox_ctx(st)
-            lang, ctx["inbox"] = only_lang(request, ctx["inbox"])
-            ctx["discarded"] = only_lang(request, ctx["discarded"])[1]
-            chosen, bar, ctx["inbox"] = only_batch(request, st, ctx["inbox"], lang)
+            lang, ctx["inbox"] = only_lang(request, st, ctx["inbox"])
+            ctx["discarded"] = only_lang(request, st, ctx["discarded"])[1]
+            if lang:     # the bar for the ticked books offers the chosen language's shelves
+                ctx["shelves"] = [s for s in ctx["shelves"] if s["language"] == lang]
+            chosen, bar, ctx["inbox"] = only_batch(request, st, ctx["inbox"], lang, also=ctx["discarded"])
             if chosen:
                 ctx["discarded"] = [n for n in ctx["discarded"] if n.get("batch_id") == chosen]
             names = batch_names(st)
@@ -413,7 +432,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             books = [{**n, "score": (st.get_scores(n["id"]) or [None])[-1],
                       "file_name": os.path.basename(n["file_path"] or "")}
                      for n in st.all_novels("read")]
-            lang, books = only_lang(request, books)
+            lang, books = only_lang(request, st, books)
             chosen, bar, books = only_batch(request, st, books, lang)
             names = batch_names(st)
         return page(request, "read.html", {"books": books, "lang": lang, "batches": bar,
@@ -441,7 +460,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     def shelves(request: Request):
         with State(db_path) as st:
             books = st.all_novels("shelved")
-            lang, books = only_lang(request, books)
+            lang, books = only_lang(request, st, books)
             shelf_list = st.shelves(lang or None)     # a language's shelves hold its books only
             chosen, bar, books = only_batch(request, st, books, lang)
             for s in shelf_list:

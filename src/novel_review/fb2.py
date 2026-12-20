@@ -13,6 +13,7 @@ import re
 import uuid
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 from xml.sax.saxutils import escape as xml_escape
 
 from lxml import etree
@@ -20,6 +21,9 @@ from lxml import etree
 from .engine import Chapter, NovelInfo
 
 MAX_BOOK_BYTES = 200 * 1024 * 1024
+# Parsed XML takes ~8-10x its size in memory: an FB2 (or the XHTML read from one EPUB) above
+# this is refused rather than parsed.
+MAX_XML_BYTES = 50 * 1024 * 1024
 
 _TRIAL_MARKERS = (
     "litres_trial_promo",
@@ -28,7 +32,7 @@ _TRIAL_MARKERS = (
     'предоставлен ооо "литрес"',
 )
 
-_BLOCK_TAG_RE = re.compile(r"<\s*(?:p|div|h[1-6]|blockquote|pre|ul|ol|table)\b", re.IGNORECASE)
+_FB2_END_RE = re.compile(rb"</(?:[\w.-]+:)?FictionBook\s*>")
 _XML_DECL_ENC_RE = re.compile(rb'encoding=["\']([^"\']+)["\']', re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -82,6 +86,10 @@ def _inline_xhtml(el) -> str:
     if el.text:
         parts.append(xml_escape(el.text))
     for child in el:
+        if not isinstance(child.tag, str):   # a comment or processing instruction: not text
+            if child.tail:
+                parts.append(xml_escape(child.tail))
+            continue
         tag = _local(child.tag)
         inner = _inline_xhtml(child)
         if tag == "emphasis":
@@ -110,6 +118,8 @@ def _inline_xhtml(el) -> str:
 
 
 def _render_block(el) -> str:
+    if not isinstance(el.tag, str):   # a comment or processing instruction
+        return ""
     tag = _local(el.tag)
     if tag == "p":
         return f"<p>{_inline_xhtml(el)}</p>"
@@ -190,11 +200,13 @@ def _plain_text(xhtml_fragment: str) -> str:
     return html_lib.unescape(_TAG_RE.sub("", t)).strip()
 
 
-def _text_to_xhtml(body: str) -> str:
-    """Turn plain text into safe XHTML paragraphs; leave pre-formatted block XHTML as-is."""
+def _text_to_xhtml(body: str, xhtml: bool = False) -> str:
+    """Turn plain text into escaped XHTML paragraphs, one per line. With `xhtml` the body is
+    XHTML this module rendered itself (an FB2 conversion) and is kept as it is; scraped text
+    never is, whatever it looks like."""
     if not body:
         return "<p></p>"
-    if _BLOCK_TAG_RE.search(body):
+    if xhtml:
         return body
     paras = [p.strip() for p in re.split(r"\r?\n\s*\r?\n|\r?\n", body) if p.strip()]
     if not paras:
@@ -202,28 +214,37 @@ def _text_to_xhtml(body: str) -> str:
     return "\n".join(f"<p>{xml_escape(p)}</p>" for p in paras)
 
 
+def _read_member(z: zipfile.ZipFile, name: str, limit: int | None = None) -> bytes:
+    """One archive member, refused when its declared or its actual size is over `limit`
+    (``MAX_XML_BYTES`` by default; no more than `limit` + 1 bytes are ever decompressed)."""
+    limit = limit or MAX_XML_BYTES
+    info = z.getinfo(name)
+    if info.file_size > limit:
+        raise Fb2Error(f"{name} exceeds the {limit // (1024 * 1024)} MB limit")
+    with z.open(info) as f:
+        raw = f.read(limit + 1)
+    if len(raw) > limit:
+        raise Fb2Error(f"{name} exceeds the {limit // (1024 * 1024)} MB limit")
+    return raw
+
+
 def _unpack_fb2_bytes(data: bytes) -> bytes:
     """Return raw FB2 XML bytes from either a plain ``.fb2`` file or a ``.fb2.zip`` archive."""
     if not data:
         raise Fb2Error("empty FB2 data")
-    if len(data) > MAX_BOOK_BYTES:
-        raise Fb2Error(f"FB2 file exceeds {MAX_BOOK_BYTES // (1024 * 1024)} MB limit")
     if data.startswith(b"PK"):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as z:
                 candidates = [n for n in z.namelist() if n.lower().endswith(".fb2") and not n.endswith("/")]
                 if not candidates:
                     raise Fb2Error("ZIP archive contains no .fb2 file")
-                info = z.getinfo(candidates[0])
-                if info.file_size > MAX_BOOK_BYTES:
-                    raise Fb2Error(f"FB2 member exceeds {MAX_BOOK_BYTES // (1024 * 1024)} MB limit")
-                with z.open(info) as f:
-                    raw = f.read(MAX_BOOK_BYTES + 1)
-                if len(raw) > MAX_BOOK_BYTES:
-                    raise Fb2Error(f"FB2 member exceeds {MAX_BOOK_BYTES // (1024 * 1024)} MB limit")
-                return raw
-        except zipfile.BadZipFile as e:
-            raise Fb2Error(f"corrupt FB2 zip archive: {e}") from e
+                return _read_member(z, candidates[0])
+        except Fb2Error:
+            raise
+        except Exception as e:  # corrupt, encrypted or odd archives alike
+            raise Fb2Error(f"unreadable FB2 zip archive: {e}") from e
+    if len(data) > MAX_XML_BYTES:
+        raise Fb2Error(f"FB2 file exceeds the {MAX_XML_BYTES // (1024 * 1024)} MB limit")
     return data
 
 
@@ -284,15 +305,29 @@ def _parse_cover(root, title_info) -> tuple[bytes, str] | None:
 def parse_fb2(data: bytes) -> dict:
     """Parse raw ``.fb2`` or ``.fb2.zip`` bytes into metadata, chapters, cover, and text length.
 
-    Raises ``TrialFragmentError`` if LitRes/preview markers are detected.
+    Raises ``TrialFragmentError`` if LitRes/preview markers are detected, and ``Fb2Error`` for
+    any file that cannot be read whole: a cut-off file (one that never closes its root
+    element) is not taken for a complete book even though the XML parser could recover it.
     """
+    try:
+        return _parse_fb2(data)
+    except Fb2Error:
+        raise
+    except Exception as e:  # e.g. RecursionError on absurdly deep nesting
+        raise Fb2Error(f"unreadable FB2 file: {e!r}") from e
+
+
+def _parse_fb2(data: bytes) -> dict:
     raw = _unpack_fb2_bytes(data)
     text, utf8_bytes = _decode_fb2_xml(raw)
     if is_trial_fragment(text):
         raise TrialFragmentError("FB2 file is a LitRes trial fragment, not a full book")
+    if not _FB2_END_RE.search(utf8_bytes[-65536:]):
+        raise Fb2Error("FB2 file is cut off (no closing </FictionBook>): not a complete book")
     # Strip XML encoding declaration because we already decoded to UTF-8 bytes
     xml_bytes = re.sub(rb'encoding=["\'][^"\']+["\']', b'encoding="utf-8"', utf8_bytes, count=1)
-    parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True, huge_tree=True)
+    # no huge_tree: libxml2's own depth and node-size limits stay on (the size cap is ours)
+    parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
     try:
         root = etree.fromstring(xml_bytes, parser=parser)
     except etree.XMLSyntaxError as e:
@@ -394,8 +429,13 @@ def build_epub(
     language: str = "ru",
     description: str = "",
     cover: tuple[bytes, str] | None = None,
+    xhtml: bool = False,
 ) -> Path:
-    """Write a valid EPUB 3/2-compatible archive containing ``chapters`` to ``out_path``."""
+    """Write a valid EPUB 3/2-compatible archive containing ``chapters`` to ``out_path``.
+
+    Chapter bodies are plain text (escaped, a paragraph per line) unless ``xhtml`` says they
+    are XHTML rendered by ``parse_fb2``.
+    """
     if not chapters:
         raise Fb2Error("cannot build EPUB with no chapters")
     out = Path(out_path)
@@ -434,7 +474,7 @@ def build_epub(
         cid = f"ch{idx:05d}"
         display_title = ch_title.strip() if ch_title and ch_title.strip() else f"Глава {idx}"
         safe_ch_title = xml_escape(display_title)
-        body_xhtml = _text_to_xhtml(ch_body)
+        body_xhtml = _text_to_xhtml(ch_body, xhtml)
         xhtml = (
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<!DOCTYPE html>\n'
@@ -540,6 +580,7 @@ def fb2_to_epub(
         language=parsed["language"] or "ru",
         description=parsed["annotation"],
         cover=parsed["cover"],
+        xhtml=True,
     )
 
 
@@ -577,7 +618,7 @@ def extract_fb2_chapters(
 
 
 def _resolve_zip_path(base_dir: str, href: str) -> str:
-    clean = href.split("#", 1)[0]
+    clean = unquote(href.split("#", 1)[0])   # an OPF writes 'Glava%201.xhtml' for 'Glava 1.xhtml'
     parts = [p for p in (base_dir.split("/") if base_dir else []) if p]
     for seg in clean.split("/"):
         if not seg or seg == ".":
@@ -590,6 +631,104 @@ def _resolve_zip_path(base_dir: str, href: str) -> str:
     return "/".join(parts)
 
 
+_EPUB_META_LIMIT = 5 * 1024 * 1024   # container.xml and the OPF
+
+
+def _epub_meta(z: zipfile.ZipFile) -> tuple[dict, list[str]]:
+    """The OPF metadata and the archive paths of the spine's text documents, in order."""
+    parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
+    names = set(z.namelist())
+    container = etree.fromstring(_read_member(z, "META-INF/container.xml", _EPUB_META_LIMIT), parser=parser)
+    opf_path = ""
+    for el in container.iter():
+        if _local(el.tag) == "rootfile" and el.get("full-path"):
+            opf_path = el.get("full-path")
+            break
+    if not opf_path or opf_path not in names:
+        raise Fb2Error("EPUB container.xml has no valid OPF path")
+    opf_dir = opf_path.rsplit("/", 1)[0] if "/" in opf_path else ""
+    opf = etree.fromstring(_read_member(z, opf_path, _EPUB_META_LIMIT), parser=parser)
+
+    meta = {"title": "", "creator": "", "language": "", "description": ""}
+    manifest: dict[str, tuple[str, str]] = {}
+    spine_ids: list[str] = []
+    for el in opf.iter():
+        tag = _local(el.tag)
+        if tag in meta and not meta[tag]:
+            meta[tag] = _plain(el)
+        elif tag == "item" and el.get("id") and el.get("href"):
+            manifest[el.get("id")] = (el.get("href"), el.get("media-type") or "")
+        elif tag == "itemref" and el.get("idref"):
+            spine_ids.append(el.get("idref"))
+
+    paths: list[str] = []
+    for sid in spine_ids:
+        entry = manifest.get(sid)
+        if not entry:
+            continue
+        href, mtype = entry
+        if mtype and "html" not in mtype.lower():
+            continue
+        low_href = href.lower()
+        if any(skip in low_href for skip in ("nav.xhtml", "toc.xhtml", "cover.xhtml")):
+            continue
+        full = _resolve_zip_path(opf_dir, href)
+        if full in names:
+            paths.append(full)
+    return meta, paths
+
+
+def _epub_document(raw: bytes) -> tuple[str, str]:
+    """``(chapter title, body XHTML)`` of one spine document."""
+    raw_html = raw.decode("utf-8", "replace")
+    if is_trial_fragment(raw_html):
+        raise TrialFragmentError("EPUB is a LitRes trial fragment, not a full book")
+    m_body = re.search(r"<body[^>]*>(.*)</body>", raw_html, re.IGNORECASE | re.DOTALL)
+    body_html = m_body.group(1).strip() if m_body else raw_html
+    m_title = re.search(r"<h[12][^>]*>(.*?)</h[12]>", body_html, re.IGNORECASE | re.DOTALL)
+    ch_title = html_lib.unescape(_TAG_RE.sub("", m_title.group(1))).strip() if m_title else ""
+    return ch_title, body_html
+
+
+def _epub_chapters(z: zipfile.ZipFile, paths: list[str]) -> list[tuple[str, str, int]]:
+    """``(title, archive path, text length)`` of the book's chapters. Each document is read on
+    its own and let go (only the chapters a sample needs are read again), within a total
+    budget, so a large or hostile archive cannot fill the memory."""
+    budget = MAX_BOOK_BYTES
+    found: list[tuple[str, str, int]] = []
+    for full in paths:
+        raw = _read_member(z, full)
+        budget -= len(raw)
+        if budget < 0:
+            raise Fb2Error(f"EPUB text exceeds {MAX_BOOK_BYTES // (1024 * 1024)} MB")
+        ch_title, body_html = _epub_document(raw)
+        found.append((ch_title, full, len(_plain_text(body_html))))
+    # Drop tiny front-matter pages when substantial chapters exist
+    substantial = [c for c in found if c[2] >= 200]
+    return substantial if substantial else found
+
+
+def _open_epub(data: bytes) -> zipfile.ZipFile:
+    if not is_valid_epub(data):
+        raise Fb2Error("data is not a valid EPUB archive")
+    return zipfile.ZipFile(io.BytesIO(data))
+
+
+def epub_stats(data: bytes) -> dict:
+    """Title, author, chapter count and text length of an EPUB (``Fb2Error`` if unreadable,
+    ``TrialFragmentError`` for a LitRes excerpt)."""
+    try:
+        with _open_epub(data) as z:
+            meta, paths = _epub_meta(z)
+            chapters = _epub_chapters(z, paths)
+    except Fb2Error:
+        raise
+    except Exception as e:  # corrupt, encrypted or odd archives alike
+        raise Fb2Error(f"unreadable EPUB: {e!r}") from e
+    return {"title": meta["title"], "author": meta["creator"], "chapters": len(chapters),
+            "text_length": sum(n for _, _, n in chapters)}
+
+
 def extract_epub_chapters(
     data: bytes,
     first: int = 3,
@@ -597,81 +736,26 @@ def extract_epub_chapters(
     url: str = "",
 ) -> tuple[NovelInfo, list[Chapter]]:
     """Extract ``first`` + ``last`` chapters from an EPUB archive in spine order."""
-    if not is_valid_epub(data):
-        raise Fb2Error("data is not a valid EPUB archive")
-    parser = etree.XMLParser(recover=True, resolve_entities=False, no_network=True)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        names = set(z.namelist())
-        container = etree.fromstring(z.read("META-INF/container.xml"), parser=parser)
-        opf_path = ""
-        for el in container.iter():
-            if _local(el.tag) == "rootfile" and el.get("full-path"):
-                opf_path = el.get("full-path")
-                break
-        if not opf_path or opf_path not in names:
-            raise Fb2Error("EPUB container.xml has no valid OPF path")
-        opf_dir = opf_path.rsplit("/", 1)[0] if "/" in opf_path else ""
-        opf = etree.fromstring(z.read(opf_path), parser=parser)
-
-        title = ""
-        author = ""
-        language = ""
-        synopsis = ""
-        manifest: dict[str, tuple[str, str]] = {}
-        spine_ids: list[str] = []
-
-        for el in opf.iter():
-            tag = _local(el.tag)
-            if tag == "title" and not title:
-                title = _plain(el)
-            elif tag == "creator" and not author:
-                author = _plain(el)
-            elif tag == "language" and not language:
-                language = _plain(el)
-            elif tag == "description" and not synopsis:
-                synopsis = _plain(el)
-            elif tag == "item" and el.get("id") and el.get("href"):
-                manifest[el.get("id")] = (el.get("href"), el.get("media-type") or "")
-            elif tag == "itemref" and el.get("idref"):
-                spine_ids.append(el.get("idref"))
-
-        raw_chapters: list[tuple[str, str, str]] = []
-        for sid in spine_ids:
-            entry = manifest.get(sid)
-            if not entry:
-                continue
-            href, mtype = entry
-            if mtype and "html" not in mtype.lower():
-                continue
-            low_href = href.lower()
-            if any(skip in low_href for skip in ("nav.xhtml", "toc.xhtml", "cover.xhtml")):
-                continue
-            full = _resolve_zip_path(opf_dir, href)
-            if full not in names:
-                continue
-            raw_html = z.read(full).decode("utf-8", "replace")
-            if is_trial_fragment(raw_html):
-                raise TrialFragmentError("EPUB is a LitRes trial fragment, not a full book")
-            m_body = re.search(r"<body[^>]*>(.*)</body>", raw_html, re.IGNORECASE | re.DOTALL)
-            body_html = m_body.group(1).strip() if m_body else raw_html
-            m_title = re.search(r"<h[12][^>]*>(.*?)</h[12]>", body_html, re.IGNORECASE | re.DOTALL)
-            ch_title = html_lib.unescape(_TAG_RE.sub("", m_title.group(1))).strip() if m_title else ""
-            raw_chapters.append((ch_title, body_html, _plain_text(body_html)))
-
-        # Drop tiny front-matter pages when substantial chapters exist
-        substantial = [c for c in raw_chapters if len(c[2]) >= 200]
-        chosen = substantial if substantial else raw_chapters
-        chapters = [
-            Chapter(i, ch_title or f"Глава {i}", url, body_html)
-            for i, (ch_title, body_html, _) in enumerate(chosen, 1)
-        ]
+    try:
+        with _open_epub(data) as z:
+            meta, paths = _epub_meta(z)
+            found = _epub_chapters(z, paths)
+            listed = [Chapter(i, ch_title or f"Глава {i}", url, full)
+                      for i, (ch_title, full, _) in enumerate(found, 1)]
+            picked = _slice_chapters(listed, first, last)
+            for ch in picked:   # .html held the archive path until now
+                ch.html = _epub_document(_read_member(z, ch.html))[1]
+    except Fb2Error:
+        raise
+    except Exception as e:  # corrupt, encrypted or odd archives alike
+        raise Fb2Error(f"unreadable EPUB: {e!r}") from e
 
     info = NovelInfo(
-        title=title,
+        title=meta["title"],
         url=url,
-        authors=author,
-        synopsis=synopsis,
-        language=language,
-        chapter_count=len(chapters),
+        authors=meta["creator"],
+        synopsis=meta["description"],
+        language=meta["language"],
+        chapter_count=len(listed),
     )
-    return info, _slice_chapters(chapters, first, last)
+    return info, picked

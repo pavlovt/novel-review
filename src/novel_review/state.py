@@ -277,6 +277,16 @@ class State:
         d["data"] = json.loads(d["data"] or "{}")
         return d
 
+    def clear_stages(self, novel_id: int, stages: list[str] | None = None) -> None:
+        """Forget the stage rows of a novel: all of them (None) or only the stages named.
+        Scores, decisions and stored samples stay."""
+        with self.db:
+            if stages is None:
+                self.db.execute("DELETE FROM stage_results WHERE novel_id=?", (novel_id,))
+            else:
+                self.db.executemany("DELETE FROM stage_results WHERE novel_id=? AND stage=?",
+                                    [(novel_id, s) for s in stages])
+
     def add_score(self, novel_id: int, model: str, criteria: dict, total: float,
                   reason: str = "") -> int:
         with self.db:

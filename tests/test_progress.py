@@ -99,3 +99,23 @@ def test_books_approved_by_an_earlier_run_are_not_counted_as_reviewed_now(tmp_pa
     assert "reviewed 1: 1 accepted, 0 rejected | plus 1 approved earlier and still waiting" in text
     assert "Left Over [novelfull.com] no score - waiting to download (approved earlier)" in text
     st.close()
+
+
+def test_a_finished_run_does_not_list_books_changed_after_it_ended(tmp_path):
+    st = State(tmp_path / "s.db")
+    rid = st.start_run({"fantasy": 3})
+    during, later = novel(st, "During Run"), novel(st, "After Run")
+    st.set_state(during, "rejected", "weak")
+    st.set_state(later, "rejected", "weak")
+    st.finish_run(rid, "done")
+    finished = st.get_run(rid)["finished"]
+    st.db.execute("UPDATE novels SET updated=? WHERE id=?", ("2020-01-01T00:00:00+00:00", during))
+    st.db.execute("UPDATE runs SET started='2019-01-01T00:00:00+00:00' WHERE id=?", (rid,))
+    st.db.execute("UPDATE novels SET updated=? WHERE id=?", ("2999-01-01T00:00:00+00:00", later))
+    st.db.commit()
+    assert finished < "2999"
+    assert [r["title"] for r in progress.snapshot(st)["rejected"]] == ["During Run"]
+    st.db.execute("UPDATE runs SET finished=NULL, status='running' WHERE id=?", (rid,))
+    st.db.commit()
+    assert {r["title"] for r in progress.snapshot(st)["rejected"]} == {"During Run", "After Run"}
+    st.close()

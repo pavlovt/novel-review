@@ -19,6 +19,13 @@ def _reject(state: State, nid: int, stage: str, reasons: list[str], data: dict |
     return "rejected"
 
 
+def _stage5_data(v: Verdict) -> dict:
+    """What the stage 5 row keeps: the score, the deciding model and its red flags (shown, never
+    a reason to reject on their own: the score already reflects them)."""
+    flags = list(v.results[-1][1].red_flags) if v.results else []
+    return {"total": v.total, "model": v.model, "red_flags": flags}
+
+
 def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: Reviewer,
                  sample_fn: Callable = engine.sample,
                  hcfg: heuristics.HeuristicsConfig | None = None, defer: bool = False) -> str:
@@ -53,17 +60,23 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
         state.set_stage(nid, "stage2_ai", "pass", s.reason, data)
 
     sm = cfg.review.sample
-    meta, chapters = sample_fn(fetch_url(row), first=sm.get("first", 3), last=sm.get("last", 1))
-    # kept whatever the verdict, so a rejected book's chapters can be read later
-    state.save_samples(nid, [(getattr(ch, "serial", i), getattr(ch, "title", ""), ch.text)
-                             for i, ch in enumerate(chapters, 1)])
-    if cfg.filters.reject_mtl and getattr(meta, "mtl", False):
-        return _reject(state, nid, "stage4", ["source is flagged machine-translated by lncrawl"])
-    texts = [ch.text for ch in chapters]
-    h = heuristics.check_chapters(texts, hcfg)
-    if not h.passed:
-        return _reject(state, nid, "stage4", h.reasons, {"metrics": h.metrics})
-    state.set_stage(nid, "stage4", "pass", data={"metrics": h.metrics})
+    first, last = sm.get("first", 3), sm.get("last", 1)
+    passed4, stored = state.get_stage(nid, "stage4"), state.samples(nid)
+    if passed4 and passed4["verdict"] == "pass" and len(stored) == first + last:
+        # a retry after a stage 5 hold: the sample passed its checks already, so reuse it
+        texts = [s["text"] for s in stored]
+    else:
+        meta, chapters = sample_fn(fetch_url(row), first=first, last=last)
+        # kept whatever the verdict, so a rejected book's chapters can be read later
+        state.save_samples(nid, [(getattr(ch, "serial", i), getattr(ch, "title", ""), ch.text)
+                                 for i, ch in enumerate(chapters, 1)])
+        if cfg.filters.reject_mtl and getattr(meta, "mtl", False):
+            return _reject(state, nid, "stage4", ["source is flagged machine-translated by lncrawl"])
+        texts = [ch.text for ch in chapters]
+        h = heuristics.check_chapters(texts, hcfg)
+        if not h.passed:
+            return _reject(state, nid, "stage4", h.reasons, {"metrics": h.metrics})
+        state.set_stage(nid, "stage4", "pass", data={"metrics": h.metrics})
 
     try:
         v = reviewer.review(c.title, category, texts, defer=defer)
@@ -77,7 +90,7 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
         state.add_pending(nid, v.prompt)
         return "pending"
     state.set_stage(nid, "stage5", "pass" if v.decision == "accept" else "reject", v.reason,
-                    {"total": v.total, "model": v.model})
+                    _stage5_data(v))
     if v.decision == "accept":
         state.set_state(nid, "approved", f"AI {v.total:.1f} ({v.model})")
         return "approved"
@@ -96,14 +109,14 @@ def apply_batch_answer(state: State, nid: int, outcome: Verdict | str) -> str:
     if isinstance(outcome, str):
         if state.retry_pending(nid, MAX_BATCH_ATTEMPTS):
             return "retry"
-        state.set_stage(nid, "stage5", "hold", f"Opus batch review failed: {outcome}")
+        state.set_stage(nid, "stage5", "hold", f"Second-opinion batch review failed: {outcome}")
         return "dropped"
     for model, r, total in outcome.results:
         state.add_score(nid, model, r.criteria(), total, r.reason)
     state.drop_pending(nid)
     accepted = outcome.decision == "accept"
     state.set_stage(nid, "stage5", "pass" if accepted else "reject", outcome.reason,
-                    {"total": outcome.total, "model": outcome.model})
+                    _stage5_data(outcome))
     novel = state.get_novel(nid)
     if novel and novel["state"] == "candidate":
         if accepted:

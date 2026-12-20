@@ -4,7 +4,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.20.0). All build phases from the plan are coded and tested
+**Status:** early development (0.20.1). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -42,16 +42,16 @@ to change).
 | `novel-review discover --category fantasy` | Lists candidates with rating and the stage 1 verdict. No AI, no download. |
 | `novel-review add URL` | Queues any lncrawl-supported novel URL. |
 | `novel-review review URL --category fantasy` | Runs stages 1 to 5 on a queued URL. |
-| `novel-review import-library DIR` | Registers EPUBs you already have, so they count as duplicates. |
+| `novel-review import-library DIR` | Registers EPUBs you already have, so they count as duplicates. They take the config's language: use `--config config.ru.yaml` for Russian books. |
 | `novel-review calibrate [FILE]` | Compares the AI with your verdicts on a calibration set. |
 | `novel-review compare-screen [--model ID] [--limit N]` | Runs an OpenRouter free model over synopses Haiku already screened and counts where they agree. Needs `OPENROUTER_API_KEY`; calls nothing from Anthropic. |
 
 The web UI has these screens: dashboard (live run progress), new run, review inbox, shelves,
 possible duplicates, candidates, novel detail, AI vs you, add URL and configuration.
 
-With `review.use_batches: true` (the default) a borderline novel is not sent to Opus at once. It
-is queued, and at the end of the run all queued novels go to Opus as one Message Batch (half
-price, answered within 24 hours). Books waiting for Opus count toward the run's quota, so a big
+With `review.use_batches: true` (the default) a borderline novel is not sent to the borderline model at once. It
+is queued, and at the end of the run all queued novels go to the borderline model as one Message Batch (half
+price, answered within 24 hours). Books waiting for the batch count toward the run's quota, so a big
 job such as `--want fantasy=100` does not review more candidates than it needs. The next run (or
 the dashboard's "Top up") applies the answers first, downloads the accepted books and carries on
 discovering for what is still missing. `status` shows how many are waiting. Set it to `false` to
@@ -98,7 +98,7 @@ where it is.
 `review.free_screen_model` (empty, so off, in both configs; I tried `z-ai/glm-5.3:free` and it agreed with Haiku on 25 of 28 books, but it is slow and the free tier is capped near 50 requests a day, so it saves only pennies) sends the stage 2
 synopsis screen to an [OpenRouter](https://openrouter.ai/collections/free-models) free model
 instead of Haiku. It is for English runs only: a Russian config never uses it. Set the
-`OPENROUTER_API_KEY` environment variable. The chapter review (stage 5), the Opus batches and the
+`OPENROUTER_API_KEY` environment variable. The chapter review (stage 5), the borderline batches and the
 rejection chat stay on Claude. If OpenRouter fails on one book, that book is screened by Haiku; if
 the key is rejected, the model is gone or the daily free limit is used up, the rest of the run
 uses Haiku. Without the key the whole run uses Haiku and the log says so. Each stage 2 result

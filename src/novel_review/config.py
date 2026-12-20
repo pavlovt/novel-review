@@ -120,6 +120,10 @@ def _num(errors: list[str], where: str, value: Any, lo: float, hi: float | None 
         errors.append(f"{where}: must be between {lo} and {hi if hi is not None else 'infinity'}")
 
 
+def errors_for(errors: list[str], where: str) -> list[str]:
+    return [e for e in errors if e.startswith(where)]
+
+
 def _str_list(errors: list[str], where: str, value: Any) -> list[str]:
     if value is None:
         return []
@@ -221,6 +225,9 @@ def parse_config(raw: Any) -> Config:
                 errors.append(f"review.weights: unknown criterion '{k}' (known: {', '.join(CRITERIA)})")
             else:
                 _num(errors, f"review.weights.{k}", w, 0)
+        if not errors_for(errors, "review.weights") and sum(
+                review.weights.get(k, 1.0) for k in CRITERIA) <= 0:
+            errors.append("review.weights: the weights of the criteria must add up to more than 0")
     if not isinstance(review.sample, dict) or not all(
             isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in review.sample.values()):
         errors.append("review.sample: must map first/last to non-negative integers")
@@ -275,8 +282,9 @@ def parse_config(raw: Any) -> Config:
     dl = _section(errors, raw, "download")
     _unknown(errors, "download", dl, set(Download.__dataclass_fields__))
     download = _build(Download, dl)
-    if download.max_queued_chapters_per_site < 0:
-        errors.append("download.max_queued_chapters_per_site: must be 0 (no limit) or more")
+    mq = download.max_queued_chapters_per_site
+    if isinstance(mq, bool) or not isinstance(mq, int) or mq < 0:
+        errors.append("download.max_queued_chapters_per_site: must be 0 (no limit) or a positive integer")
     if download.format != "epub":
         errors.append("download.format: only 'epub' is supported")
 
@@ -338,7 +346,7 @@ def add_categories(path: str | Path, labels: list[str]) -> list[str]:
     existing = set((yaml.safe_load(text) or {}).get("categories") or {})
     new: dict[str, str] = {}
     for label in labels:
-        name = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
+        name = re.sub(r"[^\w]+", "-", label.casefold()).strip("-_")
         if name and name not in existing and name not in new:
             new[name] = label
     if not new:

@@ -10,7 +10,7 @@
 {% for r in rules %}<tr><td colspan="4"><form method="post" action="/rules/{{ r.id }}/update" class="actions">
 <input type="text" name="text" value="{{ r.text }}">
 <select name="scope"><option value="all"{% if r.scope == "all" %} selected{% endif %}>every category</option>
-{% for c in categories %}<option value="{{ c }}"{% if r.scope == c %} selected{% endif %}>{{ c }} only</option>{% endfor %}</select>
+{% for c, label in categories %}<option value="{{ c }}"{% if r.scope == c %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 <label><input type="checkbox" name="chapters_only" value="1"{% if r.chapters_only %} checked{% endif %}> chapters only</label>
 <span class="state state-{{ 'approved' if r.active else 'rejected' }}">{{ "on" if r.active else "off" }}</span>
 <button name="action" value="save">Save</button>
@@ -21,7 +21,7 @@
 <h2>Add a rule</h2>
 <form method="post" action="/rules/add" class="actions">
 <input type="text" name="text" placeholder="e.g. The main character has several romantic partners" required>
-<select name="scope"><option value="all">every category</option>{% for c in categories %}<option value="{{ c }}">{{ c }} only</option>{% endfor %}</select>
+<select name="scope"><option value="all">every category</option>{% for c, label in categories %}<option value="{{ c }}">{{ label }}</option>{% endfor %}</select>
 <label><input type="checkbox" name="chapters_only" value="1"> chapters only</label>
 <button type="submit">Add</button></form>
 {% endblock %}

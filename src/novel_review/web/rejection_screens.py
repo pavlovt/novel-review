@@ -12,9 +12,10 @@ from ..config import load_config
 from ..filters import Candidate, matching_categories
 from ..library import LibraryError
 from ..state import State
-from .run_screens import _back, _form, _one
+from .run_screens import _back, _form, _one, configs_by_language
 
 log = logging.getLogger(__name__)
+LANGUAGE_NAMES = {"en": "English", "ru": "Russian"}
 
 # the quick reasons offered on the reject form
 REASONS = ("doesn't fit the category", "weak prose", "bad grammar or translation", "slow or padded pacing",
@@ -50,15 +51,38 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         except Exception as e:
             raise LibraryError(f"cannot load config: {e}") from e
 
+    def configs() -> dict:
+        """{language: config}: config.yaml (LibraryError when it cannot be loaded, as before), then
+        each config.<language>.yaml next to it that loads (config.ru.yaml for Russian books)."""
+        main = cfg()
+        return {main.language: main,
+                **{k: c for k, c in configs_by_language(config_path).items() if k != main.language}}
+
+    def book_cfg(st: State, novel: dict):
+        """The config of the book's language: its categories, and the language of the prompts."""
+        cfgs = configs()
+        return cfgs.get(library.book_language(st, novel, list(cfgs.values()))) or next(iter(cfgs.values()))
+
+    def scopes() -> list[tuple[str, str]]:
+        """(category, label) for every category a rule can be scoped to, of every language. The
+        names differ between languages (Russian ones end in -ru); the label names the language
+        when there is more than one."""
+        cfgs = configs()
+        return [(cat, f"{cat} only" + (f" ({LANGUAGE_NAMES.get(lang, lang)})" if len(cfgs) > 1 else ""))
+                for lang, c in cfgs.items() for cat in c.categories]
+
     def page(request: Request, name: str, ctx: dict):
         q = request.query_params
         return templates.TemplateResponse(request, name, {
             **ctx, "msg": q.get("msg", ""), "err": q.get("err", "")})
 
-    def take_turn(st: State, c, rid: int) -> None:
-        """Ask for the next thing to say and store it; a failure becomes a note in the chat."""
+    def take_turn(st: State, rid: int) -> None:
+        """Ask for the next thing to say and store it; a failure becomes a note in the chat. The
+        chat uses the config of the book's language (its categories, its prompts). Raises
+        LibraryError when config.yaml cannot be loaded."""
         rej = st.get_rejection(rid)
         novel = st.get_novel(rej["novel_id"])
+        c = book_cfg(st, novel)
         talk = [m for m in st.chat(rid) if m["role"] in ("assistant", "user")]
         rules = st.active_rules()
         try:
@@ -100,9 +124,10 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
                 novel = st.get_novel(novel_id)
                 if novel is None or novel["state"] != "inbox":
                     return _back("/inbox", err="only books waiting in the inbox can be rejected here")
-                cats = matching_categories(Candidate.from_row(novel), c)
+                # its category is one of its own language's (a Russian book: config.ru.yaml's)
+                cats = matching_categories(Candidate.from_row(novel), book_cfg(st, novel))
                 rid = library.reject(st, c, novel_id, tags, note, cats[0] if cats else None)
-                take_turn(st, c, rid)
+                take_turn(st, rid)
         except LibraryError as e:
             return _back("/inbox", err=str(e))
         return RedirectResponse(f"/rejection/{rid}", status_code=303)
@@ -118,7 +143,7 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
             novel = st.get_novel(rej["novel_id"])
             saved = [r for r in st.rules() if r["rejection_id"] == rid]
         try:
-            categories = list(cfg().categories)
+            categories = scopes()
         except LibraryError:
             categories = []
         stage = chat_stage(chat)
@@ -131,13 +156,13 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
     async def rejection_answer(rid: int, request: Request):
         text = _one(_form(await request.body()), "text").strip()
         try:
-            c = cfg()
+            cfg()             # no usable config.yaml: the answer is not stored (the chat needs it)
             with State(db_path) as st:
                 if st.get_rejection(rid) is None:
                     return _back("/inbox", err="no such rejection")
                 if text:
                     st.add_chat(rid, "user", text)
-                take_turn(st, c, rid)
+                take_turn(st, rid)
         except LibraryError as e:
             return _back(f"/rejection/{rid}", err=str(e))
         return RedirectResponse(f"/rejection/{rid}", status_code=303)
@@ -153,7 +178,7 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
                 st.add_chat(rid, "system", "closed")
                 return _back("/inbox", msg="rejected; no rule added")
             try:
-                allowed = ["all", *cfg().categories]
+                allowed = ["all", *dict(scopes())]
             except LibraryError as e:
                 return _back(f"/rejection/{rid}", err=str(e))
             if not text or scope not in allowed:
@@ -168,7 +193,7 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         with State(db_path) as st:
             rules = st.rules()
         try:
-            categories = list(cfg().categories)
+            categories = scopes()
         except LibraryError:
             categories = []
         return page(request, "rules.html", {"rules": rules, "categories": categories})
@@ -178,7 +203,7 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         form = _form(await request.body())
         text, scope = _one(form, "text").strip(), _one(form, "scope") or "all"
         try:
-            allowed = ["all", *cfg().categories]
+            allowed = ["all", *dict(scopes())]
         except LibraryError as e:
             return _back("/rules", err=str(e))
         if not text or scope not in allowed:
@@ -213,7 +238,7 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
                 return _back("/rules", msg="rule switched " + ("off" if rule["active"] else "on"))
             text, scope = _one(form, "text").strip(), _one(form, "scope") or rule["scope"]
             try:
-                allowed = ["all", *cfg().categories]
+                allowed = ["all", *dict(scopes())]
             except LibraryError as e:
                 return _back("/rules", err=str(e))
             if not text or scope not in allowed:

@@ -77,6 +77,34 @@ def test_config_rejects_unknown_key():
         parse_config(raw)
 
 
+def test_weights_that_add_up_to_zero_are_rejected():
+    from novel_review.ai_review import CRITERIA
+    raw = _raw()
+    raw["review"]["weights"] = {k: 0 for k in CRITERIA}
+    with pytest.raises(ConfigError, match="add up to more than 0"):
+        parse_config(raw)
+    raw["review"]["weights"] = {k: 0 for k in CRITERIA[1:]}          # the first one counts 1
+    parse_config(raw)
+
+
+@pytest.mark.parametrize("bad", ["3000", None, True, -1, 1.5])
+def test_max_queued_chapters_must_be_a_non_negative_integer(bad):
+    raw = _raw()
+    raw["download"]["max_queued_chapters_per_site"] = bad
+    with pytest.raises(ConfigError, match="max_queued_chapters_per_site"):
+        parse_config(raw)
+
+
+def test_add_categories_keeps_cyrillic_labels(tmp_path):
+    from novel_review.config import add_categories
+    p = tmp_path / "c.yaml"
+    p.write_text("categories:\n  fantasy:\n    genres: [Fantasy]\n", encoding="utf-8")
+    assert add_categories(p, ["Боевое Фэнтези", "Фэнтези!!", "!!!"]) == ["боевое-фэнтези", "фэнтези"]
+    cats = load_config(p).categories
+    assert cats["боевое-фэнтези"].genres == ["Боевое Фэнтези"]
+    assert add_categories(p, ["боевое фэнтези"]) == []
+
+
 # filters --------------------------------------------------------------
 def test_bayesian_one_vote_does_not_beat_many():
     one = bayesian_rating(5.0, 1, 5, 7.0, 50)       # 5/5 -> 10/10 from one vote
@@ -341,3 +369,36 @@ def test_a_genres_own_minimum_can_be_lower_than_the_general_one(cfg):
     assert not low.passed and any("Comedy needs a rating of 6.0" in w for w in low.reasons)
     # other genres still use the general minimum
     assert not stage1(cand(rating=6.8, votes=2000), cfg, now=NOW).passed
+
+
+def _discover_env(tmp_path, monkeypatch):
+    import shutil
+
+    from novel_review import cli
+    shutil.copy("config.yaml", tmp_path / "c.yaml")
+    monkeypatch.setattr(cli.discovery, "discover",
+                        lambda *a, **kw: iter([cand(site="novelfull.com", genres=["Fantasy", "Steampunk"])]))
+    first = next(iter(load_config(tmp_path / "c.yaml").categories))
+    return cli, ["--config", str(tmp_path / "c.yaml"), "--db", str(tmp_path / "s.db"),
+                 "discover", "--category", first, "--site", "novelfull.com"]
+
+
+def test_discover_leaves_the_config_alone_without_add(tmp_path, monkeypatch, capsys):
+    cli, argv = _discover_env(tmp_path, monkeypatch)
+    before = (tmp_path / "c.yaml").read_bytes()
+    assert cli.main(argv) == 0
+    assert (tmp_path / "c.yaml").read_bytes() == before
+    assert "--add" in capsys.readouterr().out
+
+
+def test_discover_add_adds_new_genres(tmp_path, monkeypatch):
+    cli, argv = _discover_env(tmp_path, monkeypatch)
+    assert cli.main([*argv, "--add"]) == 0
+    assert "steampunk" in load_config(tmp_path / "c.yaml").categories
+
+
+def test_review_with_an_unknown_category_says_so(tmp_path, capsys):
+    from novel_review import cli
+    rc = cli.main(["--config", "config.yaml", "--db", str(tmp_path / "s.db"),
+                   "review", "https://novelfull.com/x.html", "--category", "nope"])
+    assert rc == 2 and "unknown category 'nope'; known:" in capsys.readouterr().out

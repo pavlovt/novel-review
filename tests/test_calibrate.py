@@ -77,3 +77,16 @@ def test_calibration_samples_the_original_url(tmp_path):
     with State(tmp_path / "t.db") as s:
         calibrate.run_calibration(s, CFG, entries, Reviewer(client, CFG), spy, fetch, H)
     assert urls == ["http://www.x.com/a"]
+
+
+@pytest.mark.parametrize(("config", "language"), [("config.yaml", None), ("config.ru.yaml", "ru")])
+def test_text_checks_use_the_configs_language(tmp_path, monkeypatch, config, language):
+    seen = []
+    monkeypatch.setattr(calibrate.heuristics, "check_chapters",
+                        lambda texts, hcfg: seen.append(hcfg) or SimpleNamespace(passed=False, reasons=["x"]))
+    cfg = load_config(config)
+    cat = next(iter(cfg.categories))
+    with State(tmp_path / "t.db") as s:
+        calibrate.run_calibration(s, cfg, [calibrate.Entry("https://x.com/a", "bad", cat)],
+                                  Reviewer(FakeClient({}), cfg), sample, fetch)
+    assert (seen[0].language if seen[0] else None) == language

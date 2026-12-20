@@ -59,6 +59,9 @@ def run_calibration(state: State, cfg: Config, entries: list[Entry], reviewer: R
                     hcfg: heuristics.HeuristicsConfig | None = None, force: bool = False
                     ) -> list[Result]:
     out = []
+    lang = getattr(cfg, "language", "en")
+    if hcfg is None and lang != "en":    # as pipeline.review_novel: English keeps the defaults
+        hcfg = heuristics.HeuristicsConfig(language=lang)
     for e in entries:
         nid = state.find_by_url(normalize_url(e.url))
         nid = nid["id"] if nid else adding.queue_url(state, cfg, e.url, fetch)[0]

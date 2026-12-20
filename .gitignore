@@ -12,3 +12,6 @@ desktop/dist/
 
 # the app's log file
 novel_review.log
+
+# generated reports
+reports/

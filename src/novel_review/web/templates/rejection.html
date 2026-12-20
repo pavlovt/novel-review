@@ -17,7 +17,7 @@
 <form method="post" action="/rejection/{{ rej.id }}/rule">
 <label>Rule (edit it if it is not quite right)<input type="text" name="text" value="{{ proposal.rule }}" required></label>
 <label>Applies to <select name="scope"><option value="all"{% if proposal.scope == "all" %} selected{% endif %}>every category</option>
-{% for c in categories %}<option value="{{ c }}"{% if proposal.scope == c %} selected{% endif %}>{{ c }} only</option>{% endfor %}</select></label>
+{% for c, label in categories %}<option value="{{ c }}"{% if proposal.scope == c %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
 <button name="action" value="save">Save rule</button> <button name="action" value="skip">No rule</button></form>
 <form method="post" action="/rejection/{{ rej.id }}/answer">
 <label>Or tell Claude what to change<textarea name="text" rows="2" required></textarea></label>

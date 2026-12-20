@@ -135,7 +135,7 @@ def test_runner_download_now_moves_to_inbox_and_respects_lock(env, tmp_path):
         with pytest.raises(runner.RunLocked):
             runner.download_now(st, cfg, nid, fake, lock_path=lock)
         assert lock.exists() and not seen
-        assert "another run" in st.get_stage(nid, "error")["reason"]
+        assert st.get_stage(nid, "error") is None      # a lock refusal is not a download failure
         lock.unlink()
         runner.download_now(st, cfg, nid, fake, lock_path=lock)
         novel = st.get_novel(nid)
@@ -202,3 +202,13 @@ def test_cli_status(env, capsys):
     out = capsys.readouterr().out
     assert f"run #{rid}: running" in out and "fantasy: 2 / 3" in out
     assert "novels: inbox 1" in out and "inbox: 1 waiting" in out
+
+
+def test_candidates_total_counts_matches_after_the_filters(env):
+    with State(env.db) as st:
+        a = st.add_novel(url="https://x.com/a", site="x.com", title="Alpha")
+        st.add_novel(url="https://x.com/b", site="x.com", title="Beta")
+        st.set_stage(a, "stage5", "reject", "weak prose")
+    assert env.client.get("/").context["total"] == 2
+    assert env.client.get("/", params={"stage": "stage5"}).context["total"] == 1
+    assert env.client.get("/", params={"verdict": "pass"}).context["total"] == 0

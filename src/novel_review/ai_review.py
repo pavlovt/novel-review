@@ -1,4 +1,4 @@
-"""Stage 2 synopsis screen and stage 5 quality review (Haiku first, Opus when borderline).
+"""Stage 2 synopsis screen and stage 5 quality review (Haiku first, a stronger model when borderline).
 
 The Anthropic client is injected, so tests use a fake. Message Batches (half price, for
 unattended runs) are built here (`submit_batch` / `collect_batch`) and driven by the runner."""
@@ -117,7 +117,7 @@ REVIEW_EFFORT = {"default": "medium", "borderline": "high"}
 
 @dataclass
 class Verdict:
-    decision: str                       # accept / reject, or pending (waiting for the Opus batch)
+    decision: str                       # accept / reject, or pending (waiting for the second-opinion batch)
     total: float
     model: str                          # the model whose result decided
     reason: str
@@ -256,8 +256,9 @@ class Reviewer:
         return Verdict(decision, total, model, r.reason, results)
 
     def review(self, title: str, category: str, chapters: list[str], defer: bool = False) -> Verdict:
-        """Haiku reviews; Opus re-reviews when the score is between reject_at and accept_at or
-        Haiku is unsure about an exclusion. Whichever model ran last decides. With `defer` the
+        """Haiku reviews; Opus re-reviews when Haiku found no clear exclusion and the score is
+        between reject_at and accept_at, or Haiku is unsure about an exclusion on a score of at
+        least reject_at. Whichever model ran last decides. With `defer` the
         Opus pass is not run: the verdict is "pending" and carries the prompt for a batch."""
         rv, cat = self.cfg.review, self.cfg.categories[category]
         rules = self.exclusions(category)
@@ -268,10 +269,13 @@ class Reviewer:
         results = []
         r, total = self._review_once(rv.screen_model, user, REVIEW_EFFORT["default"])
         results.append((rv.screen_model, r, total))
-        if rv.reject_at <= total < rv.accept_at or r.unsure_exclusions:
+        # A second opinion only runs when it can change the outcome: a clear exclusion hit
+        # rejects anyway, and an unsure exclusion matters only on a score that could pass.
+        if not r.exclusions_hit and total >= rv.reject_at and (
+                total < rv.accept_at or r.unsure_exclusions):
             if defer:
-                return Verdict("pending", total, rv.screen_model, "borderline: waiting for the Opus "
-                               "batch review", results, prompt=user)
+                return Verdict("pending", total, rv.screen_model, "borderline: waiting for the "
+                               "second-opinion batch", results, prompt=user)
             r, total = self._review_once(rv.borderline_model, user, REVIEW_EFFORT["borderline"])
             results.append((rv.borderline_model, r, total))
         return self.decide(results[-1][0], r, total, results)
@@ -302,7 +306,7 @@ class Reviewer:
 
     # Opus through the Message Batches API: half price, answers within 24 hours ------------
     def submit_batch(self, prompts: dict[int, str]) -> str:
-        """One Opus review request per novel id; returns the batch id."""
+        """One borderline-review request per novel id; returns the batch id."""
         model = self.cfg.review.borderline_model
         params = {
             "model": model, "max_tokens": REVIEW_TOKENS, "system": self.review_system,
@@ -324,7 +328,7 @@ class Reviewer:
     def collect_batch(self, batch_id: str) -> dict[int, Verdict | str] | None:
         """None while the batch is still running; then novel id -> Verdict, or a reason string
         when that entry gave no usable answer (to be retried)."""
-        model = self.cfg.review.borderline_model
+        configured = self.cfg.review.borderline_model
         try:
             if self.client.messages.batches.retrieve(batch_id).processing_status != "ended":
                 return None
@@ -341,6 +345,10 @@ class Reviewer:
                 out[nid] = f"the batch entry {res.type}"
                 continue
             msg = res.message
+            # the model that answered, which the config may no longer name
+            model = getattr(msg, "model", None)
+            if not isinstance(model, str) or not model:
+                model = configured
             self._count(f"{model} (batch)", getattr(msg, "usage", None))
             text = next((b.text for b in msg.content if b.type == "text"), "")
             try:

@@ -13,10 +13,18 @@ Sites covered alongside ``samlib.ru``:
   LitRes trial excerpts and skips 503 cookie gates / 403 blocks cleanly).
 
 No anti-bot challenge, CAPTCHA, login wall, or HTTP 403 block is ever bypassed.
+
+Errors: ``samlib.NoFreeCopy`` means the sites answered and there is no complete free copy (the
+book goes on the manual list); a plain ``samlib.SamlibError`` is a failure worth another try
+(HTTP 429/5xx, a timeout, no network), so the runner records an error and retries next run.
+
+Every function that fetches takes ``get`` (an ``HttpGet``); left out, it is this module's
+``http_get``, looked up when called, so tests replace that one function.
 """
 from __future__ import annotations
 
 import html as html_lib
+import ipaddress
 import json
 import logging
 import re
@@ -26,9 +34,10 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
+from rapidfuzz import fuzz
 
 from . import engine, fb2, samlib
 from .dedup import fetch_url
@@ -45,13 +54,20 @@ RU_HOSTS = PAID_HOSTS | RU_DIRECT_HOSTS | {"samlib.ru"}
 UA = samlib.UA
 MIN_INTERVAL = 1.0
 MAX_BYTES = fb2.MAX_BOOK_BYTES
+MIN_CHAPTER_SHARE = 0.95   # a scraped book must hold this share of the chapters its site lists
+TITLE_MIN_SAME = 60        # 0-100: a downloaded file whose own title is further off is another book
+RETRY_WAIT = 5.0           # seconds before the one retry of a 429/503 that names no Retry-After
+MAX_RETRY_WAIT = 60.0
 FALLBACK_ORDER = ("samlib", "litmarket", "litnet", "fanfics", "ficbook", "fb2top")
 
 _SKIP_DL_HOSTS = ("rustore.ru", "play.google.com", "apps.apple.com", "t.me", "telegram.me")
 _DIRECT_EXT_RE = re.compile(r"\.(epub|fb2\.zip|fb2)(?:[?#]|$)", re.IGNORECASE)
+_HOST_INTERVAL = {"samlib.ru": samlib.MIN_INTERVAL}   # samlib asks for 1.5 s between requests
+_RETRY_STATUS = {408, 425, 429}                       # ... and every 5xx
 _RATE_LOCK = threading.Lock()
 _LAST_BY_HOST: dict[str, float] = {}
 _SESSION_LOCAL = threading.local()
+_sleep = time.sleep
 
 # Signature of injectable HTTP getter: (url, headers=None, timeout=60) -> (status, headers, bytes)
 HttpGet = Callable[..., tuple[int, dict[str, str], bytes]]
@@ -77,31 +93,86 @@ def _get_session():
     return sess
 
 
-def http_get(url: str, headers: dict | None = None, timeout: float = 60) -> tuple[int, dict[str, str], bytes]:
-    """Polite per-host GET returning ``(status_code, lowercased_headers, body_bytes)``."""
-    host = host_of(url)
+def _pace(host: str) -> None:
+    """Wait for this host's turn. The slot is taken under the lock and the wait happens outside
+    it, so one host's wait never holds up a request to another."""
+    interval = _HOST_INTERVAL.get(host, MIN_INTERVAL)
     with _RATE_LOCK:
-        wait = _LAST_BY_HOST.get(host, 0.0) + MIN_INTERVAL - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        _LAST_BY_HOST[host] = time.monotonic()
-    req_headers = {"User-Agent": UA, **(headers or {})}
+        now = time.monotonic()
+        slot = max(now, _LAST_BY_HOST.get(host, 0.0) + interval)
+        _LAST_BY_HOST[host] = slot
+    if slot > now:
+        _sleep(slot - now)
+
+
+def _too_big(url: str) -> samlib.NoFreeCopy:
+    return samlib.NoFreeCopy(f"{url}: response is over {MAX_BYTES // (1024 * 1024)} MB")
+
+
+def _capped(chunks, url: str) -> bytes:
+    """Join streamed chunks, stopping (NoFreeCopy) as soon as they pass ``MAX_BYTES``."""
+    buf = bytearray()
+    for chunk in chunks:
+        buf += chunk
+        if len(buf) > MAX_BYTES:
+            raise _too_big(url)
+    return bytes(buf)
+
+
+def _get_once(url: str, headers: dict, timeout: float) -> tuple[int, dict[str, str], bytes]:
     sess = _get_session()
-    try:
-        if sess is not None:
-            r = sess.get(url, headers=req_headers, timeout=timeout)
-            hdrs = {str(k).lower(): str(v) for k, v in r.headers.items()}
-            return int(r.status_code), hdrs, bytes(r.content[:MAX_BYTES + 1])
-        req = urllib.request.Request(url, headers=req_headers)
+    if sess is not None:
+        r = sess.get(url, headers=headers, timeout=timeout, stream=True)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                hdrs = {str(k).lower(): str(v) for k, v in r.headers.items()}
-                return int(r.status), hdrs, r.read(MAX_BYTES + 1)
-        except urllib.error.HTTPError as e:
-            hdrs = {str(k).lower(): str(v) for k, v in e.headers.items()} if e.headers else {}
-            return int(e.code), hdrs, e.read(MAX_BYTES + 1) if e.fp else b""
-    except Exception as e:
-        raise samlib.SamlibError(f"{url}: {e}") from e
+            hdrs = {str(k).lower(): str(v) for k, v in r.headers.items()}
+            declared = hdrs.get("content-length", "")
+            if declared.isdigit() and int(declared) > MAX_BYTES:
+                raise _too_big(url)
+            return int(r.status_code), hdrs, _capped(r.iter_content(), url)
+        finally:
+            r.close()
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            status, hdrs = int(r.status), {str(k).lower(): str(v) for k, v in r.headers.items()}
+            body = r.read(MAX_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        status = int(e.code)
+        hdrs = {str(k).lower(): str(v) for k, v in e.headers.items()} if e.headers else {}
+        body = e.read(MAX_BYTES + 1) if e.fp else b""
+    if len(body) > MAX_BYTES:
+        raise _too_big(url)
+    return status, hdrs, body
+
+
+def _retry_after(headers: dict[str, str]) -> float:
+    try:
+        wait = float(headers.get("retry-after", ""))
+    except ValueError:   # missing, or an HTTP date
+        wait = RETRY_WAIT
+    return min(max(wait, 0.0), MAX_RETRY_WAIT)
+
+
+def http_get(url: str, headers: dict | None = None, timeout: float = 60) -> tuple[int, dict[str, str], bytes]:
+    """Polite per-host GET returning ``(status_code, lowercased_headers, body_bytes)``.
+
+    The body is streamed and refused (``NoFreeCopy``) once it passes ``MAX_BYTES``. A 429 or a
+    503 (not a cookie gate) is tried once more after the wait the site asks for (Retry-After,
+    at most a minute). A network failure raises ``samlib.SamlibError``.
+    """
+    host = host_of(url)
+    req_headers = {"User-Agent": UA, **(headers or {})}
+    for attempt in (1, 2):
+        _pace(host)
+        try:
+            status, hdrs, body = _get_once(url, req_headers, timeout)
+        except samlib.SamlibError:
+            raise
+        except Exception as e:  # timeouts, DNS, resets: worth a later retry
+            raise samlib.SamlibError(f"{url}: {e}") from e
+        if attempt == 2 or status not in (429, 503) or headers_is_challenge(status, hdrs, body):
+            return status, hdrs, body
+        _sleep(_retry_after(hdrs))
 
 
 def _safe_name(name: str) -> str:
@@ -130,18 +201,50 @@ def _check_access(status: int, headers: dict[str, str], body: bytes, site: str) 
         raise BlockedError(f"{site} returned JS cookie gate")
 
 
+def _status_error(site: str, status: int, what: str) -> samlib.SamlibError:
+    """The error for an unusable HTTP status: 429, 408 and 5xx are worth another try next run
+    (plain SamlibError); 404, 410 and the other refusals mean there is nothing to get."""
+    cls = samlib.SamlibError if status in _RETRY_STATUS or status >= 500 else samlib.NoFreeCopy
+    return cls(f"{site}: HTTP {status} for {what}")
+
+
 def _fetch_text(url: str, site: str, get: HttpGet, headers: dict | None = None) -> str:
     status, hdrs, body = get(url, headers=headers)
     _check_access(status, hdrs, body, site)
     if status >= 400:
-        raise samlib.NoFreeCopy(f"{site}: HTTP {status} for {url}")
+        raise _status_error(site, status, url)
     return body.decode("utf-8", "replace")
+
+
+def _reg_domain(host: str) -> str:
+    return ".".join(host.split(".")[-2:])
+
+
+def _download_link(link: str, page_url: str) -> str | None:
+    """``link`` as it may be fetched, or None. Only http(s) links of the page's own site count
+    (a link in an author's annotation to another site is not this book's file), never one to a
+    loopback or private address; an http link on an https page is upgraded to https."""
+    parts = urlsplit(link)
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("http", "https") or not host or host == "localhost" or host.endswith(".localhost"):
+        return None
+    try:
+        if not ipaddress.ip_address(host).is_global:
+            return None
+    except ValueError:
+        pass   # a name, not an address
+    if _reg_domain(host.removeprefix("www.")) != _reg_domain(host_of(page_url)):
+        return None
+    if parts.scheme == "http" and urlsplit(page_url).scheme == "https":
+        return urlunsplit(parts._replace(scheme="https"))
+    return link
 
 
 def _direct_download_urls(page_html: str, page_url: str) -> list[tuple[str, str]]:
     """Return ``(kind, absolute_url)`` pairs for direct ``epub``/``fb2`` links on ``page_html``.
 
-    EPUB links come before FB2 links. App-store and LitRes preview links are ignored.
+    EPUB links come before FB2 links. App-store and LitRes preview links are ignored, and so
+    is every link off the page's own site (see ``_download_link``).
     """
     soup = BeautifulSoup(page_html, "lxml")
     epubs: list[str] = []
@@ -151,7 +254,9 @@ def _direct_download_urls(page_html: str, page_url: str) -> list[tuple[str, str]
         raw = (a.get("href") or "").strip()
         if not raw or raw.startswith(("#", "javascript:", "mailto:")):
             continue
-        abs_url = urljoin(page_url, raw)
+        abs_url = _download_link(urljoin(page_url, raw), page_url)
+        if abs_url is None:
+            continue
         low = abs_url.casefold()
         host = host_of(abs_url)
         if host in _SKIP_DL_HOSTS or "download_litres" in low or "downloadfromlitres" in low:
@@ -187,35 +292,60 @@ def _save_direct_bytes(
     author: str = "",
     text_length: int | None = None,
 ) -> Path | None:
-    if not data or len(data) > MAX_BYTES:
+    """Keep a downloaded EPUB or FB2 (an FB2 is converted) when it is readable, has text, is
+    the book called ``title`` (when both titles are known) and, when the book's length is
+    known, holds most of it (else ``NoFreeCopy``). None for a file that is not the book."""
+    if not data or len(data) > MAX_BYTES or kind not in ("epub", "fb2"):
         return None
+    try:
+        parsed = fb2.epub_stats(data) if kind == "epub" else fb2.parse_fb2(data)
+    except fb2.TrialFragmentError:
+        raise
+    except fb2.Fb2Error:
+        return None
+    if not parsed["chapters"] or not parsed["text_length"]:
+        return None
+    if not _same_title(title, parsed["title"]):
+        log.info("direct file %r is not the book %r; ignored", parsed["title"], title)
+        return None
+    if text_length and parsed["text_length"] < text_length * samlib.MIN_SIZE_SHARE:
+        raise samlib.NoFreeCopy(f"{kind.upper()} file is shorter than the complete book")
     if kind == "epub":
-        if not fb2.is_valid_epub(data):
-            return None
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(data)
         return out_path
-    if kind == "fb2":
-        try:
-            parsed = fb2.parse_fb2(data)
-        except fb2.TrialFragmentError:
-            raise
-        except fb2.Fb2Error:
-            return None
-        if not parsed["chapters"] or not parsed["text_length"]:
-            return None
-        if text_length and parsed["text_length"] < text_length * samlib.MIN_SIZE_SHARE:
-            raise samlib.NoFreeCopy("FB2 file is shorter than the complete book")
-        return fb2.build_epub(
-            parsed["title"] or title or "Untitled",
-            parsed["author"] or author or "Unknown",
-            parsed["chapters"],
-            out_path,
-            language=parsed["language"] or "ru",
-            description=parsed["annotation"],
-            cover=parsed["cover"],
-        )
-    return None
+    return fb2.build_epub(
+        parsed["title"] or title or "Untitled",
+        parsed["author"] or author or "Unknown",
+        parsed["chapters"],
+        out_path,
+        language=parsed["language"] or "ru",
+        description=parsed["annotation"],
+        cover=parsed["cover"],
+        xhtml=True,
+    )
+
+
+def _save_direct_bytes_or_none(kind: str, data: bytes, out_path: Path, **kw) -> Path | None:
+    """``_save_direct_bytes`` for a file tried before other options: an excerpt is just skipped."""
+    try:
+        return _save_direct_bytes(kind, data, out_path, **kw)
+    except fb2.TrialFragmentError:
+        return None
+
+
+def _same_title(wanted: str, got: str) -> bool:
+    """Whether a file's own title can be the book's (unknown on either side counts as yes)."""
+    a, b = samlib._title_key(wanted), samlib._title_key(got)
+    return not a or not b or fuzz.token_set_ratio(a, b) >= TITLE_MIN_SAME
+
+
+def _check_complete(site: str, got: int, listed: int | None, url: str) -> None:
+    """NoFreeCopy when far fewer chapters could be read than the site lists (locked or empty
+    ones): a partial book is not a complete one. Nothing is checked when the count is unknown."""
+    if listed and got < listed * MIN_CHAPTER_SHARE:
+        raise samlib.NoFreeCopy(f"{site}: only {got} of the {listed} listed chapters could be read "
+                                f"at {url} (the rest is locked or empty)")
 
 
 def _try_direct_file(
@@ -226,9 +356,10 @@ def _try_direct_file(
     title: str = "",
     author: str = "",
     text_length: int | None = None,
-    get: HttpGet = http_get,
+    get: HttpGet | None = None,
 ) -> Path | None:
     """Try every direct ``.epub`` / ``.fb2`` link on ``page_html`` before chapter scraping."""
+    get = get or http_get
     for kind, dl_url in _direct_download_urls(page_html, page_url):
         try:
             status, hdrs, data = get(dl_url, headers={"Referer": page_url}, timeout=300)
@@ -236,11 +367,8 @@ def _try_direct_file(
             continue
         if status >= 400 or headers_is_challenge(status, hdrs, data):
             continue
-        try:
-            saved = _save_direct_bytes(kind, data, out_path, title=title, author=author,
-                                       text_length=text_length)
-        except fb2.TrialFragmentError:
-            continue
+        saved = _save_direct_bytes_or_none(kind, data, out_path, title=title, author=author,
+                                           text_length=text_length)
         if saved is not None:
             return saved
     return None
@@ -339,7 +467,7 @@ def _litmarket_reader_data(url: str, get: HttpGet) -> tuple[str, str, list[tuple
     status, rhdrs, dbytes = get(f"https://litmarket.ru/reader/data/{slug}", headers=hdrs)
     _check_access(status, rhdrs, dbytes, "litmarket.ru")
     if status != 200:
-        raise samlib.NoFreeCopy(f"litmarket.ru: reader data HTTP {status} for {slug}")
+        raise _status_error("litmarket.ru", status, f"reader data of {slug}")
     try:
         rdata = json.loads(dbytes)
     except ValueError as e:
@@ -353,7 +481,7 @@ def _litmarket_reader_data(url: str, get: HttpGet) -> tuple[str, str, list[tuple
     status, bhdrs, bbytes = get(f"https://litmarket.ru/reader/blocks/{ebook_id}", headers=hdrs)
     _check_access(status, bhdrs, bbytes, "litmarket.ru")
     if status != 200:
-        raise samlib.NoFreeCopy(f"litmarket.ru: reader blocks HTTP {status} for {ebook_id}")
+        raise _status_error("litmarket.ru", status, f"reader blocks of {ebook_id}")
     try:
         blocks = json.loads(bbytes)
     except ValueError as e:
@@ -370,8 +498,9 @@ def download_litmarket(
     title: str = "",
     author: str = "",
     text_length: int | None = None,
-    get: HttpGet = http_get,
+    get: HttpGet | None = None,
 ) -> Path:
+    get = get or http_get
     book_html = _fetch_text(url, "litmarket.ru", get)
     cand = litmarket.parse_novel(book_html, url)
     book_title = title or cand.title
@@ -408,6 +537,12 @@ def _litnet_is_free(book_html: str) -> bool | None:
     return None
 
 
+def _litnet_text_length(book_html: str) -> int | None:
+    """The book's length in characters as litnet states it (``total_chr_length``), if it does."""
+    n = (litnet.extract_ng_book(book_html) or {}).get("total_chr_length")
+    return int(n) if isinstance(n, (int, float)) and n > 0 else None
+
+
 def _litnet_reader_chapters(reader_html: str) -> list[tuple[str, str]]:
     soup = BeautifulSoup(reader_html, "lxml")
     opts = []
@@ -435,12 +570,16 @@ def download_litnet(
     author: str = "",
     text_length: int | None = None,
     download_fn: Callable | None = None,
-    get: HttpGet = http_get,
+    get: HttpGet | None = None,
+    chapters: int | None = None,
 ) -> Path:
+    """``chapters`` (the count the listing gave) is checked when the reader lists none."""
+    get = get or http_get
     book_html = _fetch_text(url, "litnet.com", get)
     is_free = _litnet_is_free(book_html)
     if is_free is False:
         raise samlib.NoFreeCopy(f"litnet.com: book is paid ({url})")
+    text_length = text_length or _litnet_text_length(book_html)
     cand = litnet.parse_novel(book_html, url)
     book_title = title or cand.title
     book_author = author or (cand.author or "")
@@ -460,24 +599,25 @@ def download_litnet(
     reader_url = f"https://litnet.com/ru/reader/{slug}"
     reader_html = _fetch_text(reader_url, "litnet.com", get)
     ch_opts = _litnet_reader_chapters(reader_html)
-    chapters: list[tuple[str, str]] = []
+    got: list[tuple[str, str]] = []
     if ch_opts:
         for cid, ctitle in ch_opts:
             ch_html = _fetch_text(f"{reader_url}?c={cid}", "litnet.com", get,
                                   headers={"Referer": reader_url})
             text = _litnet_chapter_text(ch_html)
             if text:
-                chapters.append((ctitle, text))
+                got.append((ctitle, text))
     else:
         text = _litnet_chapter_text(reader_html)
         if text:
-            chapters.append((book_title or "Глава 1", text))
-    if not chapters:
+            got.append((book_title or "Глава 1", text))
+    if not got:
         raise samlib.NoFreeCopy(f"litnet.com: no readable free chapters at {reader_url}")
-    total_len = sum(len(body) for _, body in chapters)
+    _check_complete("litnet.com", len(got), len(ch_opts) or chapters, reader_url)
+    total_len = sum(len(body) for _, body in got)
     if text_length and total_len < text_length * samlib.MIN_SIZE_SHARE:
         raise samlib.NoFreeCopy(f"litnet.com: book text looks incomplete ({total_len} chars)")
-    return fb2.build_epub(book_title, book_author, chapters, out_path,
+    return fb2.build_epub(book_title, book_author, got, out_path,
                           language="ru", description=cand.synopsis)
 
 
@@ -497,12 +637,13 @@ def _fanfics_chapter_links(work_html: str, fic_id: str) -> list[tuple[int, str, 
     out: list[tuple[int, str, str]] = []
     for a in soup.select("a[href*='read.php?id=']"):
         href = a.get("href", "")
-        if f"id={fic_id}" not in href:
+        query = parse_qs(urlsplit(href.split("#", 1)[0]).query)
+        if query.get("id") != [fic_id]:   # the whole value: id=12 is not id=123
             continue
-        m = re.search(r"chapter=(\d+)", href)
-        if not m:
+        chapter = (query.get("chapter") or [""])[0]
+        if not chapter.isdigit():
             continue
-        num = int(m.group(1))
+        num = int(chapter)
         if num in seen:
             continue
         seen.add(num)
@@ -532,8 +673,11 @@ def download_fanfics(
     title: str = "",
     author: str = "",
     text_length: int | None = None,
-    get: HttpGet = http_get,
+    get: HttpGet | None = None,
+    chapters: int | None = None,
 ) -> Path:
+    """``chapters`` (the count the listing gave) is checked when the page links none."""
+    get = get or http_get
     work_html = _fetch_text(url, "fanfics.me", get)
     if _fanfics_is_gated(work_html):
         raise BlockedError("fanfics.me: work requires an 18+ logged-in account")
@@ -549,33 +693,40 @@ def download_fanfics(
     if not fic_id:
         raise samlib.NoFreeCopy(f"fanfics.me: cannot parse work id from {url}")
     ch_links = _fanfics_chapter_links(work_html, fic_id)
+    listed = len(ch_links) or chapters
     if not ch_links:
         ch_links = [(0, book_title or "Глава 1", f"https://fanfics.me/read.php?id={fic_id}&chapter=0")]
-    chapters: list[tuple[str, str]] = []
+    got: list[tuple[str, str]] = []
     for _, ctitle, ch_url in ch_links:
         ch_html = _fetch_text(ch_url, "fanfics.me", get, headers={"Referer": url})
         if _fanfics_is_gated(ch_html):
             raise BlockedError("fanfics.me: chapter requires an 18+ logged-in account")
         text = _fanfics_chapter_text(ch_html)
         if text:
-            chapters.append((ctitle, text))
-    if not chapters:
+            got.append((ctitle, text))
+    if not got:
         raise samlib.NoFreeCopy(f"fanfics.me: no readable chapters for {url}")
-    total_len = sum(len(body) for _, body in chapters)
+    _check_complete("fanfics.me", len(got), listed, url)
+    total_len = sum(len(body) for _, body in got)
     if text_length and total_len < text_length * samlib.MIN_SIZE_SHARE:
         raise samlib.NoFreeCopy(f"fanfics.me: book text looks incomplete ({total_len} chars)")
-    return fb2.build_epub(book_title, book_author, chapters, out_path,
+    return fb2.build_epub(book_title, book_author, got, out_path,
                           language="ru", description=cand.synopsis)
 
 
 # --- ficbook.net ------------------------------------------------------------------------------
 
 def _ficbook_numeric_id(page_html: str, url: str) -> str:
-    m = re.search(r"/(?:readfic|fanfic_download)/(\d+)", url)
+    # the whole path segment: '/readfic/01906b5e-6c0e-...' (a newer id) has no numeric id
+    m = re.search(r"/(?:readfic|fanfic_download)/(\d+)(?=[/?#]|$)", url)
     if m:
         return m.group(1)
     m = re.search(r'(?:js-toggle-|fanfic-id["\']?\s*[:=]\s*["\']?)(\d+)', page_html)
     return m.group(1) if m else ""
+
+
+def _ficbook_epub_url(num_id: str) -> str:
+    return f"https://ficbook.net/fanfic_download/{num_id}/epub"
 
 
 def _ficbook_part_links(work_html: str, work_url: str) -> list[tuple[str, str]]:
@@ -607,17 +758,19 @@ def download_ficbook(
     title: str = "",
     author: str = "",
     text_length: int | None = None,
-    get: HttpGet = http_get,
+    get: HttpGet | None = None,
+    chapters: int | None = None,
 ) -> Path:
+    """``chapters`` (the count the listing gave) is checked when the page lists no parts."""
+    get = get or http_get
     # Try direct EPUB immediately if numeric id is already in the URL
     num_id = _ficbook_numeric_id("", url)
     out_path = _out_file(out_dir, author, title or "book")
     if num_id:
-        dl_url = f"https://ficbook.net/fanfic_download/{num_id}/epub"
-        status, hdrs, data = get(dl_url, headers={"Referer": url}, timeout=300)
-        if status == 200 and fb2.is_valid_epub(data):
-            out_path.write_bytes(data)
-            return out_path
+        status, hdrs, data = get(_ficbook_epub_url(num_id), headers={"Referer": url}, timeout=300)
+        if status == 200 and (saved := _save_direct_bytes_or_none(
+                "epub", data, out_path, title=title, author=author, text_length=text_length)):
+            return saved
         _check_access(status, hdrs, data, "ficbook.net")
     work_html = _fetch_text(url, "ficbook.net", get)
     cand = ficbook.parse_novel(work_html, url)
@@ -631,28 +784,32 @@ def download_ficbook(
     if not num_id:
         num_id = _ficbook_numeric_id(work_html, url)
         if num_id:
-            dl_url = f"https://ficbook.net/fanfic_download/{num_id}/epub"
-            status, hdrs, data = get(dl_url, headers={"Referer": url}, timeout=300)
-            if status == 200 and fb2.is_valid_epub(data):
-                out_path.write_bytes(data)
-                return out_path
+            status, hdrs, data = get(_ficbook_epub_url(num_id), headers={"Referer": url}, timeout=300)
+            if status == 200 and (saved := _save_direct_bytes_or_none(
+                    "epub", data, out_path, title=book_title, author=book_author,
+                    text_length=text_length)):
+                return saved
             if hdrs.get("cf-mitigated", "").lower() == "challenge":
                 raise BlockedError("ficbook.net blocked by Cloudflare security challenge")
     parts = _ficbook_part_links(work_html, url)
-    chapters: list[tuple[str, str]] = []
+    got: list[tuple[str, str]] = []
     if parts:
         for ptitle, purl in parts:
             phtml = _fetch_text(purl, "ficbook.net", get, headers={"Referer": url})
             text = _ficbook_part_text(phtml)
             if text:
-                chapters.append((ptitle, text))
+                got.append((ptitle, text))
     else:
         text = _ficbook_part_text(work_html)
         if text:
-            chapters.append((book_title or "Глава 1", text))
-    if not chapters:
+            got.append((book_title or "Глава 1", text))
+    if not got:
         raise samlib.NoFreeCopy(f"ficbook.net: no downloadable EPUB or readable parts for {url}")
-    return fb2.build_epub(book_title, book_author, chapters, out_path,
+    _check_complete("ficbook.net", len(got), len(parts) or chapters, url)
+    total_len = sum(len(body) for _, body in got)
+    if text_length and total_len < text_length * samlib.MIN_SIZE_SHARE:
+        raise samlib.NoFreeCopy(f"ficbook.net: book text looks incomplete ({total_len} chars)")
+    return fb2.build_epub(book_title, book_author, got, out_path,
                           language="ru", description=cand.synopsis)
 
 
@@ -690,8 +847,9 @@ def download_fb2top(
     title: str = "",
     author: str = "",
     text_length: int | None = None,
-    get: HttpGet = http_get,
+    get: HttpGet | None = None,
 ) -> Path:
+    get = get or http_get
     clean_url = url.split("?", 1)[0].rstrip("/")
     book_html = _fetch_text(clean_url, "fb2.top", get)
     soup = BeautifulSoup(book_html, "lxml")
@@ -740,7 +898,7 @@ def download_fb2top(
             if saved is not None:
                 return saved
             raise samlib.NoFreeCopy(f"fb2.top: /api/download/{bid} returned an unusable file")
-        raise samlib.NoFreeCopy(f"fb2.top: /api/download/{bid} returned HTTP {status}")
+        raise _status_error("fb2.top", status, f"/api/download/{bid}")
 
     raise samlib.NoFreeCopy(f"fb2.top: no downloadable file found for {clean_url}")
 
@@ -757,183 +915,163 @@ def _slice(items: list, first: int, last: int) -> list:
     return [c for c in picked if not (c.serial in seen or seen.add(c.serial))]
 
 
+def _picked(n: int, first: int, last: int) -> list[int]:
+    """Indexes (of ``n`` items) of the first ``first`` and the last ``last``, in order, once each."""
+    idx = list(range(min(first, n))) if first > 0 else []
+    if last > 0:
+        idx += range(max(0, n - last), n)
+    return list(dict.fromkeys(idx))
+
+
+def _sample_file(kind: str, data: bytes, first: int, last: int, url: str) -> tuple[NovelInfo, list[Chapter]] | None:
+    """A sample from a downloaded EPUB or FB2, or None when the file gives no text."""
+    try:
+        got = (fb2.extract_epub_chapters(data, first, last, url) if kind == "epub"
+               else fb2.extract_fb2_chapters(data, first, last, url))
+    except fb2.Fb2Error:
+        return None
+    return got if any(c.text.strip() for c in got[1]) else None
+
+
+def _sample_direct(page_html: str, page_url: str, first: int, last: int,
+                   get: HttpGet) -> tuple[NovelInfo, list[Chapter]] | None:
+    """A sample from the first direct EPUB/FB2 link of the page that gives text, else None."""
+    for kind, dl_url in _direct_download_urls(page_html, page_url):
+        try:
+            st, hdrs, data = get(dl_url, headers={"Referer": page_url})
+        except samlib.SamlibError:
+            continue
+        if st == 200 and not headers_is_challenge(st, hdrs, data):
+            got = _sample_file(kind, data, first, last, page_url)
+            if got is not None:
+                return got
+    return None
+
+
 def sample_russian(
     url: str,
     first: int = 3,
     last: int = 1,
-    fallback_sample: Callable = engine.sample,
-    get: HttpGet = http_get,
+    fallback_sample: Callable | None = None,
+    get: HttpGet | None = None,
 ) -> tuple[NovelInfo, list[Chapter]]:
     """Sample ``first`` + ``last`` chapters natively for the 5 new Russian hosts.
 
     Prefers direct EPUB/FB2 download when offered on the page. ``author.today`` and all
-    other hosts pass straight through to ``fallback_sample``.
+    other hosts pass straight through to ``fallback_sample`` (``engine.sample`` when left
+    out). Chapters without text are dropped; when none has any (a page layout the selectors no
+    longer match, a failed fetch) ``EngineError`` is raised: an error to retry, never a sample
+    for the content checks to reject.
     """
     host = host_of(url)
     if host not in RU_DIRECT_HOSTS:
-        return fallback_sample(url, first=first, last=last)
-
+        return (fallback_sample or engine.sample)(url, first=first, last=last)
     try:
-        if host == "litmarket.ru":
-            book_html = _fetch_text(url, host, get)
-            for kind, dl_url in _direct_download_urls(book_html, url):
-                st, hdrs, data = get(dl_url, headers={"Referer": url})
-                if st == 200 and not headers_is_challenge(st, hdrs, data):
-                    try:
-                        return (fb2.extract_epub_chapters(data, first, last, url)
-                                if kind == "epub" else fb2.extract_fb2_chapters(data, first, last, url))
-                    except fb2.Fb2Error:
-                        continue
-            r_title, r_author, raw_chs = _litmarket_reader_data(url, get)
-            chs = [Chapter(i, ct, url, html_lib.escape(cb)) for i, (ct, cb) in enumerate(raw_chs, 1)]
-            return NovelInfo(title=r_title, url=url, authors=r_author, chapter_count=len(chs)), _slice(chs, first, last)
-
-        if host == "litnet.com":
-            slug = _litnet_slug(url)
-            if not slug:
-                raise EngineError(f"litnet.com: cannot parse slug from {url}")
-            reader_url = f"https://litnet.com/ru/reader/{slug}"
-            reader_html = _fetch_text(reader_url, host, get)
-            ch_opts = _litnet_reader_chapters(reader_html)
-            if ch_opts:
-                picked_idx = []
-                if first > 0:
-                    picked_idx.extend(range(min(first, len(ch_opts))))
-                if last > 0:
-                    picked_idx.extend(range(max(0, len(ch_opts) - last), len(ch_opts)))
-                seen_i: set[int] = set()
-                chs = []
-                for idx in picked_idx:
-                    if idx in seen_i:
-                        continue
-                    seen_i.add(idx)
-                    cid, ctitle = ch_opts[idx]
-                    ch_html = _fetch_text(f"{reader_url}?c={cid}", host, get,
-                                          headers={"Referer": reader_url})
-                    text = _litnet_chapter_text(ch_html)
-                    if text:
-                        chs.append(Chapter(idx + 1, ctitle, f"{reader_url}?c={cid}", html_lib.escape(text)))
-                return NovelInfo(title=slug, url=url, chapter_count=len(ch_opts)), chs
-            text = _litnet_chapter_text(reader_html)
-            return NovelInfo(title=slug, url=url, chapter_count=1), [Chapter(1, "Глава 1", reader_url, html_lib.escape(text))]
-
-        if host == "fanfics.me":
-            work_html = _fetch_text(url, host, get)
-            if _fanfics_is_gated(work_html):
-                raise EngineError("fanfics.me: work requires an 18+ logged-in account")
-            for kind, dl_url in _direct_download_urls(work_html, url):
-                st, hdrs, data = get(dl_url, headers={"Referer": url})
-                if st == 200 and not headers_is_challenge(st, hdrs, data):
-                    try:
-                        return (fb2.extract_epub_chapters(data, first, last, url)
-                                if kind == "epub" else fb2.extract_fb2_chapters(data, first, last, url))
-                    except fb2.Fb2Error:
-                        continue
-            fic_id = _fanfics_id(url)
-            ch_links = _fanfics_chapter_links(work_html, fic_id)
-            cand = fanfics.parse_novel(work_html, url)
-            if not ch_links:
-                raise EngineError(f"fanfics.me: no chapters found on {url}")
-            all_idx = []
-            if first > 0:
-                all_idx.extend(range(min(first, len(ch_links))))
-            if last > 0:
-                all_idx.extend(range(max(0, len(ch_links) - last), len(ch_links)))
-            seen_i = set()
-            chs = []
-            for idx in all_idx:
-                if idx in seen_i:
-                    continue
-                seen_i.add(idx)
-                _, ctitle, ch_url = ch_links[idx]
-                ch_html = _fetch_text(ch_url, host, get, headers={"Referer": url})
-                if _fanfics_is_gated(ch_html):
-                    raise EngineError("fanfics.me: chapter requires an 18+ logged-in account")
-                text = _fanfics_chapter_text(ch_html)
-                if text:
-                    chs.append(Chapter(idx + 1, ctitle, ch_url, html_lib.escape(text)))
-            return NovelInfo(title=cand.title, url=url, authors=cand.author or "",
-                             chapter_count=len(ch_links)), chs
-
-        if host == "ficbook.net":
-            num_id = _ficbook_numeric_id("", url)
-            if num_id:
-                st, hdrs, data = get(f"https://ficbook.net/fanfic_download/{num_id}/epub",
-                                     headers={"Referer": url})
-                if st == 200 and fb2.is_valid_epub(data):
-                    return fb2.extract_epub_chapters(data, first, last, url)
-                _check_access(st, hdrs, data, host)
-            work_html = _fetch_text(url, host, get)
-            for kind, dl_url in _direct_download_urls(work_html, url):
-                st, hdrs, data = get(dl_url, headers={"Referer": url})
-                if st == 200 and not headers_is_challenge(st, hdrs, data):
-                    try:
-                        return (fb2.extract_epub_chapters(data, first, last, url)
-                                if kind == "epub" else fb2.extract_fb2_chapters(data, first, last, url))
-                    except fb2.Fb2Error:
-                        continue
-            cand = ficbook.parse_novel(work_html, url)
-            parts = _ficbook_part_links(work_html, url)
-            if not parts:
-                text = _ficbook_part_text(work_html)
-                return NovelInfo(title=cand.title, url=url, authors=cand.author or "",
-                                 chapter_count=1), [Chapter(1, cand.title or "Глава 1", url, html_lib.escape(text))]
-            idxs = []
-            if first > 0:
-                idxs.extend(range(min(first, len(parts))))
-            if last > 0:
-                idxs.extend(range(max(0, len(parts) - last), len(parts)))
-            seen_i = set()
-            chs = []
-            for idx in idxs:
-                if idx in seen_i:
-                    continue
-                seen_i.add(idx)
-                ptitle, purl = parts[idx]
-                phtml = _fetch_text(purl, host, get, headers={"Referer": url})
-                text = _ficbook_part_text(phtml)
-                if text:
-                    chs.append(Chapter(idx + 1, ptitle, purl, html_lib.escape(text)))
-            return NovelInfo(title=cand.title, url=url, authors=cand.author or "",
-                             chapter_count=len(parts)), chs
-
-        if host == "fb2.top":
-            clean_url = url.split("?", 1)[0].rstrip("/")
-            book_html = _fetch_text(clean_url, host, get)
-            for kind, dl_url in _direct_download_urls(book_html, clean_url):
-                st, hdrs, data = get(dl_url, headers={"Referer": clean_url})
-                if st == 200 and not headers_is_challenge(st, hdrs, data):
-                    try:
-                        return (fb2.extract_epub_chapters(data, first, last, clean_url)
-                                if kind == "epub" else fb2.extract_fb2_chapters(data, first, last, clean_url))
-                    except fb2.Fb2Error:
-                        continue
-            cand = fb2top.parse_novel(book_html, clean_url)
-            read_url = f"{clean_url}/read"
-            read_html = _fetch_text(read_url, host, get, headers={"Referer": clean_url})
-            part_urls = _fb2top_read_parts(read_html, clean_url)
-            idxs = []
-            if first > 0:
-                idxs.extend(range(min(first, len(part_urls))))
-            if last > 0:
-                idxs.extend(range(max(0, len(part_urls) - last), len(part_urls)))
-            seen_i = set()
-            chs = []
-            for idx in idxs:
-                if idx in seen_i:
-                    continue
-                seen_i.add(idx)
-                phtml = read_html if idx == 0 else _fetch_text(part_urls[idx], host, get,
-                                                               headers={"Referer": read_url})
-                text = _fb2top_reader_text(phtml)
-                if text:
-                    chs.append(Chapter(idx + 1, f"Часть {idx + 1}", part_urls[idx], html_lib.escape(text)))
-            return NovelInfo(title=cand.title, url=clean_url, authors=cand.author or "",
-                             chapter_count=len(part_urls)), chs
+        info, chs = _sample_native(host, url, first, last, get or http_get)
     except samlib.SamlibError as e:
         raise EngineError(str(e)) from e
+    chs = [c for c in chs if c.text.strip()]
+    if not chs:
+        raise EngineError(f"{host}: no chapter text could be read from {url}")
+    return info, chs
 
-    return fallback_sample(url, first=first, last=last)
+
+def _sample_native(host: str, url: str, first: int, last: int,
+                   get: HttpGet) -> tuple[NovelInfo, list[Chapter]]:
+    if host == "litmarket.ru":
+        book_html = _fetch_text(url, host, get)
+        got = _sample_direct(book_html, url, first, last, get)
+        if got is not None:
+            return got
+        r_title, r_author, raw_chs = _litmarket_reader_data(url, get)
+        chs = [Chapter(i, ct, url, html_lib.escape(cb)) for i, (ct, cb) in enumerate(raw_chs, 1)]
+        return NovelInfo(title=r_title, url=url, authors=r_author, chapter_count=len(chs)), _slice(chs, first, last)
+
+    if host == "litnet.com":
+        slug = _litnet_slug(url)
+        if not slug:
+            raise EngineError(f"litnet.com: cannot parse slug from {url}")
+        reader_url = f"https://litnet.com/ru/reader/{slug}"
+        reader_html = _fetch_text(reader_url, host, get)
+        ch_opts = _litnet_reader_chapters(reader_html)
+        if not ch_opts:
+            text = _litnet_chapter_text(reader_html)
+            return NovelInfo(title=slug, url=url, chapter_count=1), [Chapter(1, "Глава 1", reader_url, html_lib.escape(text))]
+        chs = []
+        for idx in _picked(len(ch_opts), first, last):
+            cid, ctitle = ch_opts[idx]
+            ch_url = f"{reader_url}?c={cid}"
+            text = _litnet_chapter_text(_fetch_text(ch_url, host, get, headers={"Referer": reader_url}))
+            chs.append(Chapter(idx + 1, ctitle, ch_url, html_lib.escape(text)))
+        return NovelInfo(title=slug, url=url, chapter_count=len(ch_opts)), chs
+
+    if host == "fanfics.me":
+        work_html = _fetch_text(url, host, get)
+        if _fanfics_is_gated(work_html):
+            raise EngineError("fanfics.me: work requires an 18+ logged-in account")
+        got = _sample_direct(work_html, url, first, last, get)
+        if got is not None:
+            return got
+        ch_links = _fanfics_chapter_links(work_html, _fanfics_id(url))
+        cand = fanfics.parse_novel(work_html, url)
+        if not ch_links:
+            raise EngineError(f"fanfics.me: no chapters found on {url}")
+        chs = []
+        for idx in _picked(len(ch_links), first, last):
+            _, ctitle, ch_url = ch_links[idx]
+            ch_html = _fetch_text(ch_url, host, get, headers={"Referer": url})
+            if _fanfics_is_gated(ch_html):
+                raise EngineError("fanfics.me: chapter requires an 18+ logged-in account")
+            chs.append(Chapter(idx + 1, ctitle, ch_url, html_lib.escape(_fanfics_chapter_text(ch_html))))
+        return NovelInfo(title=cand.title, url=url, authors=cand.author or "",
+                         chapter_count=len(ch_links)), chs
+
+    if host == "ficbook.net":
+        num_id = _ficbook_numeric_id("", url)
+        if num_id:
+            st, hdrs, data = get(_ficbook_epub_url(num_id), headers={"Referer": url})
+            got = _sample_file("epub", data, first, last, url) if st == 200 else None
+            if got is not None:
+                return got
+            _check_access(st, hdrs, data, host)
+        work_html = _fetch_text(url, host, get)
+        got = _sample_direct(work_html, url, first, last, get)
+        if got is not None:
+            return got
+        cand = ficbook.parse_novel(work_html, url)
+        parts = _ficbook_part_links(work_html, url)
+        if not parts:
+            text = _ficbook_part_text(work_html)
+            return NovelInfo(title=cand.title, url=url, authors=cand.author or "",
+                             chapter_count=1), [Chapter(1, cand.title or "Глава 1", url, html_lib.escape(text))]
+        chs = []
+        for idx in _picked(len(parts), first, last):
+            ptitle, purl = parts[idx]
+            text = _ficbook_part_text(_fetch_text(purl, host, get, headers={"Referer": url}))
+            chs.append(Chapter(idx + 1, ptitle, purl, html_lib.escape(text)))
+        return NovelInfo(title=cand.title, url=url, authors=cand.author or "",
+                         chapter_count=len(parts)), chs
+
+    if host == "fb2.top":
+        clean_url = url.split("?", 1)[0].rstrip("/")
+        book_html = _fetch_text(clean_url, host, get)
+        got = _sample_direct(book_html, clean_url, first, last, get)
+        if got is not None:
+            return got
+        cand = fb2top.parse_novel(book_html, clean_url)
+        read_url = f"{clean_url}/read"
+        read_html = _fetch_text(read_url, host, get, headers={"Referer": clean_url})
+        part_urls = _fb2top_read_parts(read_html, clean_url)
+        chs = []
+        for idx in _picked(len(part_urls), first, last):
+            phtml = read_html if idx == 0 else _fetch_text(part_urls[idx], host, get,
+                                                           headers={"Referer": read_url})
+            chs.append(Chapter(idx + 1, f"Часть {idx + 1}", part_urls[idx],
+                               html_lib.escape(_fb2top_reader_text(phtml))))
+        return NovelInfo(title=cand.title, url=clean_url, authors=cand.author or "",
+                         chapter_count=len(part_urls)), chs
+
+    raise EngineError(f"no native sampler for {host}")
 
 
 # --- cross-site free-copy fallback chain ------------------------------------------------------
@@ -957,7 +1095,7 @@ def _search_litmarket(title: str, author: str, out_dir: Path, text_length: int |
     status, hdrs, body = get(url, headers={"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"})
     _check_access(status, hdrs, body, "litmarket.ru")
     if status != 200:
-        raise samlib.NoFreeCopy(f"litmarket.ru: search HTTP {status}")
+        raise _status_error("litmarket.ru", status, "search")
     try:
         data = json.loads(body)
         html_list = data.get("list") or "" if isinstance(data, dict) else ""
@@ -1009,10 +1147,12 @@ def _search_fb2top(title: str, author: str, out_dir: Path, text_length: int | No
 
 
 def _adapt_samlib_get(get: HttpGet) -> Callable:
+    """``get`` in the shape ``samlib`` takes (body only; an HTTP failure raises). Its requests to
+    samlib.ru are paced by ``http_get`` at samlib's own 1.5 s."""
     def _sget(url: str, headers: dict | None = None, timeout: float = 60) -> bytes:
         status, _, body = get(url, headers=headers, timeout=timeout)
         if status >= 400:
-            raise samlib.SamlibError(f"{url}: HTTP {status}")
+            raise _status_error(host_of(url), status, url)
         return body
     return _sget
 
@@ -1030,7 +1170,9 @@ def fetch_free_epub(
 ) -> Path:
     """Search free Russian mirrors in order for a complete copy of ``row``.
 
-    Raises ``samlib.NoFreeCopy`` with all per-source reasons if none succeed.
+    Raises ``samlib.NoFreeCopy`` with all per-source reasons if every source answered that it
+    has no complete copy; when any of them failed instead (no network, HTTP 429/5xx), a plain
+    ``samlib.SamlibError``, so the book is tried again next run rather than given up on.
     """
     title = row.get("title") or ""
     author = row.get("author") or ""
@@ -1047,12 +1189,13 @@ def fetch_free_epub(
         "fb2top": "fb2.top",
     }
     reasons: list[str] = []
+    failed = False   # a source that could not be read, as opposed to one that has no copy
     for name in (sources or FALLBACK_ORDER):
         if skip_host and host_for_source.get(name) == skip_host:
             continue
         try:
             if name == "samlib":
-                sget = _adapt_samlib_get(get) if get is not None else samlib._get
+                sget = _adapt_samlib_get(getter)
                 length = text_length if text_length is not None else samlib.book_text_length(row["url"], sget)
                 copy = samlib.find_copy(title, author, length, cache_dir, sget)
                 return samlib.download_copy(copy, out, sget)
@@ -1066,8 +1209,14 @@ def fetch_free_epub(
                 return _search_ficbook(title, author, out, text_length, getter)
             if name == "fb2top":
                 return _search_fb2top(title, author, out, text_length, getter)
+        except samlib.NoFreeCopy as e:
+            reasons.append(f"{name}: {e}")
         except samlib.SamlibError as e:
             reasons.append(f"{name}: {e}")
+            failed = True
+    if failed:
+        raise samlib.SamlibError("some free sources could not be read (tried again next run): "
+                                 + "; ".join(reasons))
     raise samlib.NoFreeCopy("; ".join(reasons) or "no free Russian copy found")
 
 
@@ -1079,12 +1228,17 @@ def download_russian(
     cache_dir: Path | None = None,
     get: HttpGet | None = None,
 ) -> Path:
-    """Download a Russian novel row: direct file first, then native reader/lncrawl, then fallbacks."""
-    url = row["url"]
+    """Download a Russian novel row: direct file first, then native reader/lncrawl, then fallbacks.
+
+    The row's ``chapters`` (the count its listing gave) is checked against what the reader pages
+    yield where the site lists no chapters of its own.
+    """
+    url = fetch_url(row)   # a stored row's url has no scheme; relative links need a full one
     host = host_of(url)
     title = row.get("title") or ""
     author = row.get("author") or ""
     getter = get or http_get
+    listed = row.get("chapters")
     cache = cache_dir if cache_dir is not None else Path(cfg.download.library_dir) / "_cache"
     site_cfg = cfg.sites.get(host)
     rate_limit = site_cfg.rate_limit if site_cfg else None
@@ -1110,22 +1264,21 @@ def download_russian(
     if host == "litnet.com":
         try:
             return download_litnet(url, out_dir, title=title, author=author,
-                                   download_fn=download_fn, get=getter)
+                                   download_fn=download_fn, get=getter, chapters=listed)
         except samlib.NoFreeCopy:
             return fetch_free_epub(row, out_dir, cache, download_fn=download_fn, get=getter,
                                    skip_host=host)
 
     if host == "fanfics.me":
-        return download_fanfics(url, out_dir, title=title, author=author, get=getter)
+        return download_fanfics(url, out_dir, title=title, author=author, get=getter, chapters=listed)
 
     if host == "ficbook.net":
-        return download_ficbook(url, out_dir, title=title, author=author, get=getter)
+        return download_ficbook(url, out_dir, title=title, author=author, get=getter, chapters=listed)
 
     if host == "fb2.top":
         return download_fb2top(url, out_dir, title=title, author=author, get=getter)
 
     if host == "samlib.ru":
-        sget = _adapt_samlib_get(get) if get is not None else samlib._get
-        return samlib.fetch_epub(row, out_dir, cache, sget)
+        return samlib.fetch_epub(row, out_dir, cache, _adapt_samlib_get(getter))
 
     return download_fn(fetch_url(row), out_dir, rate_limit=rate_limit)

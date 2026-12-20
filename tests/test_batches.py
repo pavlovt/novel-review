@@ -89,7 +89,7 @@ def test_pipeline_defers_a_borderline_novel_and_keeps_it_a_candidate(tmp_path):
         out = pipeline.review_novel(s, nid, "fantasy", CFG, Reviewer(c, CFG), sample, H, defer=True)
         assert out == "pending" and s.get_novel(nid)["state"] == "candidate"
         assert [x["model"] for x in s.get_scores(nid)] == ["claude-haiku-5-5"]
-        assert s.get_stage(nid, "stage5")["verdict"] == "hold" and "Opus" in s.get_stage(nid, "stage5")["reason"]
+        assert s.get_stage(nid, "stage5")["verdict"] == "hold" and "second-opinion" in s.get_stage(nid, "stage5")["reason"]
         assert s.is_pending(nid) and s.pending_unsubmitted()[nid]
 
 
@@ -137,7 +137,7 @@ def test_run_submits_one_batch_and_a_later_run_applies_the_answer(world):
     assert rv.defer_flags and all(rv.defer_flags)
     assert rv.submitted == [{nid: "prompt for Dragon Throne Saga"}]       # one batch, at the end
     assert s1.quotas["fantasy"] == (1, 2) and s1.pending == {"fantasy": 1}
-    assert "1 waiting for the Opus batch" in s1.text() and "AI tokens: haiku" in s1.text()
+    assert "1 waiting for the second-opinion batch" in s1.text() and "AI tokens: haiku" in s1.text()
     assert world.state.get_novel(nid)["state"] == "candidate" and world.state.is_pending(nid)
 
     rv.answers["batch_1"] = {nid: opus("accept", 8.0)}                     # next day, scheduled run
@@ -208,7 +208,7 @@ def test_books_waiting_for_opus_count_toward_the_quota_so_a_big_job_does_not_ove
     s = w.run({"fantasy": 3}, rv)
     assert len(rv.defer_flags) == 3 and s.pending == {"fantasy": 3}
     assert len(rv.submitted[0]) == 3
-    assert s.quotas["fantasy"] == (0, 3) and "3 waiting for the Opus batch" in s.text()
+    assert s.quotas["fantasy"] == (0, 3) and "3 waiting for the second-opinion batch" in s.text()
     assert runner.missing(w.state, s.run_id) == {"fantasy": 3}     # a top-up run after the batch ends
     w.state.close()
 

@@ -40,6 +40,10 @@ def _int(text: str) -> int | None:
 
 
 def listing_url(base: str, genre: str, page: int) -> str:
+    # Genre mapping is not implemented: only a numeric ficbook tag id selects a tag listing, and
+    # every genre label of the config (none is numeric) maps to the same Originals listing
+    # (``discover`` fetches that page once per call however many genres share it). The tag ids
+    # of the site's genres are not known here, so none is guessed.
     if genre and genre.isdigit():
         return f"{base}/tags/{genre}?p={page}"
     return f"{base}/fanfiction/no_fandom/originals?p={page}"

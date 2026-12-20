@@ -5,9 +5,10 @@
 <h1>Review inbox ({{ inbox|length }})</h1>
 {% include "_langbar.html" %}
 {% include "_batchbar.html" %}
-{% macro shelf_select(form_id) %}
+{# a book goes onto a shelf of its own language: a card offers only those (language=none: all) #}
+{% macro shelf_select(form_id, language=none) %}
 <select name="shelf"{% if form_id %} form="{{ form_id }}"{% endif %}>
-{% for s in shelves %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }})</option>{% endfor %}</select>
+{% for s in shelves if not language or s.language == language %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }})</option>{% endfor %}</select>
 {% endmacro %}
 {% if inbox %}
 <form id="bulk" method="post" action="/inbox/action" class="filters">
@@ -27,7 +28,7 @@
   <br><small>{{ n.file_name }}{% if batch_names.get(n.batch_id) %} &middot; batch: {{ batch_names[n.batch_id] }}{% if not lang and batch_langs.get(n.batch_id) %} ({{ batch_langs[n.batch_id] }}){% endif %}{% endif %}</small>
   <form method="post" action="/inbox/action" class="actions">
     <input type="hidden" name="id" value="{{ n.id }}">
-    {{ shelf_select(none) }}
+    {{ shelf_select(none, n.language) }}
     <button name="action" value="accept">Accept</button>
     <button name="action" value="read">Already read</button>
     <button name="action" value="open">Open</button>

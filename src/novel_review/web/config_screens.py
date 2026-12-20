@@ -9,10 +9,11 @@ from urllib.parse import parse_qs
 import yaml
 from fastapi import FastAPI, Request
 
-from ..adding import queue_url
+from ..adding import adapter_for, queue_url
 from ..config import ConfigError, parse_config
 from ..sources_index import SourceIndex
 from ..state import State
+from .run_screens import configs_by_language
 
 
 def save_config(path: Path, text: str) -> None:
@@ -71,7 +72,10 @@ def register6(app: FastAPI, templates, config_path, db_path, fetch=None) -> None
             ctx["err"] = "enter a full http(s) URL"
             return render(request, "add.html", ctx)
         try:
-            cfg = parse_config(yaml.safe_load(cpath.read_text(encoding="utf-8")))
+            # the config that has an adapter for the URL's site (author.today: config.ru.yaml),
+            # else config.yaml, whose errors are shown as before
+            cfg = next((c for c in configs_by_language(cpath).values() if adapter_for(c, url)), None) \
+                or parse_config(yaml.safe_load(cpath.read_text(encoding="utf-8")))
             with State(db_path) as st:
                 nid, c = queue_url(st, cfg, url, fetch)
         except Exception as e:  # noqa: BLE001 - fetch/lncrawl failures are shown, not raised

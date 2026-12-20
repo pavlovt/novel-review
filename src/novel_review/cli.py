@@ -42,9 +42,13 @@ EXPLICIT = {"adult", "smut", "lolicon", "hentai", "ecchi", "harem", "yaoi", "yur
             "shoujo ai", "erotica", "pornographic", "fetish", "milf", "netorare/ntr", "gore"}
 
 
-def _add_new(config_path: str, labels: list[dict]) -> None:
+def _add_new(config_path: str, labels: list[dict], add: bool = True) -> None:
     """New genres and tags found while browsing become categories of the config."""
     todo = [e["label"] for e in labels if e["label"].lower() not in EXPLICIT]
+    if not add:
+        if todo:
+            print(f"\n{len(todo)} new genres or tags found; run again with --add to add them as categories")
+        return
     added = add_categories(config_path, todo) if todo else []
     if added:
         print(f"\nadded {len(added)} categories from new genres and tags: {', '.join(added)}")
@@ -70,7 +74,7 @@ def cmd_discover(args, cfg) -> int:
                 rating = f"{c.rating}/{c.rating_scale:g} ({c.votes} votes)" if c.rating else "no rating"
                 flag = "ok" if verdict.passed else "reject: " + "; ".join(verdict.reasons)
                 print(f"{c.title} | {rating} | {', '.join(c.genres)} | {c.chapters} ch | {flag}")
-    _add_new(args.config, uncovered_labels(seen, cfg))
+    _add_new(args.config, uncovered_labels(seen, cfg), add=args.add)
     return 0
 
 
@@ -166,14 +170,18 @@ def cmd_serve(args, cfg) -> int:
 
 def cmd_review(args, cfg) -> int:
 
-    from . import pipeline
+    from . import pipeline, runner
+    if args.category not in cfg.categories:
+        print(f"unknown category {args.category!r}; known: {', '.join(cfg.categories)}")
+        return 2
     with State(args.db) as state:
         row = state.find_by_url(normalize_url(args.url))
         if row is None:
             print("unknown URL; queue it first with `novel-review add URL`")
             return 2
+        # the run's sampler: the Russian sites are sampled natively, not through lncrawl
         out = pipeline.review_novel(state, row["id"], args.category, cfg,
-                                    _reviewer(state, cfg))
+                                    _reviewer(state, cfg), sample_fn=runner.sample_novel)
         print(f"{row['title']}: {out} ({state.get_novel(row['id'])['reason']})")
     return 0
 
@@ -226,7 +234,7 @@ def cmd_status(args, cfg) -> int:
     print("novels: " + (", ".join(f"{s} {n}" for s, n in sorted(counts.items())) or "none"))
     print(f"inbox: {counts.get('inbox', 0)} waiting for your review")
     if waiting:
-        print(f"{waiting} borderline novels waiting for the Opus batch review "
+        print(f"{waiting} borderline novels waiting for the second-opinion batch "
               "(applied at the start of the next run)")
     return 0
 
@@ -325,6 +333,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--site")
     d.add_argument("--pages", type=int, default=1)
     d.add_argument("--limit", type=int, default=10)
+    d.add_argument("--add", action="store_true", help="add new genres and tags to the config as categories")
     d.set_defaults(fn=cmd_discover)
     lb = sub.add_parser("labels", help="genres and tags seen on stored novels that no category covers")
     lb.add_argument("--add", action="store_true", help="add them to the config as categories")
