@@ -124,7 +124,7 @@ exclude:
   title_regex: []
   keywords: []                                   # stage 2 on title + synopsis, free
   rules:                                         # stage 2 + 5, checked by AI
-    - "Most of the plot is romance rather than the main genre"
+    - "Most of the plot is romance rather than the main genre. A little romance next to the action, sci-fi or fantasy is fine; reject only when the love story drives most of the plot"
 
 filters:
   min_chapters: 50
