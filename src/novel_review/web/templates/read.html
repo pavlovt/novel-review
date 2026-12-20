@@ -2,6 +2,7 @@
 {% block title %}Already read{% endblock %}
 {% block body %}
 <h1>Already read ({{ books|length }})</h1>
+{% include "_langbar.html" %}
 <p>Books you have read and do not want to read again. They are never downloaded again, and a copy on another site is
 recognised as a duplicate. The file stays in the <code>_read</code> folder of your library.</p>
 <table>

@@ -59,27 +59,39 @@ def _score(state: State, nid: int) -> tuple[float | None, str]:
     return (scores[-1]["total"], scores[-1]["model"]) if scores else (None, "")
 
 
-def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = None) -> dict:
-    """Everything the live view shows, for one run (the latest by default)."""
+def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = None,
+             language: str | None = None, cfgs=()) -> dict:
+    """Everything the live view shows, for one run: the latest by default, or the latest of one
+    `language`. Only books of the run's own language are listed (an English and a Russian run can
+    be going at once, and each has its own queue)."""
+    from . import runner
     if run_id is None:
-        row = state.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 1").fetchone()
-        run_id = row["id"] if row else None
+        for (rid,) in state.db.execute("SELECT id FROM runs ORDER BY id DESC"):
+            if language is None or runner.run_language(state, rid, cfgs) == language:
+                run_id = rid
+                break
     run = state.get_run(run_id) if run_id else None
     out = {"run": run, "quotas": state.quota_status(run_id) if run else {},
            "accepted": [], "rejected": [], "reviewed": 0}
     if not run:
         return out
+    lang = runner.run_language(state, run_id, cfgs)
     novels = state.db.execute(
         "SELECT * FROM novels WHERE state = 'approved' OR (updated >= ? AND state IN "
         "('downloaded','inbox','rejected')) ORDER BY updated", (run["started"],))
     accepted, rejected = [], []
     for r in novels:
         n = dict(r)
+        if runner.novel_language(n, cfgs) != lang:
+            continue
         score, model = _score(state, n["id"])
         item = {"id": n["id"], "title": n["title"], "site": n["site"], "score": score,
                 "model": model, "reason": n["reason"] or "", "state": n["state"],
                 "chapters": n["chapters"], "url": fetch_url(n), "progress": None,
-                "carried": n["updated"] < run["started"]}   # approved by an earlier run, downloaded now
+                "carried": n["updated"] < run["started"],   # approved by an earlier run, downloaded now
+                # accepted, but no free copy exists: the file is yours to fetch
+                "manual": n["state"] == "approved" and not n["file_path"]
+                          and state.get_stage(n["id"], "manual") is not None}
         if n["state"] == "rejected":
             stage = state.db.execute(
                 "SELECT stage FROM stage_results WHERE novel_id=? AND verdict='reject' "
@@ -88,7 +100,9 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
             rejected.append(item)
         else:
             accepted.append(item)
-    waiting = [a for a in accepted if a["state"] == "approved"]
+    # books of earlier runs that wait for you on the manual list are not this run's news: /manual has them
+    accepted = [a for a in accepted if not (a["manual"] and a["carried"])]
+    waiting = [a for a in accepted if a["state"] == "approved" and not a["manual"]]
     found = chapter_progress([a["url"] for a in waiting], lncrawl_db)
     for a in waiting:
         done, total = found.get(a["url"], (0, a["chapters"] or 0))
@@ -121,11 +135,14 @@ def format_report(snap: dict, previous: dict | None = None, elapsed: float = 0.0
     if not run:
         return "no runs yet"
     quotas = ", ".join(f"{c} {g}/{w}" for c, (g, w) in snap["quotas"].items())
-    carried = sum(a["carried"] for a in snap["accepted"])
+    fresh = sum(not a["carried"] for a in snap["accepted"])
+    carried = sum(a["carried"] and not a.get("manual") for a in snap["accepted"])
+    manual = sum(bool(a.get("manual")) for a in snap["accepted"])
     head = (f"{now + ' ' if now else ''}run #{run['id']} {run['status']}, {_since(run['started'])} "
             f"since start | {quotas} | reviewed {snap['reviewed']}: "
-            f"{len(snap['accepted']) - carried} accepted, {len(snap['rejected'])} rejected"
-            + (f" | plus {carried} approved earlier and still waiting" if carried else ""))
+            f"{fresh} accepted, {len(snap['rejected'])} rejected"
+            + (f" | plus {carried} approved earlier and still waiting" if carried else "")
+            + (f" | {manual} on the manual list (no free copy)" if manual else ""))
     lines = [head]
     before = {a["id"]: a["progress"] for a in (previous or {}).get("accepted", []) if a["progress"]}
     if snap["accepted"]:
@@ -135,6 +152,8 @@ def format_report(snap: dict, previous: dict | None = None, elapsed: float = 0.0
         p = a["progress"]
         if a["state"] != "approved":
             status = "in your inbox" if a["state"] == "inbox" else a["state"]
+        elif a.get("manual"):
+            status = "on the manual list: no free copy, fetch it yourself"
         elif p and p["total"] and p["started"]:
             status = (f"downloading {p['done']}/{p['total']} chapters: {p['pct']}% done, "
                       f"{round(100 - p['pct'], 1)}% left")
@@ -146,7 +165,7 @@ def format_report(snap: dict, previous: dict | None = None, elapsed: float = 0.0
             status = "waiting to download"
         lines.append(f"  #{a['id']} {a['title']} [{a['site']}] {score} - {status}"
                      + (" (approved earlier)" if a["carried"] else ""))
-        if a["reason"] and not status.startswith("waiting"):
+        if a["reason"] and not status.startswith(("waiting", "on the manual")):
             lines.append(f"      why: {a['reason'][:160]}")
     if snap["rejected"]:
         lines.append("REJECTED")
@@ -166,7 +185,8 @@ def watch(state_path, every: float = 180.0, out=None, cfg=None) -> int:
         with State(state_path) as st:
             if cfg is not None:
                 runner.recover_interrupted(st, cfg)
-            snap = snapshot(st)
+            cfgs = [cfg] if cfg is not None else []
+            snap = snapshot(st, language=getattr(cfg, "language", None), cfgs=cfgs)
         now = time.monotonic()
         print(format_report(snap, previous, now - last, datetime.now().strftime("%H:%M")), file=out, flush=True)
         previous, last = snap, now

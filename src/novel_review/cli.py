@@ -128,10 +128,14 @@ def cmd_serve(args, cfg) -> int:
     import uvicorn
 
     from . import runner
+    from .config import language_configs
     from .web import create_app
-    if cfg is not None:
-        with State(args.db) as state:
-            runner.recover_interrupted(state, cfg)
+    # every language has its own run lock and its own runs: look after each
+    cfgs = [cfg, *(c for c in language_configs(args.config).values() if c.language != cfg.language)] \
+        if cfg is not None else []
+    with State(args.db) as state:
+        for c in cfgs:
+            runner.recover_interrupted(state, c)
     loopback = args.host in ("127.0.0.1", "localhost", "::1")
     if not loopback:
         print(f"warning: serving on {args.host} with no password; anyone who can reach this "
@@ -151,10 +155,11 @@ def cmd_serve(args, cfg) -> int:
 
     threading.Thread(target=watch_parent, args=(sys.stdin, stop), daemon=True).start()
     server.run()
-    if cfg is not None:
+    if cfgs:
         # A run on a thread of this process dies with it; do not leave its lock and 'running' row.
         with State(args.db) as state:
-            runner.release_on_exit(state, cfg)
+            for c in cfgs:
+                runner.release_on_exit(state, c)
     return 0
 
 
@@ -204,7 +209,9 @@ def cmd_status(args, cfg) -> int:
     from . import runner
     with State(args.db) as state:
         runner.recover_interrupted(state, cfg)
-        row = state.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        # the latest run of this config's language (an English and a Russian run can both exist)
+        row = next(({"id": rid} for (rid,) in state.db.execute("SELECT id FROM runs ORDER BY id DESC")
+                    if runner.run_language(state, rid, [cfg]) == cfg.language), None)
         if row is None:
             print("no runs yet")
         else:
@@ -238,7 +245,8 @@ def cmd_progress(args, cfg) -> int:
     if args.every:
         return progress.watch(args.db, args.every, cfg=cfg)
     with State(args.db) as state:
-        print(progress.format_report(progress.snapshot(state)))
+        print(progress.format_report(progress.snapshot(
+            state, language=getattr(cfg, "language", None), cfgs=[cfg] if cfg else [])))
     return 0
 
 

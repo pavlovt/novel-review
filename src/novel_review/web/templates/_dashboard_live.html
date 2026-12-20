@@ -1,5 +1,6 @@
+{% for g in groups %}{% set live = g.live %}
 {% if live and live.run %}
-<h2>Right now &middot; run #{{ live.run.id }} {{ live.run.status }}</h2>
+<h2>Right now{% if groups|length > 1 %} &middot; {{ g.label }}{% endif %} &middot; run #{{ live.run.id }} {{ live.run.status }}</h2>
 {% set carried = live.accepted|selectattr("carried")|list|length %}
 <p>Reviewed in this run {{ live.reviewed }}: {{ live.accepted|length - carried }} accepted, {{ live.rejected|length }} rejected{% if carried %}; {{ carried }} more approved earlier and still waiting{% endif %}</p>
 {% if live.accepted %}<h3>Accepted</h3>
@@ -7,6 +8,7 @@
 {% for a in live.accepted %}<tr><td><a href="/novel/{{ a.id }}">{{ a.title }}</a>{% if a.carried %} <small>(approved earlier)</small>{% endif %}</td><td>{{ a.site }}</td>
 <td>{% if a.score is not none %}{{ "%.2f"|format(a.score) }}{% else %}&ndash;{% endif %}</td>
 <td>{% if a.state != "approved" %}{{ "in your inbox" if a.state == "inbox" else a.state }}
+{% elif a.manual %}<a href="/manual">manual list</a>: no free copy, fetch it yourself
 {% elif a.progress and a.progress.total and a.progress.started %}<progress max="{{ a.progress.total }}" value="{{ a.progress.done }}"></progress>
 {{ a.progress.done }} / {{ a.progress.total }} chapters &middot; {{ a.progress.pct }}% done, {{ (100 - a.progress.pct)|round(1) }}% left
 {% else %}waiting in the queue{% endif %}</td><td>{{ a.reason }}</td></tr>{% endfor %}</table>{% endif %}
@@ -14,10 +16,10 @@
 <table><tr><th>Book</th><th>Site</th><th>AI score</th><th>Stage</th><th>Why</th></tr>
 {% for r in live.rejected|reverse %}<tr><td><a href="/novel/{{ r.id }}">{{ r.title }}</a></td><td>{{ r.site }}</td>
 <td>{% if r.score is not none %}{{ "%.2f"|format(r.score) }}{% else %}&ndash;{% endif %}</td><td>{{ r.stage }}</td><td>{{ r.reason }}</td></tr>{% endfor %}</table>{% endif %}
-{% endif %}
+{% endif %}{% endfor %}
 <p>Inbox: <a href="/inbox">{{ inbox }} waiting</a></p>
-<h2>Latest run</h2>
-{% if latest %}
+{% for g in groups %}{% set latest = g.latest %}{% set short = g.short %}
+<h2>Latest run{% if groups|length > 1 %} &middot; {{ g.label }}{% endif %}</h2>
 <p>Run #{{ latest.id }} &middot; {{ latest.status }} &middot; started {{ latest.started }}{% if latest.finished %}, finished {{ latest.finished }}{% endif %}</p>
 <ul>{% for cat, q in latest.quotas.items() %}<li>{{ cat }} {{ q[0] }} / {{ q[1] }}</li>{% endfor %}</ul>
 {% if latest.summary %}<pre>{{ latest.summary }}</pre>{% endif %}
@@ -25,7 +27,7 @@
 <form method="post" action="/run/topup"><input type="hidden" name="run_id" value="{{ latest.id }}">
 <button type="submit">Top up ({% for c, n in short.items() %}{{ c }} {{ n }}{% if not loop.last %}, {% endif %}{% endfor %})</button></form>
 {% endif %}
-{% else %}<p>No runs yet. <a href="/run">Start one</a>.</p>{% endif %}
+{% else %}<p>No runs yet. <a href="/run">Start one</a>.</p>{% endfor %}
 <h2>Recent runs</h2>
 <table><tr><th>#</th><th>Status</th><th>Started</th><th>Progress</th></tr>
 {% for r in runs %}<tr><td>{{ r.id }}</td><td>{{ r.status }}</td><td>{{ r.started }}</td>

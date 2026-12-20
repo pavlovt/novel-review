@@ -22,7 +22,7 @@ from .discovery import lncrawl_search
 from .filters import Candidate, bayesian_rating, matching_categories
 from .pipeline import apply_batch_answer, review_novel
 from .sources_index import SourceIndex, default_index_path, host_of
-from .state import State
+from .state import State, _now
 
 BATCH_SIZE = 500   # Opus requests per batch (the API allows far more; prompts are large)
 PAID_HOSTS = {"author.today"}   # reviewed there, but their books are bought, not downloaded: see samlib
@@ -72,42 +72,91 @@ class RunSummary:
         return "\n".join(lines)
 
 
+def lock_file(cfg: Config, language: str | None = None) -> Path:
+    """The run lock of a language. English keeps `_run.lock`; Russian has `_run.ru.lock`. A run
+    only keeps out other runs of its own language, so an English and a Russian run can go together."""
+    lang = language or getattr(cfg, "language", "en")
+    return Path(cfg.download.library_dir) / ("_run.lock" if lang == "en" else f"_run.{lang}.lock")
+
+
+def novel_language(row: dict, cfgs=()) -> str:
+    """The language of a stored novel: that of the config that lists its site, else Russian for the
+    author.today family and English for the rest. (No column: the site tells.)"""
+    host = host_of(row["url"])
+    for c in cfgs:
+        if host in {host_of(h) for h in c.sites}:
+            return getattr(c, "language", "en")
+    return "ru" if host in PAID_HOSTS else "en"
+
+
+def run_language(state: State, run_id: int, cfgs=()) -> str:
+    """The language of a stored run: that of the config which has its categories, else Russian when
+    every category ends in -ru (the naming of config.ru.yaml), else English."""
+    cats = {r[0] for r in state.db.execute("SELECT category FROM run_quotas WHERE run_id=?", (run_id,))}
+    for c in cfgs:
+        if cats and cats <= set(c.categories):
+            return getattr(c, "language", "en")
+    return "ru" if cats and all(c.endswith("-ru") for c in cats) else "en"
+
+
+def _own_running(state: State, cfg: Config) -> list[int]:
+    """Ids of the runs marked 'running' that belong to this config: every category they were
+    started for is one of its own (a run with no category belongs to everyone)."""
+    own = set(cfg.categories)
+    ids = []
+    for (rid,) in state.db.execute("SELECT id FROM runs WHERE status='running'").fetchall():
+        cats = {r[0] for r in state.db.execute("SELECT category FROM run_quotas WHERE run_id=?", (rid,))}
+        if cats <= own:
+            ids.append(rid)
+    return ids
+
+
+def _fail_own_runs(state: State, cfg: Config, summary: str) -> int:
+    """Close the unfinished runs of this config only (the other language may be mid-run)."""
+    ids = _own_running(state, cfg)
+    with state.db:
+        state.db.executemany("UPDATE runs SET finished=?, status='failed', summary=? WHERE id=?",
+                             [(_now(), summary, i) for i in ids])
+    return len(ids)
+
+
 def recover_interrupted(state: State, cfg: Config, lock_path: str | Path | None = None) -> bool:
-    """Close runs still marked 'running' when no live process holds the lock (a crash, a reboot,
-    a killed task). Returns True when it closed any."""
-    lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
+    """Close this config's runs still marked 'running' when no live process holds its lock (a crash,
+    a reboot, a killed task). Returns True when it closed any."""
+    lock = Path(lock_path) if lock_path else lock_file(cfg)
     try:
         if _pid_alive(int(lock.read_text().strip())):
             return False
     except (OSError, ValueError):
         pass  # no lock, or an unreadable one: nothing is running that we can see
-    before = state.db.execute("SELECT COUNT(*) FROM runs WHERE status='running'").fetchone()[0]
-    state.fail_running_runs("interrupted: the run stopped before it finished")
-    return bool(before)
+    return bool(_fail_own_runs(state, cfg, "interrupted: the run stopped before it finished"))
 
 
 def release_on_exit(state: State, cfg: Config, lock_path: str | Path | None = None) -> bool:
     """For a process about to exit: if this process holds the run lock (a run or download on one of
     its threads is about to die with it), close the runs still marked 'running' and drop the lock, so
     a reused pid cannot make the stale lock look alive. A lock held by another process is left alone."""
-    lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
+    lock = Path(lock_path) if lock_path else lock_file(cfg)
     try:
         if int(lock.read_text().strip()) != os.getpid():
             return False
     except (OSError, ValueError):
         return False
-    state.fail_running_runs("interrupted: the run stopped before it finished")
+    _fail_own_runs(state, cfg, "interrupted: the run stopped before it finished")
     lock.unlink(missing_ok=True)
     return True
 
 
 def run_active(cfg: Config, lock_path: str | Path | None = None) -> bool:
-    """True when a live process holds the run lock (so closing the app would kill work)."""
-    lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
-    try:
-        return _pid_alive(int(lock.read_text().strip()))
-    except (OSError, ValueError):
-        return False
+    """True when a live process holds a run lock, of any language (so closing the app would kill work)."""
+    locks = [Path(lock_path)] if lock_path else sorted(Path(cfg.download.library_dir).glob("_run*.lock"))
+    for lock in locks:
+        try:
+            if _pid_alive(int(lock.read_text().strip())):
+                return True
+        except (OSError, ValueError):
+            pass
+    return False
 
 
 def manual_books(state: State) -> list[dict]:
@@ -194,7 +243,9 @@ def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = en
     if row is None:
         raise ValueError(f"no novel with id {nid}")
     try:
-        lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
+        # a book of the paid-site family is downloaded by the Russian side, so it takes that lock
+        lock = Path(lock_path) if lock_path else lock_file(
+            cfg, "ru" if host_of(row["url"]) in PAID_HOSTS else None)
         _acquire(lock)
         try:
             _download(state, cfg, row, download_fn)
@@ -243,11 +294,11 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
     unknown = [c for c in quotas if c not in cfg.categories]
     if unknown:
         raise ValueError(f"unknown categories: {', '.join(unknown)}")
-    lock = Path(lock_path) if lock_path else Path(cfg.download.library_dir) / "_run.lock"
+    lock = Path(lock_path) if lock_path else lock_file(cfg)
     _acquire(lock)
     try:
-        # we hold the lock, so a run still marked 'running' died without finishing
-        state.fail_running_runs("interrupted: the run stopped before it finished")
+        # we hold this language's lock, so a run of it still marked 'running' died without finishing
+        _fail_own_runs(state, cfg, "interrupted: the run stopped before it finished")
         return _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
                     pages, limit, sites, search_fn)
     finally:
@@ -308,9 +359,16 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
 
     gave_up: set[int] = set()   # batch failed for good: not reviewed again before the next run
 
+    def mine(nid: int) -> bool:
+        """A novel of this run's language (batches of the other language are left to its run)."""
+        row = state.get_novel(nid)
+        return row is not None and novel_language(row, [cfg]) == getattr(cfg, "language", "en")
+
     def collect_batches():
         """Apply the Opus answers of finished batches (the previous runs' borderline novels)."""
         for bid in state.batches_in_flight():
+            if not all(mine(n) for n in state.pending_in_batch(bid)):
+                continue                       # another language's batch: its own run applies it
             try:
                 answers = reviewer.collect_batch(bid)
             except AIFatal:
@@ -327,7 +385,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
 
     def submit_batches():
         """Send the borderline novels queued in this run (and earlier failures) to Opus."""
-        waiting = list(state.pending_unsubmitted().items())
+        waiting = [(n, p) for n, p in state.pending_unsubmitted().items() if mine(n)]
         for i in range(0, len(waiting), BATCH_SIZE):
             chunk = dict(waiting[i:i + BATCH_SIZE])
             try:

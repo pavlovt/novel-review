@@ -14,8 +14,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
 
 from .. import library, progress
-from ..config import load_config
+from ..config import language_configs, load_config
 from ..library import LibraryError
+from ..runner import run_language as runner_language
 from ..state import State
 
 log = logging.getLogger(__name__)
@@ -152,7 +153,20 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     def page(request: Request, name: str, ctx: dict):
         q = request.query_params
         return templates.TemplateResponse(request, name, {
-            **ctx, "msg": q.get("msg", ""), "err": q.get("err", "")})
+            "lang": "", **ctx, "msg": q.get("msg", ""), "err": q.get("err", "")})
+
+    def only_lang(request: Request, novels: list[dict]) -> tuple[str, list[dict]]:
+        """(language, novels of that language) for ?lang=en|ru; anything else keeps them all. The
+        language of a book is that of the site it comes from."""
+        lang = request.query_params.get("lang", "")
+        if lang not in ("en", "ru"):
+            return "", novels
+        from .. import runner
+        try:
+            cfgs = list(language_configs(config_path or "config.yaml").values())
+        except Exception:  # noqa: BLE001 - without configs the site names decide
+            cfgs = []
+        return lang, [n for n in novels if runner.novel_language(n, cfgs) == lang]
 
     # dashboard ---------------------------------------------------------------
     def dashboard_ctx() -> dict:
@@ -160,11 +174,24 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             ids = [r[0] for r in st.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 10")]
             runs = [{**st.get_run(i), "quotas": st.quota_status(i)} for i in ids]
             counts = Counter(n["state"] for n in st.all_novels())
+            try:
+                cfgs = list(language_configs(config_path or "config.yaml").values())
+            except Exception:  # noqa: BLE001 - the quota names still tell the language
+                cfgs = []
+            # one block per language that has had a run: an English and a Russian run can go together
+            groups = []
+            for r in runs:
+                lang = runner_language(st, r["id"], cfgs)
+                if any(g["language"] == lang for g in groups):
+                    continue
+                groups.append({"language": lang, "label": {"en": "English", "ru": "Russian"}[lang],
+                               "latest": r, "short": missing(st, r["id"]),
+                               "live": progress.snapshot(st, r["id"], cfgs=cfgs)})
             latest = runs[0] if runs else None
-            short = missing(st, latest["id"]) if latest else None
-            live = progress.snapshot(st) if latest else None
+            first = groups[0] if groups else {}
         return {"latest": latest, "runs": runs, "counts": sorted(counts.items()),
-                "inbox": counts.get("inbox", 0), "short": short, "live": live}
+                "inbox": counts.get("inbox", 0), "short": first.get("short"), "live": first.get("live"),
+                "groups": groups}
 
     @app.get("/dashboard")
     def dashboard(request: Request):
@@ -185,7 +212,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                     last = html
                     yield "event: dashboard\n" + "".join(
                         f"data: {line}\n" for line in html.splitlines()) + "\n"
-                if not ctx["latest"] or ctx["latest"]["status"] != "running":
+                if not any(g["latest"]["status"] == "running" for g in ctx["groups"]):
                     return
                 await asyncio.sleep(poll_seconds)
         return StreamingResponse(stream(), media_type="text/event-stream",
@@ -296,7 +323,9 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     def inbox(request: Request):
         with State(db_path) as st:
             ctx = _inbox_ctx(st)
-        return page(request, "inbox.html", ctx)
+        lang, ctx["inbox"] = only_lang(request, ctx["inbox"])
+        ctx["discarded"] = only_lang(request, ctx["discarded"])[1]
+        return page(request, "inbox.html", {**ctx, "lang": lang})
 
     @app.post("/inbox/action")
     async def inbox_action(request: Request):
@@ -345,7 +374,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             books = [{**n, "score": (st.get_scores(n["id"]) or [None])[-1],
                       "file_name": os.path.basename(n["file_path"] or "")}
                      for n in st.all_novels("read")]
-        return page(request, "read.html", {"books": books})
+        lang, books = only_lang(request, books)
+        return page(request, "read.html", {"books": books, "lang": lang})
 
     @app.get("/inbox/delete-discarded")
     def delete_confirm(request: Request):
@@ -370,9 +400,10 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         with State(db_path) as st:
             shelf_list = st.shelves()
             books = st.all_novels("shelved")
+            lang, books = only_lang(request, books)
             for s in shelf_list:
                 s["books"] = [b for b in books if b["shelf_id"] == s["id"]]
-        return page(request, "shelves.html", {"shelves": shelf_list})
+        return page(request, "shelves.html", {"shelves": shelf_list, "lang": lang})
 
     async def shelf_op(request: Request, fn) -> RedirectResponse:
         form = _form(await request.body())

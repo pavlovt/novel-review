@@ -300,6 +300,22 @@ def load_config(path: str | Path = "config.yaml") -> Config:
         return parse_config(yaml.safe_load(f))
 
 
+def language_configs(path: str | Path = "config.yaml") -> dict[str, Config]:
+    """The configs next to each other by language: the given one, plus `config.<language>.yaml` in
+    its folder (config.ru.yaml). One that cannot be loaded is left out."""
+    path = Path(path)
+    found: dict[str, Config] = {}
+    candidates = [path] + [path.with_name(f"config.{lang}.yaml") for lang in LANGUAGES]
+    for p in candidates:
+        if p.is_file() and (p == path or p.resolve() != path.resolve()):
+            try:
+                c = load_config(p)
+            except (OSError, ConfigError, yaml.YAMLError):
+                continue
+            found.setdefault(c.language, c)
+    return found
+
+
 def add_categories(path: str | Path, labels: list[str]) -> list[str]:
     """Append a category for each genre or tag label (name: its slug, genres: [label]) to the
     categories section of the config file, keeping its comments and line endings. A label whose

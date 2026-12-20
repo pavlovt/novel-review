@@ -103,8 +103,10 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
     def run_active():
         """Whether a run or download is working (the desktop shell asks before closing)."""
         from .. import runner
-        try:
-            return {"active": runner.run_active(load_config(config_path or "config.yaml"))}
+        from ..config import language_configs
+        try:   # a run of any language counts
+            cfgs = language_configs(config_path or "config.yaml").values()
+            return {"active": any(runner.run_active(c) for c in cfgs)}
         except Exception:  # noqa: BLE001 - no usable config means no run can be going
             return {"active": False}
 

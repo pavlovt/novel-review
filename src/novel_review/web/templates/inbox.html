@@ -3,6 +3,7 @@
 {% block title %}Inbox{% endblock %}
 {% block body %}
 <h1>Review inbox ({{ inbox|length }})</h1>
+{% include "_langbar.html" %}
 {% macro shelf_select(form_id) %}
 <select name="shelf"{% if form_id %} form="{{ form_id }}"{% endif %}>
 {% for s in shelves %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}</select>

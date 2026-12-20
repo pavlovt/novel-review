@@ -316,3 +316,93 @@ def test_manual_list_page_and_dismiss(tmp_path):
     with State(env.db) as st:
         assert st.get_novel(nid)["state"] == "rejected" and st.get_novel(other)["state"] == "approved"
     assert "Nothing waits" in env.client.get("/manual").text
+
+
+# --- English and Russian runs side by side -----------------------------------------------------
+
+def test_each_language_has_its_own_lock(tmp_path):
+    en, ru = load_config("config.yaml"), load_config("config.ru.yaml")
+    en.download.library_dir = ru.download.library_dir = str(tmp_path)
+    assert runner.lock_file(en).name == "_run.lock" and runner.lock_file(ru).name == "_run.ru.lock"
+
+
+def test_an_english_run_does_not_stop_or_close_the_russian_one(ru_world):
+    en = load_config("config.yaml")
+    en.download.library_dir = ru_world.cfg.download.library_dir
+    st = ru_world.state
+    en_lock = runner.lock_file(en)
+    en_lock.parent.mkdir(parents=True, exist_ok=True)
+    en_lock.write_text(str(__import__("os").getpid()))          # a live English run holds its lock
+    en_run = st.start_run({"fantasy": 1})                       # ... and is marked as running
+    s = runner.run(st, ru_world.cfg, {"fantasy-ru": 1}, FakeReviewer(), discover_fn=ru_world.discover,
+                   sample_fn=ru_world.sample, hcfg=RU)           # the Russian run takes its own lock
+    assert s.quotas == {"fantasy-ru": (1, 1)}
+    assert st.get_run(en_run)["status"] == "running"             # not 'interrupted' by the Russian run
+    assert en_lock.exists()
+    assert runner.run_active(ru_world.cfg) is True               # the English lock counts for the app
+
+
+def test_recovery_closes_only_the_runs_of_its_own_language(tmp_path):
+    en, ru = load_config("config.yaml"), load_config("config.ru.yaml")
+    en.download.library_dir = ru.download.library_dir = str(tmp_path / "lib")
+    with State(tmp_path / "t.db") as st:
+        a, b = st.start_run({"fantasy": 1}), st.start_run({"fantasy-ru": 1})
+        assert runner.recover_interrupted(st, ru) is True       # no live lock: the Russian run died
+        assert st.get_run(b)["status"] == "failed" and st.get_run(a)["status"] == "running"
+        assert runner.recover_interrupted(st, en) is True
+        assert st.get_run(a)["status"] == "failed"
+
+
+def test_a_novel_belongs_to_the_language_of_its_site(ru_world):
+    st = ru_world.state
+    en_id = st.add_novel(url="https://www.novelcool.com/novel/x.html", title="X", author="A", site="novelcool")
+    ru_id = st.add_novel(url="https://author.today/work/7", title="Y", author="B", site="author.today")
+    cfg = ru_world.cfg
+    assert runner.novel_language(st.get_novel(en_id), [cfg]) == "en"
+    assert runner.novel_language(st.get_novel(ru_id), [cfg]) == "ru"
+
+
+def test_lists_filter_by_language(tmp_path):
+    env = WebEnv(tmp_path)
+    with State(env.db) as st:
+        en = st.add_novel(url="https://www.novelcool.com/novel/x.html", title="English Book", author="A", site="novelcool")
+        ru = st.add_novel(url="https://author.today/work/7", title="Русская Книга", author="Б", site="author.today")
+        for nid in (en, ru):
+            st.set_state(nid, "read", "test")
+    both = env.client.get("/read").text
+    assert "English Book" in both and "Русская Книга" in both and "Language:" in both
+    only_ru = env.client.get("/read?lang=ru").text
+    assert "Русская Книга" in only_ru and "English Book" not in only_ru
+    only_en = env.client.get("/read?lang=en").text
+    assert "English Book" in only_en and "Русская Книга" not in only_en
+    for page in ("/inbox", "/shelves"):
+        assert "Language:" in env.client.get(page + "?lang=ru").text
+
+
+def test_progress_follows_the_language_of_the_run_and_shows_manual_books(tmp_path):
+    from novel_review import progress
+    with State(tmp_path / "t.db") as st:
+        en_run, ru_run = st.start_run({"fantasy": 1}), st.start_run({"fantasy-ru": 1})
+        en_book = st.add_novel(url="https://www.novelcool.com/novel/x.html", title="English Book", author="A",
+                               site="novelcool")
+        ru_book_id = st.add_novel(url="https://author.today/work/7", title="Русская Книга", author="Б",
+                                  site="author.today")
+        for nid in (en_book, ru_book_id):
+            st.set_state(nid, "approved", "ok")
+        st.set_stage(ru_book_id, "manual", "hold", "no free copy")
+        ru = progress.format_report(progress.snapshot(st, ru_run))
+        assert "Русская Книга" in ru and "English Book" not in ru and "manual list" in ru
+        assert "waiting to download" not in ru
+        en = progress.format_report(progress.snapshot(st, en_run))
+        assert "English Book" in en and "Русская Книга" not in en
+        assert progress.snapshot(st, language="en")["run"]["id"] == en_run      # latest of each language
+        assert progress.snapshot(st, language="ru")["run"]["id"] == ru_run
+
+
+def test_dashboard_shows_both_languages_when_both_have_runs(tmp_path):
+    env = WebEnv(tmp_path)
+    with State(env.db) as st:
+        st.start_run({"fantasy": 1})
+        st.start_run({"fantasy-ru": 1})
+    page = env.client.get("/dashboard").text
+    assert "English" in page and "Russian" in page and page.count("Latest run") == 2

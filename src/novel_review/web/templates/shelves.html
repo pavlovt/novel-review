@@ -2,6 +2,7 @@
 {% block title %}Shelves{% endblock %}
 {% block body %}
 <h1>Shelves</h1>
+{% include "_langbar.html" %}
 <form method="post" action="/shelves/create" class="filters">
 <input name="name" placeholder="new shelf name"><button type="submit">Create shelf</button></form>
 {% for s in shelves %}
