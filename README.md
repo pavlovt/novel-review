@@ -4,7 +4,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.17.0). All build phases from the plan are coded and tested
+**Status:** early development (0.17.1). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -68,7 +68,9 @@ rejection chat stay on Claude. If OpenRouter fails on one book, that book is scr
 the key is rejected, the model is gone or the daily free limit is used up, the rest of the run
 uses Haiku. Without the key the whole run uses Haiku and the log says so. Each stage 2 result
 records which model answered, and the run's token line lists the free model next to the Claude
-models. Before trusting a free model, run `novel-review compare-screen` to see how often it agrees
+models. OpenRouter lets an account make only about 50 free-model requests a day; adding 10 credits to the
+account raises that to 1000 a day (the models stay free). Once the daily limit is hit, the rest of
+the run uses Haiku. Before trusting a free model, run `novel-review compare-screen` to see how often it agrees
 with the Haiku screens already stored in your database.
 
 ## Russian books

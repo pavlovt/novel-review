@@ -257,8 +257,9 @@ def cmd_compare_screen(args, cfg) -> int:
     if not os.environ.get(KEY_VAR):
         print(f"set {KEY_VAR} (an OpenRouter key) first")
         return 2
-    reviewer = Reviewer(None, cfg, free_client=OpenRouterClient())
     with State(args.db) as state:
+        reviewer = Reviewer(None, cfg, [(r["scope"], r["text"]) for r in state.rules(active_only=True)],
+                            free_client=OpenRouterClient(cooldown=0))
         pairs = compare_screen.compare(
             state, cfg, lambda t, s, c: reviewer.screen_free(t, s, c, model), args.limit,
             args.category, progress=lambda i, n: print(f"\r{i}/{n} screened", end="", flush=True))

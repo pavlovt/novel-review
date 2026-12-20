@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from .config import Config
 from .filters import Candidate, matching_categories
 from .openrouter import OpenRouterError, OpenRouterUnavailable
+from .runner import novel_language
 from .state import State
 
 
@@ -29,11 +30,22 @@ class Pair:
     problem: str = ""
 
 
+def _current_hits(hits: list[str], rules: list[str]) -> list[str]:
+    """The stored hits that name a rule still in force; a rule you have since dropped is not one."""
+    low = [r.lower().strip() for r in rules]
+    return [h for h in hits if any(h.lower().strip() in r or r in h.lower() for r in low)]
+
+
 def stored_screens(state: State, cfg: Config, limit: int, category: str | None = None
                    ) -> list[tuple[dict, str, dict]]:
-    """(novel row, category, stored screen data) for novels screened by Claude, newest first.
-    Screens made by a free model earlier are left out: they are not the reference."""
-    out = []
+    """(novel row, category, stored screen data) for novels screened by Claude. Rejections are
+    rare (a few in a hundred), so every one of them is taken first and the newest passes fill the
+    rest up to `limit`: the same sample every time, so models can be compared with each other.
+    Screens made by a free model earlier are left out: they are not the reference. A rejection
+    that rested only on a rule you have since removed is left out too, and removed rules are
+    dropped from the other hits, so the reference follows today's rules."""
+    user_rules = [(r["scope"], r["text"]) for r in state.rules(active_only=True)]
+    rejects, passes = [], []
     for nid, rows in sorted(state.stage_rows_by_novel().items(), reverse=True):
         row = next((r for r in rows if r["stage"] == "stage2_ai" and r["verdict"] in ("pass", "reject")
                     and "exclusions_hit" in r["data"]), None)
@@ -42,12 +54,19 @@ def stored_screens(state: State, cfg: Config, limit: int, category: str | None =
         novel = state.get_novel(nid)
         if not novel or not (novel.get("synopsis") or "").strip():
             continue
+        if novel_language(novel, [cfg]) != getattr(cfg, "language", "en"):
+            continue                # the other language's books: this config never screens them
         cats = matching_categories(Candidate.from_row(novel), cfg)
         cat = category if category in cfg.categories else (cats or [next(iter(cfg.categories))])[0]
-        out.append((novel, cat, row["data"]))
-        if len(out) >= limit:
-            break
-    return out
+        data = dict(row["data"])
+        if data["exclusions_hit"]:
+            rules = [*cfg.exclude.rules, *(t for scope, t in user_rules if scope in ("all", cat))]
+            data["exclusions_hit"] = _current_hits(data["exclusions_hit"], rules)
+            if not data["exclusions_hit"]:
+                continue            # it was rejected under a rule that no longer exists
+        (rejects if data["exclusions_hit"] else passes).append((novel, cat, data))
+    rejects = rejects[:limit]
+    return rejects + passes[:max(limit - len(rejects), 0)]
 
 
 def compare(state: State, cfg: Config, screen_free: Callable, limit: int = 50,
@@ -58,7 +77,7 @@ def compare(state: State, cfg: Config, screen_free: Callable, limit: int = 50,
     items = stored_screens(state, cfg, limit, category)
     pairs = []
     for i, (novel, cat, data) in enumerate(items, 1):
-        hits = list(data.get("exclusions_hit") or [])
+        hits = list(data.get("exclusions_hit") or [])      # already limited to current rules
         p = Pair(novel["title"], cat, bool(hits), hits)
         try:
             r = screen_free(novel["title"], novel["synopsis"], cat)

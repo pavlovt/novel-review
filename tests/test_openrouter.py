@@ -29,7 +29,7 @@ class Scripted:
         self.answers, self.bodies = list(answers), []
 
     def __call__(self, url, headers, body, timeout):
-        self.bodies.append(body)
+        self.bodies.append(dict(body))
         return self.answers.pop(0)
 
 
@@ -83,6 +83,28 @@ def test_per_minute_rate_limit_waits_and_retries():
     assert parsed.fits_category and sleeps == [7.0] and len(post.bodies) == 2
 
 
+def test_a_model_that_refuses_response_format_is_asked_again_without_it():
+    c, post, _ = client((400, {}, {"error": {"message": "Provider returned error"}}),
+                        reply(screen_json()), reply(screen_json()))
+    c.parse(MODEL, "s", "u", ScreenResult, 500)
+    assert "response_format" in post.bodies[0] and "response_format" not in post.bodies[1]
+    c.parse(MODEL, "s", "u", ScreenResult, 500)          # remembered: not sent again
+    assert "response_format" not in post.bodies[2]
+
+
+def test_persistent_rate_limit_fails_the_call_and_then_cools_down():
+    limited = (429, {}, {"error": {"message": "Provider returned error"}})
+    now = [0.0]
+    post = Scripted(*[limited] * 4)
+    c = OpenRouterClient("k", post=post, sleep=lambda s: None, clock=lambda: now[0], min_interval=0)
+    with pytest.raises(OpenRouterError) as e:
+        c.parse(MODEL, "s", "u", ScreenResult, 500)
+    assert not isinstance(e.value, OpenRouterUnavailable) and len(post.bodies) == 4
+    with pytest.raises(OpenRouterError):                 # cooling down: no new request
+        c.parse(MODEL, "s", "u", ScreenResult, 500)
+    assert len(post.bodies) == 4
+
+
 def test_daily_cap_ends_the_free_screen_at_once():
     c, post, sleeps = client((429, {}, {"error": {"message": "free-models-per-day limit"}}))
     with pytest.raises(OpenRouterUnavailable):
@@ -103,6 +125,7 @@ def test_calls_are_spaced_to_the_free_rate_limit():
 # the Reviewer ------------------------------------------------------------------------------------
 CFG = load_config("config.yaml")
 CFG.review.free_screen_model = MODEL
+RULE = CFG.exclude.rules[0]
 
 
 class FakeHaiku:
@@ -190,12 +213,12 @@ def test_client_for_needs_the_setting_and_a_key(monkeypatch):
 def test_compare_counts_agreements_and_the_two_kinds_of_miss(tmp_path):
     cat = next(iter(CFG.categories))
     with State(tmp_path / "s.db") as st:
-        for i, hits in enumerate([[], ["rule"], [], ["rule"]], 1):
+        for i, hits in enumerate([[], [RULE], [], [RULE]], 1):
             nid = st.add_novel(url=f"a.com/{i}", site="a.com", title=f"Book {i}",
                                synopsis="A synopsis.", genres=[])
             st.set_stage(nid, "stage2_ai", "reject" if hits else "pass", "r",
                          {"exclusions_hit": hits, "model": "claude-haiku-5-5"})
-        free = {"Book 1": ["rule"], "Book 2": ["rule"], "Book 3": [], "Book 4": []}   # 1 lost, 1 wasted
+        free = {"Book 1": [RULE], "Book 2": [RULE], "Book 3": [], "Book 4": []}   # 1 lost, 1 wasted
 
         def screen(title, synopsis, category):
             return ScreenResult(fits_category=True, exclusions_hit=free[title])
@@ -204,6 +227,17 @@ def test_compare_counts_agreements_and_the_two_kinds_of_miss(tmp_path):
     assert "Same decision on 2/4 (50%)" in text
     assert "(a book Haiku let through would be lost): 1" in text
     assert "(the book goes on to a paid review): 1" in text
+
+
+def test_compare_ignores_rejections_under_rules_that_no_longer_exist(tmp_path):
+    with State(tmp_path / "s.db") as st:
+        for i, hits in enumerate([["Protagonist is a dropped-rule hero"], [RULE], []], 1):
+            nid = st.add_novel(url=f"a.com/{i}", site="a.com", title=f"Book {i}",
+                               synopsis="A synopsis.", genres=[])
+            st.set_stage(nid, "stage2_ai", "reject" if hits else "pass", "r",
+                         {"exclusions_hit": hits, "model": "claude-haiku-5-5"})
+        shown = compare_screen.stored_screens(st, CFG, 10)
+    assert [n["title"] for n, _, _ in shown] == ["Book 2", "Book 3"]      # the stale one is gone
 
 
 def test_compare_skips_screens_a_free_model_made_and_stops_when_unavailable(tmp_path):

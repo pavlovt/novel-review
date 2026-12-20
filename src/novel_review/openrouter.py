@@ -23,7 +23,9 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://openrouter.ai/api/v1"
 KEY_VAR = "OPENROUTER_API_KEY"
 MIN_INTERVAL = 3.2        # free models allow about 20 requests a minute
-MAX_RETRY_WAIT = 30.0     # the longest we sleep on one rate-limit answer
+MAX_RETRY_WAIT = 60.0     # the longest we sleep on one rate-limit answer
+RATE_ROUNDS = 4           # tries on one call while the free provider says "slow down"
+COOLDOWN = 120.0          # after that, calls fail at once for this long instead of waiting again
 ATTEMPTS = 2              # per call: a first try and one retry when the answer is not valid JSON
 
 
@@ -61,11 +63,13 @@ def _urlopen_post(url: str, headers: dict, body: dict, timeout: float) -> tuple[
 class OpenRouterClient:
     def __init__(self, api_key: str | None = None, base_url: str = BASE_URL, timeout: float = 120.0,
                  post=_urlopen_post, sleep=time.sleep, clock=time.monotonic,
-                 min_interval: float = MIN_INTERVAL):
+                 min_interval: float = MIN_INTERVAL, cooldown: float = COOLDOWN):
         self.api_key = api_key or os.environ.get(KEY_VAR, "")
         self.base_url, self.timeout = base_url.rstrip("/"), timeout
         self._post, self._sleep, self._clock = post, sleep, clock
         self._min_interval, self._last = min_interval, None
+        self._cooldown, self._cooldown_until = cooldown, 0.0
+        self._plain_json: set[str] = set()   # models that refused response_format
         self._lock = threading.Lock()
 
     def _throttle(self) -> None:
@@ -80,38 +84,51 @@ class OpenRouterClient:
         """One chat completion, with a short wait and retry on a per-minute rate limit."""
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
                    "X-Title": "novel-review"}
-        for wait_round in range(3):
+        if self._clock() < self._cooldown_until:
+            raise OpenRouterError("the free provider is rate limiting; waiting before trying again")
+        for wait_round in range(RATE_ROUNDS):
             self._throttle()
             status, hdrs, data = self._post(f"{self.base_url}/chat/completions", headers, body,
                                             self.timeout)
             err = data.get("error") if isinstance(data, dict) else None
             msg = (err.get("message") if isinstance(err, dict) else str(err or "")) or ""
+            raw = ((err.get("metadata") or {}).get("raw") if isinstance(err, dict) else "") or ""
+            if raw:
+                msg = f"{msg}: {str(raw)[:200]}"
             if status in (401, 403):
                 raise OpenRouterUnavailable(f"OpenRouter rejected the key ({msg or status})")
             if status == 402:
                 raise OpenRouterUnavailable(f"OpenRouter needs credit for this call ({msg})")
             if status == 404:
                 raise OpenRouterUnavailable(f"OpenRouter has no endpoint for {body['model']} ({msg})")
-            if status == 429:
-                if "per-day" in msg.lower() or "per day" in msg.lower() or wait_round == 2:
-                    raise OpenRouterUnavailable(f"OpenRouter rate limit reached ({msg})")
+            if status == 429 or (status == 200 and err and "rate limit" in msg.lower()):
+                if "per-day" in msg.lower() or "per day" in msg.lower():
+                    raise OpenRouterUnavailable(f"OpenRouter daily limit reached ({msg})")
+                if wait_round == RATE_ROUNDS - 1:
+                    break
                 try:
-                    pause = float({k.lower(): v for k, v in hdrs.items()}.get("retry-after", 10))
+                    pause = float({k.lower(): v for k, v in hdrs.items()}.get("retry-after", 0))
                 except ValueError:
-                    pause = 10.0
-                self._sleep(min(max(pause, 1.0), MAX_RETRY_WAIT))
+                    pause = 0.0
+                self._sleep(min(pause or 15.0 * (wait_round + 1), MAX_RETRY_WAIT))
+                continue
+            if status == 400 and "response_format" in body:
+                # some free models reject response_format: ask in plain words for the JSON instead
+                self._plain_json.add(body["model"])
+                body.pop("response_format")
                 continue
             if status >= 400 or err:
                 raise OpenRouterError(f"OpenRouter error {status}: {msg}")
             return data
-        raise OpenRouterUnavailable("OpenRouter rate limit reached")
+        self._cooldown_until = self._clock() + self._cooldown
+        raise OpenRouterError("OpenRouter is rate limiting this model; will retry shortly")
 
     def parse(self, model: str, system: str, user: str, fmt, max_tokens: int):
         """(parsed `fmt` object, usage with input_tokens / output_tokens). Raises OpenRouterError."""
         schema = json.dumps(fmt.model_json_schema())
         body = {
             "model": model, "max_tokens": max_tokens, "temperature": 0,
-            "response_format": {"type": "json_object"},
+            **({} if model in self._plain_json else {"response_format": {"type": "json_object"}}),
             "messages": [
                 {"role": "system", "content": f"{system}\n\nAnswer with one JSON object and nothing "
                                               f"else, matching this JSON schema:\n{schema}"},
