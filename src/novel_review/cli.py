@@ -229,6 +229,16 @@ def cmd_status(args, cfg) -> int:
     return 0
 
 
+def cmd_progress(args, cfg) -> int:
+    """Current state of the latest run: accepted and rejected books with scores, download progress."""
+    from . import progress
+    if args.every:
+        return progress.watch(args.db, args.every, cfg=cfg)
+    with State(args.db) as state:
+        print(progress.format_report(progress.snapshot(state)))
+    return 0
+
+
 def cmd_import_library(args, cfg) -> int:
     from . import library
     with State(args.db) as state:
@@ -275,6 +285,10 @@ def main(argv: list[str] | None = None) -> int:
     im.set_defaults(fn=cmd_import_library)
     stt = sub.add_parser("status", help="latest run, novels per state and inbox size")
     stt.set_defaults(fn=cmd_status)
+    pg = sub.add_parser("progress", help="the latest run now: accepted and rejected books, scores, download progress")
+    pg.add_argument("--every", type=float, default=0, metavar="SECONDS",
+                    help="repeat every N seconds until the run ends (default: once)")
+    pg.set_defaults(fn=cmd_progress)
     k = sub.add_parser("calibrate", help="compare the AI with your verdicts on a calibration set")
     k.add_argument("file", nargs="?", default="calibration/calibration.yaml")
     k.add_argument("--force", action="store_true", help="re-review entries that already have scores")

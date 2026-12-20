@@ -1,0 +1,168 @@
+"""The current state of a run, read-only: which books were accepted or rejected and why, their AI
+scores, and how far each download has got.
+
+Used by the dashboard (live) and by ``novel-review progress``. It only reads, so it works on a run
+that another process is executing. Download progress comes from lncrawl's own database, which
+lists every chapter of every book it has seen with a done flag.
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+from .dedup import fetch_url
+from .state import State
+
+ACCEPTED = ("approved", "downloaded", "inbox")
+
+
+def lncrawl_db_path() -> Path | None:
+    """lncrawl's sqlite database (NOVEL_REVIEW_LNCRAWL_DB overrides the usual places)."""
+    env = os.environ.get("NOVEL_REVIEW_LNCRAWL_DB")
+    home = Path.home()
+    places = [Path(env)] if env else [
+        Path(os.environ.get("APPDATA", "")) / "lncrawl" / "sqlite.db",
+        home / ".local" / "share" / "lncrawl" / "sqlite.db",
+        home / "Library" / "Application Support" / "lncrawl" / "sqlite.db",
+    ]
+    return next((p for p in places if p.name and p.is_file()), None)
+
+
+def chapter_progress(urls: list[str], db_path: Path | None = None) -> dict[str, tuple[int, int]]:
+    """{url: (chapters done, chapters listed)} for the urls lncrawl knows. Empty when lncrawl's
+    database is missing or busy: progress is then simply not shown."""
+    path = db_path or lncrawl_db_path()
+    if not urls or path is None:
+        return {}
+    try:
+        db = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=3)
+        try:
+            marks = ",".join("?" * len(urls))
+            rows = db.execute(
+                "SELECT n.url, COUNT(c.id), COALESCE(SUM(c.is_done), 0) FROM novels n "
+                f"JOIN chapters c ON c.novel_id = n.id WHERE n.url IN ({marks}) GROUP BY n.id",
+                urls).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return {}
+    return {u: (int(done), int(total)) for u, total, done in rows}
+
+
+def _score(state: State, nid: int) -> tuple[float | None, str]:
+    scores = state.get_scores(nid)
+    return (scores[-1]["total"], scores[-1]["model"]) if scores else (None, "")
+
+
+def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = None) -> dict:
+    """Everything the live view shows, for one run (the latest by default)."""
+    if run_id is None:
+        row = state.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        run_id = row["id"] if row else None
+    run = state.get_run(run_id) if run_id else None
+    out = {"run": run, "quotas": state.quota_status(run_id) if run else {},
+           "accepted": [], "rejected": [], "reviewed": 0}
+    if not run:
+        return out
+    novels = state.db.execute(
+        "SELECT * FROM novels WHERE state = 'approved' OR (updated >= ? AND state IN "
+        "('downloaded','inbox','rejected')) ORDER BY updated", (run["started"],))
+    accepted, rejected = [], []
+    for r in novels:
+        n = dict(r)
+        score, model = _score(state, n["id"])
+        item = {"id": n["id"], "title": n["title"], "site": n["site"], "score": score,
+                "model": model, "reason": n["reason"] or "", "state": n["state"],
+                "chapters": n["chapters"], "url": fetch_url(n), "progress": None}
+        if n["state"] == "rejected":
+            stage = state.db.execute(
+                "SELECT stage FROM stage_results WHERE novel_id=? AND verdict='reject' "
+                "ORDER BY ts DESC LIMIT 1", (n["id"],)).fetchone()
+            item["stage"] = stage["stage"] if stage else ""
+            rejected.append(item)
+        else:
+            accepted.append(item)
+    waiting = [a for a in accepted if a["state"] == "approved"]
+    found = chapter_progress([a["url"] for a in waiting], lncrawl_db)
+    for a in waiting:
+        done, total = found.get(a["url"], (0, a["chapters"] or 0))
+        a["progress"] = {"done": done, "total": total, "started": a["url"] in found,
+                         "pct": round(100 * done / total, 1) if total else 0.0}
+    out.update(accepted=accepted, rejected=rejected, reviewed=len(accepted) + len(rejected))
+    return out
+
+
+# text ---------------------------------------------------------------------------------------------
+
+def _clock(seconds: float) -> str:
+    m = int(seconds // 60)
+    return f"{m // 60}h{m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+def _since(started: str) -> str:
+    try:
+        t = datetime.fromisoformat(started)
+        return _clock((datetime.now(UTC) - t).total_seconds())
+    except ValueError:
+        return "?"
+
+
+def format_report(snap: dict, previous: dict | None = None, elapsed: float = 0.0, now: str = "") -> str:
+    """The report as text. `previous` (the snapshot `elapsed` seconds ago) gives speed and time left."""
+    run = snap["run"]
+    if not run:
+        return "no runs yet"
+    quotas = ", ".join(f"{c} {g}/{w}" for c, (g, w) in snap["quotas"].items())
+    head = (f"{now + ' ' if now else ''}run #{run['id']} {run['status']}, {_since(run['started'])} "
+            f"since start | {quotas} | reviewed {snap['reviewed']}: "
+            f"{len(snap['accepted'])} accepted, {len(snap['rejected'])} rejected")
+    lines = [head]
+    before = {a["id"]: a["progress"] for a in (previous or {}).get("accepted", []) if a["progress"]}
+    if snap["accepted"]:
+        lines.append("ACCEPTED")
+    for a in snap["accepted"]:
+        score = f"score {a['score']:.2f} ({a['model'].replace('claude-', '')})" if a["score"] is not None else "no score"
+        p = a["progress"]
+        if a["state"] != "approved":
+            status = "in your inbox" if a["state"] == "inbox" else a["state"]
+        elif p and p["total"]:
+            status = (f"downloading {p['done']}/{p['total']} chapters: {p['pct']}% done, "
+                      f"{round(100 - p['pct'], 1)}% left")
+            old = before.get(a["id"])
+            if old and elapsed > 0 and p["done"] > old["done"]:
+                speed = (p["done"] - old["done"]) / elapsed
+                status += f" | {speed:.1f} ch/s, about {_clock((p['total'] - p['done']) / speed)} to go"
+        else:
+            status = "waiting to download"
+        lines.append(f"  #{a['id']} {a['title']} [{a['site']}] {score} - {status}")
+        if a["reason"]:
+            lines.append(f"      why: {a['reason'][:160]}")
+    if snap["rejected"]:
+        lines.append("REJECTED")
+    for r in snap["rejected"]:
+        score = f"score {r['score']:.2f}" if r["score"] is not None else "no score"
+        lines.append(f"  #{r['id']} {r['title']} [{r['site']}] {score} - {r.get('stage', '')}: "
+                     f"{r['reason'][:160]}")
+    return "\n".join(lines)
+
+
+def watch(state_path, every: float = 180.0, out=None, cfg=None) -> int:
+    """Print the report now and then every `every` seconds until the run ends."""
+    from . import runner
+    out = out or sys.stdout
+    previous, last = None, time.monotonic()
+    while True:
+        with State(state_path) as st:
+            if cfg is not None:
+                runner.recover_interrupted(st, cfg)
+            snap = snapshot(st)
+        now = time.monotonic()
+        print(format_report(snap, previous, now - last, datetime.now().strftime("%H:%M")), file=out, flush=True)
+        previous, last = snap, now
+        if not snap["run"] or snap["run"]["status"] != "running":
+            return 0
+        time.sleep(every)

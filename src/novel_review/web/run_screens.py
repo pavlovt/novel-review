@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlencode
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
 
-from .. import library
+from .. import library, progress
 from ..config import load_config
 from ..library import LibraryError
 from ..state import State
@@ -139,8 +139,9 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             counts = Counter(n["state"] for n in st.all_novels())
             latest = runs[0] if runs else None
             short = missing(st, latest["id"]) if latest else None
+            live = progress.snapshot(st) if latest else None
         return {"latest": latest, "runs": runs, "counts": sorted(counts.items()),
-                "inbox": counts.get("inbox", 0), "short": short}
+                "inbox": counts.get("inbox", 0), "short": short, "live": live}
 
     @app.get("/dashboard")
     def dashboard(request: Request):

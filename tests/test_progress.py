@@ -1,0 +1,83 @@
+"""The live view of a run: accepted and rejected books with scores, and download progress."""
+import sqlite3
+
+from fastapi.testclient import TestClient
+
+from novel_review import progress
+from novel_review.state import State
+from novel_review.web.app import create_app
+
+
+def lncrawl_db(path, url, done, total):
+    db = sqlite3.connect(path)
+    db.executescript("CREATE TABLE novels (id TEXT, url TEXT); "
+                     "CREATE TABLE chapters (id INTEGER, novel_id TEXT, is_done INTEGER);")
+    db.execute("INSERT INTO novels VALUES ('n1', ?)", (url,))
+    db.executemany("INSERT INTO chapters VALUES (?, 'n1', ?)", [(i, int(i < done)) for i in range(total)])
+    db.commit()
+    db.close()
+    return path
+
+
+def novel(st, title, site="novelfull.com", chapters=200):
+    return st.add_novel(url=f"https://{site}/{title.lower().replace(' ', '-')}", site=site, title=title,
+                        chapters=chapters)
+
+
+def two_books(tmp_path):
+    st = State(tmp_path / "s.db")
+    st.start_run({"fantasy": 3})
+    good, bad = novel(st, "Good Book"), novel(st, "Bad Book")
+    st.add_score(good, "claude-haiku-5-5", {}, 6.3, "solid")
+    st.set_state(good, "approved", "AI 6.3")
+    st.add_score(bad, "claude-haiku-5-5", {}, 2.5, "weak prose")
+    st.set_stage(bad, "stage5", "reject", "AI 2.5 below 4.0")
+    st.set_state(bad, "rejected", "AI 2.5 below 4.0")
+    return st, good, bad
+
+
+def test_snapshot_lists_accepted_and_rejected_with_scores_and_progress(tmp_path):
+    st, good, _bad = two_books(tmp_path)
+    url = st.get_novel(good)["url"]
+    snap = progress.snapshot(st, lncrawl_db=lncrawl_db(tmp_path / "l.db", url, 50, 200))
+    [a], [r] = snap["accepted"], snap["rejected"]
+    assert (a["title"], a["score"], a["progress"]["pct"]) == ("Good Book", 6.3, 25.0)
+    assert (a["progress"]["done"], a["progress"]["total"]) == (50, 200)
+    assert (r["title"], r["score"], r["stage"], r["reason"]) == ("Bad Book", 2.5, "stage5", "AI 2.5 below 4.0")
+    text = progress.format_report(snap)
+    assert "25.0% done, 75.0% left" in text and "score 6.30" in text
+    assert "REJECTED" in text and "stage5: AI 2.5 below 4.0" in text and "1 accepted, 1 rejected" in text
+    st.close()
+
+
+def test_speed_and_time_left_come_from_two_snapshots(tmp_path):
+    st, good, _ = two_books(tmp_path)
+    url = st.get_novel(good)["url"]
+    before = progress.snapshot(st, lncrawl_db=lncrawl_db(tmp_path / "a.db", url, 50, 200))
+    after = progress.snapshot(st, lncrawl_db=lncrawl_db(tmp_path / "b.db", url, 110, 200))
+    assert "0.3 ch/s, about 4m to go" in progress.format_report(after, before, elapsed=180)
+    st.close()
+
+
+def test_without_lncrawl_the_book_is_waiting_not_a_crash(tmp_path):
+    st, _good, _ = two_books(tmp_path)
+    snap = progress.snapshot(st, lncrawl_db=tmp_path / "missing.db")
+    assert snap["accepted"][0]["progress"] == {"done": 0, "total": 200, "started": False, "pct": 0.0}
+    assert progress.chapter_progress(["x"], tmp_path / "missing.db") == {}
+    st.close()
+
+
+def test_a_finished_book_is_shown_as_in_the_inbox(tmp_path):
+    st, good, _ = two_books(tmp_path)
+    st.set_state(good, "inbox", "AI 6.3")
+    assert "in your inbox" in progress.format_report(progress.snapshot(st))
+    st.close()
+
+
+def test_dashboard_shows_the_live_state(tmp_path):
+    st, _good, _ = two_books(tmp_path)
+    st.close()
+    c = TestClient(create_app(tmp_path / "s.db", tmp_path / "config.yaml", missing=lambda s, r: None))
+    page = c.get("/dashboard").text
+    assert "Right now" in page and "Good Book" in page and "Bad Book" in page and "6.30" in page
+    assert "AI 2.5 below 4.0" in page and "stage5" in page

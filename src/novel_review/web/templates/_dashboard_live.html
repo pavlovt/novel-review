@@ -1,3 +1,19 @@
+{% if live and live.run %}
+<h2>Right now &middot; run #{{ live.run.id }} {{ live.run.status }}</h2>
+<p>Reviewed {{ live.reviewed }}: {{ live.accepted|length }} accepted, {{ live.rejected|length }} rejected</p>
+{% if live.accepted %}<h3>Accepted</h3>
+<table><tr><th>Book</th><th>Site</th><th>AI score</th><th>Download</th><th>Why</th></tr>
+{% for a in live.accepted %}<tr><td><a href="/novel/{{ a.id }}">{{ a.title }}</a></td><td>{{ a.site }}</td>
+<td>{% if a.score is not none %}{{ "%.2f"|format(a.score) }}{% else %}&ndash;{% endif %}</td>
+<td>{% if a.state != "approved" %}{{ "in your inbox" if a.state == "inbox" else a.state }}
+{% elif a.progress and a.progress.total %}<progress max="{{ a.progress.total }}" value="{{ a.progress.done }}"></progress>
+{{ a.progress.done }} / {{ a.progress.total }} chapters &middot; {{ a.progress.pct }}% done, {{ (100 - a.progress.pct)|round(1) }}% left
+{% else %}waiting to download{% endif %}</td><td>{{ a.reason }}</td></tr>{% endfor %}</table>{% endif %}
+{% if live.rejected %}<h3>Rejected</h3>
+<table><tr><th>Book</th><th>Site</th><th>AI score</th><th>Stage</th><th>Why</th></tr>
+{% for r in live.rejected|reverse %}<tr><td><a href="/novel/{{ r.id }}">{{ r.title }}</a></td><td>{{ r.site }}</td>
+<td>{% if r.score is not none %}{{ "%.2f"|format(r.score) }}{% else %}&ndash;{% endif %}</td><td>{{ r.stage }}</td><td>{{ r.reason }}</td></tr>{% endfor %}</table>{% endif %}
+{% endif %}
 <p>Inbox: <a href="/inbox">{{ inbox }} waiting</a></p>
 <h2>Latest run</h2>
 {% if latest %}
