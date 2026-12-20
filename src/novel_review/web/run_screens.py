@@ -182,8 +182,12 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         """(batch id or 0, the batches that have books in `novels`, novels of the chosen batch) for
         ?batch=ID. Books are kept per batch, so this is how you read one batch at a time."""
         counts = Counter(n.get("batch_id") for n in novels)
-        bar = [{"id": b["id"], "name": b["folder"], "n": counts[b["id"]], "language": b["language"]}
-               for b in st.batches(lang or None) if counts.get(b["id"])]
+        # Only the chosen language's batches. Under "All" the languages' batches can share a name
+        # (each has its own "legacy"), so the language goes in front to tell them apart.
+        bar = [{"id": b["id"], "name": b["folder"] if lang else f"{b['language']}: {b['folder']}",
+                "n": counts[b["id"]], "language": b["language"]}
+               for b in st.batches(lang or None) if counts.get(b["id"])
+               and (not lang or b["language"] == lang)]
         chosen = _int(request.query_params.get("batch", "")) or 0
         if chosen and chosen not in {b["id"] for b in bar}:
             chosen = 0
@@ -356,8 +360,9 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             if chosen:
                 ctx["discarded"] = [n for n in ctx["discarded"] if n.get("batch_id") == chosen]
             names = batch_names(st)
+            langs = {b["id"]: b["language"] for b in st.batches()}
         return page(request, "inbox.html", {**ctx, "lang": lang, "batches": bar, "batch": chosen,
-                                            "batch_names": names})
+                                            "batch_names": names, "batch_langs": langs})
 
     @app.post("/inbox/action")
     async def inbox_action(request: Request):
@@ -396,7 +401,9 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         except LibraryError as e:
             errors.append(str(e))
         back = _one(form, "next")
-        back = back if back in ("/inbox", "/shelves", "/read") else "/inbox"
+        if not (back in ("/inbox", "/shelves", "/read")
+                or (back.startswith("/novel/") and back[len("/novel/"):].isascii() and back[len("/novel/"):].isdigit())):
+            back = "/inbox"
         label = {"read": "marked as read", "unread": "taken off the read list"}.get(act, act)
         return _back(back, msg=f"{label}: {done} done" if done else "", err="; ".join(errors))
 

@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from ..config import load_config
+from ..config import language_configs, load_config
 from ..filters import Candidate, matching_categories
 from ..state import State
 from .run_screens import pipeline_stages
@@ -164,7 +164,16 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
                    "stages": pipeline_stages(st, novel),
                    "other_stages": _other_stages(st, novel_id),
                    "scores": st.get_scores(novel_id), "decisions": st.decisions(novel_id),
-                   "samples": st.samples(novel_id)}
+                   "samples": st.samples(novel_id), "shelves": [], "batch": None}
+            if novel["state"] in ("inbox", "shelved"):
+                from .. import runner
+                try:
+                    cfgs = list(language_configs(config_path or "config.yaml").values())
+                except Exception:  # noqa: BLE001 - without configs the site names decide
+                    cfgs = []
+                # a book goes onto a shelf of its own language
+                ctx["shelves"] = st.shelves(runner.novel_language(novel, cfgs))
+            ctx["batch"] = st.get_batch(novel.get("batch_id"))
         return templates.TemplateResponse(request, "detail.html", ctx)
 
     @app.post("/novel/{novel_id}/action")

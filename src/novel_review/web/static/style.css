@@ -18,6 +18,7 @@ form.filters select, form.filters input, form.filters button,
 .err { background: #f0cccc; color: #4a1c1c; padding: .3rem .6rem; }
 .card { border: 1px solid var(--pico-muted-border-color); padding: .5rem; margin-bottom: .5rem; overflow: auto; }
 .card .cover { float: left; height: 7rem; margin-right: .75rem; border-radius: .2rem; }
+.cover-large { float: right; max-height: 20rem; max-width: 35%; margin: 0 0 .75rem 1rem; border-radius: .25rem; }
 .pair { display: flex; gap: 1rem; }
 .pair > div { flex: 1; border: 1px solid var(--pico-muted-border-color); padding: .5rem; }
 svg.plot { width: 100%; max-width: 45rem; }

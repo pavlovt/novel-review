@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "novel-review"
-version = "0.19.0"
+version = "0.20.0"
 description = "Finds novels matching chosen categories, judges quality with AI before downloading, and saves the good ones as EPUB"
 readme = "README.md"
 license = "MIT"

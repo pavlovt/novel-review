@@ -89,3 +89,47 @@ def test_next_page_is_limited_to_our_own_pages(env):
     r = env.client.post("/inbox/action", content=f"action=read&id={nid}&next=https://evil.example/",
                         headers={"content-type": "application/x-www-form-urlencoded"}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("/inbox")
+
+
+def test_detail_page_has_the_inbox_buttons_and_returns_to_itself(env):
+    with State(env.db) as st:
+        nid, f = env.inbox_book(st, title="Detail Tale")
+    env.post("/shelves/create", name="Fav")
+    page = env.client.get(f"/novel/{nid}").text
+    for value in ("accept", "read", "open", "discard"):
+        assert f'name="action" value="{value}"' in page
+    assert f"/novel/{nid}/reject" in page and f'name="next" value="/novel/{nid}"' in page
+    with State(env.db) as st:
+        sid = st.shelves()[0]["id"]
+    r = env.post("/inbox/action", action="accept", id=nid, shelf=sid, next=f"/novel/{nid}")
+    assert r.url.path == f"/novel/{nid}" and "shelved" in r.text
+    r = env.post("/inbox/action", action="read", id=nid, next=f"/novel/{nid}")
+    assert r.url.path == f"/novel/{nid}" and 'value="unread"' in r.text
+    r = env.client.post("/inbox/action", content=f"action=read&id={nid}&next=/novel/x",
+                        headers={"content-type": "application/x-www-form-urlencoded"}, follow_redirects=False)
+    assert r.headers["location"].startswith("/inbox")
+
+
+def test_batch_bar_shows_only_the_chosen_languages_batches(env):
+    with State(env.db) as st:
+        en, _ = env.inbox_book(st, title="English Tale")
+        ru = st.add_novel(url="https://author.today/work/1", site="author.today", title="Русская книга")
+        st.set_state(ru, "inbox")
+        b_en = st.add_batch("en", "legacy", "legacy")
+        b_ru = st.add_batch("ru", "legacy", "legacy")
+        st.set_novel_batch(en, b_en)
+        st.set_novel_batch(ru, b_ru)
+    both = env.client.get("/inbox").text
+    assert "en: legacy (1)" in both and "ru: legacy (1)" in both
+    only_en = env.client.get("/inbox?lang=en").text
+    assert "legacy (1)" in only_en and "ru: legacy" not in only_en and f"batch={b_ru}" not in only_en
+    only_ru = env.client.get("/inbox?lang=ru").text
+    assert f"batch={b_en}" not in only_ru and "English Tale" not in only_ru
+
+
+def test_detail_page_shows_the_cover_of_a_downloaded_book(env):
+    with State(env.db) as st:
+        nid, _ = env.inbox_book(st, title="Covered")
+        cand = st.add_novel(url="https://x.com/9", site="x.com", title="No File")
+    assert f'src="/cover/{nid}"' in env.client.get(f"/novel/{nid}").text
+    assert "/cover/" not in env.client.get(f"/novel/{cand}").text

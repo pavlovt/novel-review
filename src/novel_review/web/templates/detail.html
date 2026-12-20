@@ -12,6 +12,30 @@
   </form>
 {% endfor %}
 </div>
+{% if novel.state in ("inbox", "shelved", "discarded", "read") and novel.file_path %}
+{# the same buttons the inbox (and shelves, read list) show, here for this one book #}
+<form method="post" action="/inbox/action" class="actions">
+  <input type="hidden" name="id" value="{{ novel.id }}">
+  <input type="hidden" name="next" value="/novel/{{ novel.id }}">
+  {% if novel.state == "inbox" %}
+  <select name="shelf">{% for s in shelves %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }})</option>{% endfor %}</select>
+  <button name="action" value="accept">Accept</button>
+  <button name="action" value="read">Already read</button>
+  <button name="action" value="open">Open</button>
+  <button name="action" value="discard">Discard (no reason)</button>
+  <a role="button" class="secondary" href="/novel/{{ novel.id }}/reject">Reject&hellip;</a>
+  {% elif novel.state == "shelved" %}
+  <button name="action" value="open">Open</button>
+  <button name="action" value="read">Already read</button>
+  {% elif novel.state == "read" %}
+  <button name="action" value="open">Open</button>
+  <button name="action" value="unread">Back to inbox</button>
+  {% else %}
+  <button name="action" value="undo">Undo</button>
+  {% endif %}
+</form>
+{% endif %}
+{% if novel.file_path %}<img class="cover-large" src="/cover/{{ novel.id }}" alt="Cover" onerror="this.remove()">{% endif %}
 <h2>Metadata</h2>
 <dl>
   <dt>Site</dt><dd>{{ novel.site }}</dd>
