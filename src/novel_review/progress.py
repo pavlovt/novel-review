@@ -18,6 +18,7 @@ from .dedup import fetch_url
 from .state import State
 
 ACCEPTED = ("approved", "downloaded", "inbox")
+SAMPLE_CHAPTERS = 4   # the review's sample (3 first, 1 recent) is cached by lncrawl: not yet a download
 
 
 def lncrawl_db_path() -> Path | None:
@@ -77,7 +78,8 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
         score, model = _score(state, n["id"])
         item = {"id": n["id"], "title": n["title"], "site": n["site"], "score": score,
                 "model": model, "reason": n["reason"] or "", "state": n["state"],
-                "chapters": n["chapters"], "url": fetch_url(n), "progress": None}
+                "chapters": n["chapters"], "url": fetch_url(n), "progress": None,
+                "carried": n["updated"] < run["started"]}   # approved by an earlier run, downloaded now
         if n["state"] == "rejected":
             stage = state.db.execute(
                 "SELECT stage FROM stage_results WHERE novel_id=? AND verdict='reject' "
@@ -90,9 +92,11 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
     found = chapter_progress([a["url"] for a in waiting], lncrawl_db)
     for a in waiting:
         done, total = found.get(a["url"], (0, a["chapters"] or 0))
-        a["progress"] = {"done": done, "total": total, "started": a["url"] in found,
+        a["progress"] = {"done": done, "total": total,
+                         "started": a["url"] in found and done > SAMPLE_CHAPTERS,
                          "pct": round(100 * done / total, 1) if total else 0.0}
-    out.update(accepted=accepted, rejected=rejected, reviewed=len(accepted) + len(rejected))
+    out.update(accepted=accepted, rejected=rejected,
+               reviewed=sum(not a["carried"] for a in accepted) + len(rejected))
     return out
 
 
@@ -117,9 +121,11 @@ def format_report(snap: dict, previous: dict | None = None, elapsed: float = 0.0
     if not run:
         return "no runs yet"
     quotas = ", ".join(f"{c} {g}/{w}" for c, (g, w) in snap["quotas"].items())
+    carried = sum(a["carried"] for a in snap["accepted"])
     head = (f"{now + ' ' if now else ''}run #{run['id']} {run['status']}, {_since(run['started'])} "
             f"since start | {quotas} | reviewed {snap['reviewed']}: "
-            f"{len(snap['accepted'])} accepted, {len(snap['rejected'])} rejected")
+            f"{len(snap['accepted']) - carried} accepted, {len(snap['rejected'])} rejected"
+            + (f" | plus {carried} approved earlier and still waiting" if carried else ""))
     lines = [head]
     before = {a["id"]: a["progress"] for a in (previous or {}).get("accepted", []) if a["progress"]}
     if snap["accepted"]:
@@ -129,7 +135,7 @@ def format_report(snap: dict, previous: dict | None = None, elapsed: float = 0.0
         p = a["progress"]
         if a["state"] != "approved":
             status = "in your inbox" if a["state"] == "inbox" else a["state"]
-        elif p and p["total"]:
+        elif p and p["total"] and p["started"]:
             status = (f"downloading {p['done']}/{p['total']} chapters: {p['pct']}% done, "
                       f"{round(100 - p['pct'], 1)}% left")
             old = before.get(a["id"])
@@ -138,8 +144,9 @@ def format_report(snap: dict, previous: dict | None = None, elapsed: float = 0.0
                 status += f" | {speed:.1f} ch/s, about {_clock((p['total'] - p['done']) / speed)} to go"
         else:
             status = "waiting to download"
-        lines.append(f"  #{a['id']} {a['title']} [{a['site']}] {score} - {status}")
-        if a["reason"]:
+        lines.append(f"  #{a['id']} {a['title']} [{a['site']}] {score} - {status}"
+                     + (" (approved earlier)" if a["carried"] else ""))
+        if a["reason"] and not status.startswith("waiting"):
             lines.append(f"      why: {a['reason'][:160]}")
     if snap["rejected"]:
         lines.append("REJECTED")

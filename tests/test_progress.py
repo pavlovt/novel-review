@@ -81,3 +81,21 @@ def test_dashboard_shows_the_live_state(tmp_path):
     page = c.get("/dashboard").text
     assert "Right now" in page and "Good Book" in page and "Bad Book" in page and "6.30" in page
     assert "AI 2.5 below 4.0" in page and "stage5" in page
+
+
+def test_books_approved_by_an_earlier_run_are_not_counted_as_reviewed_now(tmp_path):
+    st = State(tmp_path / "s.db")
+    old = novel(st, "Left Over")
+    st.set_state(old, "approved", "AI 5.0")
+    st.db.execute("UPDATE novels SET updated='2020-01-01T00:00:00+00:00' WHERE id=?", (old,))
+    st.db.commit()
+    st.start_run({"fantasy": 3})
+    new = novel(st, "Fresh Pick")
+    st.set_state(new, "approved", "AI 6.0")
+    snap = progress.snapshot(st)
+    assert snap["reviewed"] == 1 and {a["title"]: a["carried"] for a in snap["accepted"]} == {
+        "Left Over": True, "Fresh Pick": False}
+    text = progress.format_report(snap)
+    assert "reviewed 1: 1 accepted, 0 rejected | plus 1 approved earlier and still waiting" in text
+    assert "Left Over [novelfull.com] no score - waiting to download (approved earlier)" in text
+    st.close()
