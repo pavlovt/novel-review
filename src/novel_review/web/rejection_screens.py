@@ -187,6 +187,14 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
             st.add_rule(text, scope)
         return _back("/rules", msg="rule added")
 
+    @app.get("/rules/{rule_id}/delete")
+    def rule_delete_confirm(request: Request, rule_id: int):
+        with State(db_path) as st:
+            rule = next((r for r in st.rules() if r["id"] == rule_id), None)
+        if rule is None:
+            return _back("/rules", err="no such rule")
+        return page(request, "delete_rule.html", {"rule": rule})
+
     @app.post("/rules/{rule_id}/update")
     async def rule_update(rule_id: int, request: Request):
         form = _form(await request.body())
@@ -196,6 +204,8 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
             if rule is None:
                 return _back("/rules", err="no such rule")
             if act == "delete":
+                if _one(form, "confirm") != "yes":
+                    return RedirectResponse(f"/rules/{rule_id}/delete", status_code=303)
                 st.delete_rule(rule_id)
                 return _back("/rules", msg="rule deleted")
             if act == "toggle":

@@ -227,7 +227,15 @@ def test_rules_page_add_edit_switch_and_delete(tmp_path):
     assert "switched off" in w.post(f"/rules/{rid}/update", action="toggle").text
     with State(w.db) as st:
         assert st.rules(active_only=True) == [] and st.rules()[0]["text"] == "No tentacle romance"
-    assert "rule deleted" in w.post(f"/rules/{rid}/update", action="delete").text
+    ask = w.post(f"/rules/{rid}/update", action="delete")        # no confirmation yet: nothing is deleted
+    assert "Delete this rule?" in ask.text and "Yes, delete the rule" in ask.text
+    with State(w.db) as st:
+        assert len(st.rules()) == 1
+    assert "Delete this rule?" in w.client.get(f"/rules/{rid}/delete").text
+    assert "rule deleted" in w.post(f"/rules/{rid}/update", action="delete", confirm="yes").text
+    with State(w.db) as st:
+        assert st.rules() == []
+    assert "no such rule" in w.client.get(f"/rules/{rid}/delete", follow_redirects=True).text
     assert "no such rule" in w.post("/rules/999/update", action="toggle").text
 
 

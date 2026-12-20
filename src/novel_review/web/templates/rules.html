@@ -13,7 +13,7 @@
 <span class="state state-{{ 'approved' if r.active else 'rejected' }}">{{ "on" if r.active else "off" }}</span>
 <button name="action" value="save">Save</button>
 <button name="action" value="toggle">Switch {{ "off" if r.active else "on" }}</button>
-<button name="action" value="delete">Delete</button></form></td></tr>
+<a role="button" class="secondary" href="/rules/{{ r.id }}/delete">Delete&hellip;</a></form></td></tr>
 {% else %}<tr><td colspan="4">No rules yet. Reject a book from the inbox, or add one below.</td></tr>{% endfor %}
 </table>
 <h2>Add a rule</h2>

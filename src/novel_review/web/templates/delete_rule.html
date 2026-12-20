@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Delete rule{% endblock %}
+{% block body %}
+<h1>Delete this rule?</h1>
+<p><strong>{{ rule.text }}</strong> ({{ "every category" if rule.scope == "all" else rule.scope }}, {{ "on" if rule.active else "off" }})</p>
+<p>Deleting cannot be undone. To stop using the rule for a while, switch it off instead and switch it on again later.</p>
+<form method="post" action="/rules/{{ rule.id }}/update" class="actions">
+<input type="hidden" name="action" value="delete"><input type="hidden" name="confirm" value="yes">
+<button type="submit">Yes, delete the rule</button> <a href="/rules">Keep it</a></form>
+{% endblock %}
