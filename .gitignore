@@ -9,3 +9,6 @@ __pycache__/
 # desktop build output
 desktop/build/
 desktop/dist/
+
+# the app's log file
+novel_review.log
