@@ -244,3 +244,23 @@ def test_clear_cases_are_never_deferred():
     for score, decision in [(9, "accept"), (2, "reject")]:
         c = FakeClient({"claude-haiku-5-5": [review_result(score)]})
         assert Reviewer(c, CFG).review("T", "fantasy", ["ch"], defer=True).decision == decision
+
+
+def test_the_sample_chapters_are_kept_even_when_the_book_is_rejected(tmp_path):
+    s = State(tmp_path / "t.db")
+    nid = novel(s)
+    client = FakeClient({"claude-haiku-5-5": [FIT, review_result(2)]})
+    sample = lambda url, first, last: (None, [SimpleNamespace(serial=1, title="Start", text=good(0)),
+                                              SimpleNamespace(serial=900, title="", text=good(1))])
+    out = pipeline.review_novel(s, nid, "fantasy", CFG, Reviewer(client, CFG), sample, H)
+    assert out == "rejected"
+    kept = s.samples(nid)
+    assert [(k["serial"], k["title"]) for k in kept] == [(1, "Start"), (900, "")]
+    assert kept[0]["text"] == good(0)
+    s.save_samples(nid, [(5, "New", "fresh")])                 # a re-review replaces them
+    assert [k["serial"] for k in s.samples(nid)] == [5]
+
+
+def test_a_book_rejected_before_any_download_has_no_samples(tmp_path):
+    s, nid, out, _, _ = run(tmp_path, {}, genres=["Harem"])
+    assert out == "rejected" and s.samples(nid) == []

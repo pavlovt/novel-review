@@ -30,7 +30,7 @@ ACTIONS = {"approve": ("approved", "approve"), "reject": ("rejected", "reject"),
 ALLOWED = {"approve": ("Approve", ("candidate", "rejected")),
            "reject": ("Reject", ("candidate", "approved")),
            "re-review": ("Re-review", ("rejected", "approved")),
-           "download": ("Download now", ("candidate", "approved"))}
+           "download": ("Download now", ("candidate", "approved", "rejected"))}
 VERDICTS = ["pass", "reject", "hold"]
 PAGE_SIZE = 200
 
@@ -161,7 +161,8 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
             ctx = {"novel": novel, "actions": allowed_actions(novel),
                    "stages": pipeline_stages(st, novel),
                    "other_stages": _other_stages(st, novel_id),
-                   "scores": st.get_scores(novel_id), "decisions": st.decisions(novel_id)}
+                   "scores": st.get_scores(novel_id), "decisions": st.decisions(novel_id),
+                   "samples": st.samples(novel_id)}
         return templates.TemplateResponse(request, "detail.html", ctx)
 
     @app.post("/novel/{novel_id}/action")

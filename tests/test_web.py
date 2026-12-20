@@ -69,7 +69,7 @@ def test_only_actions_that_change_something_are_offered(client):
     assert offered() == ["Approve", "Reject", "Download now"]          # candidate
     with State(client.app.state.db_path) as st:
         st.set_state(2, "rejected")
-    assert offered() == ["Approve", "Re-review"]
+    assert offered() == ["Approve", "Re-review", "Download now"]      # you may still take a rejected book
     assert client.post("/novel/2/action", content="action=reject", headers=FORM).status_code == 400
     with State(client.app.state.db_path) as st:
         st.set_state(2, "approved")

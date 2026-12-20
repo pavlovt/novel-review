@@ -25,6 +25,13 @@
 </dl>
 <h2>Synopsis</h2>
 <p>{{ novel.synopsis or "" }}</p>
+<h2>Sample chapters</h2>
+{% if samples %}<p>The chapters the review read ({{ samples|length }}); judge them yourself{% if novel.state == "rejected" %}
+and use Approve or Download now above if you want the book after all{% endif %}.</p>
+{% for ch in samples %}<details><summary>Chapter {{ ch.serial }}{% if ch.title %}: {{ ch.title }}{% endif %}</summary>
+<pre style="white-space: pre-wrap">{{ ch.text }}</pre></details>
+{% endfor %}
+{% else %}<p>None kept. {% if novel.state == "rejected" %}This book was rejected before any chapter was fetched, or before samples were kept. Re-review fetches them again.{% endif %}</p>{% endif %}
 <h2>Stage results</h2>
 {{ details(stages) }}
 {% if other_stages %}<h3>Other records</h3>

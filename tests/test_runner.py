@@ -418,3 +418,47 @@ def test_a_copy_of_a_book_that_is_still_downloading_is_not_downloaded_again(worl
 
     world.run({"fantasy": 2}, Releasing(), download=download)
     assert len(world.state.all_novels("inbox")) == 1 and len(world.downloads) == 1
+
+@pytest.mark.parametrize("cap, slow_books", [(300, 1), (0, 3)])
+def test_a_busy_site_does_not_fill_the_whole_quota(world, cap, slow_books):
+    world.cfg.sites = dict(TWO_SITES)
+    world.cfg.download.max_queued_chapters_per_site = cap        # 0 = no limit
+    slow = ["Crimson Tide Alchemist", "Hollow Crown Chronicle", "Ashen Lantern Walker"]
+    quick = ["Silver Moon Cultivator", "Iron Garden Wizard", "Paper Lion Kingdom"]
+    world.books = ([cand(t, "Fantasy", 9.9 - n / 10, host="freewebnovel.com") for n, t in enumerate(slow)]
+                   + [cand(t, "Fantasy", 9.0 - n / 10, host="novelfull.com") for n, t in enumerate(quick)])
+    inbox = library.inbox_dir(world.cfg)
+
+    def download(url, out_dir, rate_limit=None):
+        if "freewebnovel" in url:                 # the slow site: not done before two quick books are filed
+            for _ in range(40):
+                if len(list(inbox.glob("*.epub"))) >= 2:
+                    break
+                time.sleep(0.05)
+        return world.download(url, out_dir, rate_limit)
+
+    rv = FakeReviewer()
+    s = world.run({"fantasy": 3}, rv, download=download)
+    assert s.quotas["fantasy"] == (3, 3) and not s.errors
+    # 200 chapters wait on the slow site: a second book would pass 300, so the quick site is used
+    assert len([t for t in rv.reviewed if t in slow]) == slow_books
+
+
+def test_books_held_back_for_a_busy_site_are_taken_when_the_queue_has_room(world):
+    world.cfg.download.max_queued_chapters_per_site = 300
+    done_at = []
+
+    def download(url, out_dir, rate_limit=None):
+        time.sleep(0.15)                          # long enough for the next book to be held back
+        done_at.append(url)
+        return world.download(url, out_dir, rate_limit)
+
+    rv = FakeReviewer()
+    s = world.run({"fantasy": 3}, rv, download=download)
+    assert s.quotas["fantasy"] == (3, 3) and not s.errors and len(rv.reviewed) == 3
+    assert len(world.state.all_novels("inbox")) == 3 and len(done_at) == 3
+
+
+def test_the_queue_limit_is_in_the_config_and_checked():
+    assert load_config("config.yaml").download.max_queued_chapters_per_site == 3000
+

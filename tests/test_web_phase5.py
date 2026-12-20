@@ -210,3 +210,24 @@ def test_default_run_starter_passes_the_ticked_sites(env, tmp_path, monkeypatch)
     screens.default_run_starter(env.db, cfgp, {"fantasy": 2}, ["x.com"])
     screens.default_run_starter(env.db, cfgp, {"fantasy": 2}, [])
     assert calls == [({"fantasy": 2}, {"sites": ["x.com"]}), ({"fantasy": 2}, {"sites": None})]
+
+
+def test_detail_shows_the_kept_chapters_of_a_rejected_book_and_lets_you_take_it(env):
+    with State(env.db) as st:
+        nid = st.add_novel(url="https://x.com/9", site="x.com", title="Second Thoughts")
+        st.save_samples(nid, [(1, "The Start", "Line one <b>bold</b>"), (400, "", "Late chapter")])
+        st.set_state(nid, "rejected", "stage5: AI 3.9")
+    r = env.client.get(f"/novel/{nid}")
+    assert "Sample chapters" in r.text and "Chapter 1: The Start" in r.text and "Chapter 400" in r.text
+    assert "Line one &lt;b&gt;bold&lt;/b&gt;" in r.text                  # shown as text, not markup
+    assert "Approve" in r.text and "Download now" in r.text
+    env.post(f"/novel/{nid}/action", action="approve")
+    with State(env.db) as st:
+        assert st.get_novel(nid)["state"] == "approved"
+
+
+def test_detail_without_samples_says_so(env):
+    with State(env.db) as st:
+        nid = st.add_novel(url="https://x.com/8", site="x.com", title="Never Sampled")
+        st.set_state(nid, "rejected", "stage1: only 19 chapters")
+    assert "None kept" in env.client.get(f"/novel/{nid}").text

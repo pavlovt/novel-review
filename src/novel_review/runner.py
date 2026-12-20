@@ -28,6 +28,7 @@ BATCH_SIZE = 500   # Opus requests per batch (the API allows far more; prompts a
 PAID_HOSTS = {"author.today"}   # reviewed there, but their books are bought, not downloaded: see samlib
 _TAKEN = ("inbox", "shelved", "downloaded", "discarded", "read")
 _DONE = ("rejected", *_TAKEN)
+UNKNOWN_CHAPTERS = 500   # what a book counts for in a site's queue when its chapter count is unknown
 
 
 class RunLocked(RuntimeError):
@@ -276,6 +277,27 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     executors: dict[str, ThreadPoolExecutor] = {}
     inflight: dict[Future, tuple[int, str, dict, Path]] = {}   # future -> novel id, category, row, tmp dir
     inflight_by_cat: Counter = Counter()
+    held: list[tuple[str, Candidate, int]] = []   # skipped for now: their site's download queue is full
+
+    def site_full(row: dict) -> bool:
+        """Too many chapters already wait on this book's site. A book is always allowed on an idle
+        site, and the limit is in chapters because the waiting time is chapters / the site's speed."""
+        cap = cfg.download.max_queued_chapters_per_site
+        host = host_of(row["url"])
+        queued = sum(v[2].get("chapters") or UNKNOWN_CHAPTERS
+                     for v in inflight.values() if host_of(v[2]["url"]) == host)
+        return bool(cap) and queued > 0 and queued + (row.get("chapters") or UNKNOWN_CHAPTERS) > cap
+
+    def hold(row: dict, cat: str, c: Candidate | None = None) -> None:
+        if not any(h[2] == row["id"] for h in held):
+            held.append((cat, c or Candidate.from_row(row), row["id"]))
+
+    def wait_one() -> None:
+        """Block until one running download is done, and file it."""
+        running = list(inflight)
+        if running:
+            wait_futures(running, return_when=FIRST_COMPLETED)
+        harvest()
 
     def needs(cat):
         # books waiting for their Opus answer, or still downloading, count as expected, or a big
@@ -398,7 +420,10 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             return
         if row["state"] == "approved":
             if not row["file_path"]:
-                fetch(nid, cat)
+                if site_full(row):
+                    hold(row, cat, c)
+                else:
+                    fetch(nid, cat)
             return
         if nid in gave_up:
             return
@@ -408,6 +433,9 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         cands = matching_categories(Candidate.from_row(row), cfg)
         if cands and cat not in cands:
             return  # belongs to another category; considered when that one is processed
+        if site_full(row):
+            hold(row, cat, c)   # not reviewed yet: a slow site must not fill the whole quota
+            return
         # stage 1 duplicate check, before any AI money is spent
         me = Candidate.from_row(row)
         known = [Candidate.from_row(r) for r in state.known_for_dedup(nid)]
@@ -465,7 +493,10 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             # approved earlier but never downloaded: no new review
             for r in state.all_novels("approved"):
                 if needs(cat) and not r["file_path"] and cat in matching_categories(Candidate.from_row(r), cfg):
-                    fetch(r["id"], cat)
+                    if site_full(r):
+                        hold(r, cat)
+                    else:
+                        fetch(r["id"], cat)
             if not needs(cat):
                 continue
             def best(c: Candidate) -> float:
@@ -522,6 +553,25 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                         sm.errors.append(f"{c.url}: {e}")
                 if not needs(cat) or (not listed and skipped[0] == skipped_before):
                     break  # quota filled, or every listing has run out of novels
+        while held:   # books skipped because their site was busy: take them as room frees up
+            progress = False
+            for item in list(held):
+                hcat, hc, hid = item
+                if not needs(hcat):
+                    held.remove(item)
+                elif not site_full(state.get_novel(hid)):
+                    held.remove(item)
+                    progress = True
+                    try:
+                        consider(hc, hcat, hid)
+                    except AIFatal:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+                        sm.errors.append(f"{hc.url}: {e}")
+            if held and not progress:
+                if not inflight:
+                    break
+                wait_one()
         harvest(wait=True)   # the last downloads: the run is not over until they are filed
         submit_batches()
     except AIFatal as e:  # no AI call can succeed: stop instead of failing on every novel

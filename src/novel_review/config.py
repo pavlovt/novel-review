@@ -78,6 +78,10 @@ class Dedup:
 class Download:
     format: str = "epub"
     library_dir: str = ""
+    # A run stops taking more books from a site while this many chapters already wait there (a
+    # book is always allowed on an idle site). A slow site then cannot fill the whole quota and
+    # stretch the run over hours. 0 turns the limit off.
+    max_queued_chapters_per_site: int = 3000
 
 
 @dataclass
@@ -260,6 +264,8 @@ def parse_config(raw: Any) -> Config:
     dl = _section(errors, raw, "download")
     _unknown(errors, "download", dl, set(Download.__dataclass_fields__))
     download = _build(Download, dl)
+    if download.max_queued_chapters_per_site < 0:
+        errors.append("download.max_queued_chapters_per_site: must be 0 (no limit) or more")
     if download.format != "epub":
         errors.append("download.format: only 'epub' is supported")
 

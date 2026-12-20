@@ -105,7 +105,10 @@ def test_download_now(env):
         done = st.add_novel(url="https://x.com/2", site="x.com", title="Two")
         st.set_state(done, "rejected")
     assert "Download now" in env.client.get(f"/novel/{nid}").text
-    assert "Download now" not in env.client.get(f"/novel/{done}").text
+    assert "Download now" in env.client.get(f"/novel/{done}").text       # a rejected book can still be taken
+    with State(env.db) as st:
+        st.set_state(done, "inbox")
+    assert "Download now" not in env.client.get(f"/novel/{done}").text   # one that has arrived cannot
     env.post(f"/novel/{nid}/action", action="download")
     assert env.downloads == [nid]
     with State(env.db) as st:

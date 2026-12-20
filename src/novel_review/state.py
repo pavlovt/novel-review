@@ -92,6 +92,11 @@ MIGRATIONS = [
      " id INTEGER PRIMARY KEY, text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'all',"
      " active INTEGER NOT NULL DEFAULT 1, rejection_id INTEGER, created TEXT NOT NULL);"
      " CREATE INDEX idx_chat_rejection ON rejection_chat(rejection_id);"),
+    # 5: the sample chapters fetched for the review, kept so a rejection can be checked later
+    ("CREATE TABLE samples ("
+     " novel_id INTEGER NOT NULL REFERENCES novels(id), serial INTEGER NOT NULL,"
+     " title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, ts TEXT NOT NULL,"
+     " PRIMARY KEY (novel_id, serial));"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -480,3 +485,18 @@ class State:
     def delete_rule(self, rule_id: int) -> None:
         with self.db:
             self.db.execute("DELETE FROM user_rules WHERE id=?", (rule_id,))
+
+    # the sample chapters of a review -------------------------------------------------------------
+    def save_samples(self, novel_id: int, chapters: list[tuple[int, str, str]]) -> None:
+        """Keep the chapters (serial, title, text) fetched for a review; a new sample replaces the
+        old one."""
+        with self.db:
+            self.db.execute("DELETE FROM samples WHERE novel_id=?", (novel_id,))
+            self.db.executemany(
+                "INSERT INTO samples (novel_id, serial, title, text, ts) VALUES (?,?,?,?,?)",
+                [(novel_id, serial, title or "", text, _now()) for serial, title, text in chapters])
+
+    def samples(self, novel_id: int) -> list[dict]:
+        rows = self.db.execute("SELECT serial, title, text, ts FROM samples WHERE novel_id=? "
+                               "ORDER BY serial", (novel_id,))
+        return [dict(r) for r in rows]
