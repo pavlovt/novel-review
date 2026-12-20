@@ -60,7 +60,7 @@ A daily run with Windows Task Scheduler is described in [docs/scheduling.md](doc
 
 ## Free model for the synopsis screen
 
-`review.free_screen_model` (set in `config.yaml`, left empty in `config.ru.yaml`) sends the stage 2
+`review.free_screen_model` (empty, so off, in both configs; I tried `z-ai/glm-5.3:free` and it agreed with Haiku on 25 of 28 books, but it is slow and the free tier is capped near 50 requests a day, so it saves only pennies) sends the stage 2
 synopsis screen to an [OpenRouter](https://openrouter.ai/collections/free-models) free model
 instead of Haiku. It is for English runs only: a Russian config never uses it. Set the
 `OPENROUTER_API_KEY` environment variable. The chapter review (stage 5), the Opus batches and the
