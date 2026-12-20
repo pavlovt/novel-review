@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Rejected: {{ novel.title }}{% endblock %}
+{% block body %}
+<h1>Rejected: <a href="/novel/{{ novel.id }}">{{ novel.title }}</a></h1>
+<p>{% if rej.tags %}<strong>{{ rej.tags|join(", ") }}</strong>{% endif %}{% if rej.note %} &mdash; {{ rej.note }}{% endif %}</p>
+<div class="card">
+{% for m in chat %}{% if m.role == "assistant" %}<p><strong>Claude:</strong> {{ m.text }}{% if m.rule %}<br><em>Proposed rule: {{ m.rule }}</em>{% endif %}</p>
+{% elif m.role == "user" %}<p><strong>You:</strong> {{ m.text }}</p>
+{% elif m.text != "closed" %}<p><small>{{ m.text }}</small></p>{% endif %}{% endfor %}
+</div>
+{% if stage == "question" %}
+<form method="post" action="/rejection/{{ rej.id }}/answer">
+<label>Your answer<textarea name="text" rows="3" required></textarea></label>
+<button type="submit">Send</button></form>
+<form method="post" action="/rejection/{{ rej.id }}/rule"><button name="action" value="skip">No rule needed, I'm done</button></form>
+{% elif stage == "propose" %}
+<form method="post" action="/rejection/{{ rej.id }}/rule">
+<label>Rule (edit it if it is not quite right)<input type="text" name="text" value="{{ proposal.rule }}" required></label>
+<label>Applies to <select name="scope"><option value="all"{% if proposal.scope == "all" %} selected{% endif %}>every category</option>
+{% for c in categories %}<option value="{{ c }}"{% if proposal.scope == c %} selected{% endif %}>{{ c }} only</option>{% endfor %}</select></label>
+<button name="action" value="save">Save rule</button> <button name="action" value="skip">No rule</button></form>
+<form method="post" action="/rejection/{{ rej.id }}/answer">
+<label>Or tell Claude what to change<textarea name="text" rows="2" required></textarea></label>
+<button type="submit">Send</button></form>
+{% elif stage == "start" %}
+<form method="post" action="/rejection/{{ rej.id }}/answer"><button type="submit">Ask Claude about it</button></form>
+<form method="post" action="/rejection/{{ rej.id }}/rule"><button name="action" value="skip">Skip</button></form>
+{% else %}
+{% for r in saved %}<p>Rule saved: {{ r.text }} ({{ "every category" if r.scope == "all" else r.scope }})</p>{% endfor %}
+<p><a href="/inbox">Back to the inbox</a> &middot; <a href="/rules">My rules</a></p>
+{% endif %}
+{% endblock %}

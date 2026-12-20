@@ -93,10 +93,8 @@ def cmd_add(args, cfg) -> int:
 
 
 def cmd_calibrate(args, cfg) -> int:
-    import anthropic
 
     from . import calibrate
-    from .ai_review import Reviewer
     try:
         entries = calibrate.load_set(args.file, cfg)
     except (OSError, calibrate.CalibrationError) as e:
@@ -106,7 +104,7 @@ def cmd_calibrate(args, cfg) -> int:
         print("the calibration file has no novels yet; add about 20 good and 20 bad ones")
         return 2
     with State(args.db) as state:
-        results = calibrate.run_calibration(state, cfg, entries, Reviewer(anthropic.Anthropic(), cfg),
+        results = calibrate.run_calibration(state, cfg, entries, _reviewer(state, cfg),
                                             force=args.force)
     print(calibrate.report(results, cfg))
     return 0
@@ -161,26 +159,22 @@ def cmd_serve(args, cfg) -> int:
 
 
 def cmd_review(args, cfg) -> int:
-    import anthropic
 
     from . import pipeline
-    from .ai_review import Reviewer
     with State(args.db) as state:
         row = state.find_by_url(normalize_url(args.url))
         if row is None:
             print("unknown URL; queue it first with `novel-review add URL`")
             return 2
         out = pipeline.review_novel(state, row["id"], args.category, cfg,
-                                    Reviewer(anthropic.Anthropic(), cfg))
+                                    _reviewer(state, cfg))
         print(f"{row['title']}: {out} ({state.get_novel(row['id'])['reason']})")
     return 0
 
 
 def cmd_run(args, cfg) -> int:
-    import anthropic
 
     from . import runner
-    from .ai_review import Reviewer
     if not cfg.download.library_dir:
         print("download.library_dir is not set in config.yaml")
         return 2
@@ -195,7 +189,7 @@ def cmd_run(args, cfg) -> int:
             quotas[cat] = int(n)
     with State(args.db) as state:
         try:
-            summary = runner.run(state, cfg, quotas, Reviewer(anthropic.Anthropic(), cfg),
+            summary = runner.run(state, cfg, quotas, _reviewer(state, cfg),
                                 sites=args.site or None)
         except (runner.RunLocked, ValueError) as e:
             print(e)
@@ -227,6 +221,15 @@ def cmd_status(args, cfg) -> int:
         print(f"{waiting} borderline novels waiting for the Opus batch review "
               "(applied at the start of the next run)")
     return 0
+
+
+def _reviewer(state, cfg):
+    """The AI reviewer, with your own rules (from rejected books and the My rules page) added."""
+    import anthropic
+
+    from .ai_review import Reviewer
+    return Reviewer(anthropic.Anthropic(), cfg,
+                    [(r["scope"], r["text"]) for r in state.rules(active_only=True)])
 
 
 def cmd_progress(args, cfg) -> int:

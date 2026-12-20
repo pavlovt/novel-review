@@ -79,7 +79,7 @@ def is_cross_site(request: Request) -> bool:
 
 
 def create_app(db_path, config_path=None, run_starter=None, missing=None, opener=None,
-               fetch=None, downloader=None, allowed_hosts=None) -> FastAPI:
+               fetch=None, downloader=None, allowed_hosts=None, chatter=None) -> FastAPI:
     """`allowed_hosts` (Host header values, port ignored) turns on a host check that stops DNS
     rebinding; None leaves it off."""
     downloader = downloader or default_downloader
@@ -196,4 +196,6 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
     register6(app, templates, config_path, db_path, fetch)
     from .insight_screens import register7
     register7(app, templates, db_path, config_path)
+    from .rejection_screens import register as register_rejections
+    register_rejections(app, templates, db_path, config_path, chatter)
     return app

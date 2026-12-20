@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Reject {{ novel.title }}{% endblock %}
+{% block body %}
+<h1>Reject: {{ novel.title }}</h1>
+<p>The book moves to Discarded (you can undo that). Tell me why, and I may ask a question or two so that
+the next reviews can avoid books like this.</p>
+<form method="post" action="/novel/{{ novel.id }}/reject">
+<fieldset><legend>What was wrong?</legend>
+{% for r in reasons %}<label><input type="checkbox" name="tag" value="{{ r }}"> {{ r }}</label>
+{% endfor %}</fieldset>
+<label>Explain in your own words (the more precise, the better the rule)
+<textarea name="note" rows="4" placeholder="e.g. the hero collects a harem from chapter 10 on"></textarea></label>
+<button type="submit">Reject and continue</button> <a href="/inbox">Cancel</a>
+</form>
+{% endblock %}

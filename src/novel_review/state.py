@@ -81,6 +81,17 @@ MIGRATIONS = [
     ("CREATE INDEX idx_novels_state ON novels(state);"
      " CREATE INDEX idx_scores_novel ON scores(novel_id);"
      " CREATE INDEX idx_decisions_novel ON decisions(novel_id);"),
+    # 4: why you rejected a downloaded book, the chat about it, and the rules that came out of it
+    ("CREATE TABLE rejections ("
+     " id INTEGER PRIMARY KEY, novel_id INTEGER NOT NULL REFERENCES novels(id),"
+     " category TEXT, tags TEXT NOT NULL DEFAULT '[]', note TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL);"
+     " CREATE TABLE rejection_chat ("
+     " id INTEGER PRIMARY KEY, rejection_id INTEGER NOT NULL REFERENCES rejections(id),"
+     " role TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', rule TEXT, scope TEXT, ts TEXT NOT NULL);"
+     " CREATE TABLE user_rules ("
+     " id INTEGER PRIMARY KEY, text TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'all',"
+     " active INTEGER NOT NULL DEFAULT 1, rejection_id INTEGER, created TEXT NOT NULL);"
+     " CREATE INDEX idx_chat_rejection ON rejection_chat(rejection_id);"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -414,3 +425,58 @@ class State:
             rows = self.db.execute("SELECT * FROM decisions WHERE novel_id=? ORDER BY id",
                                    (novel_id,))
         return [dict(r) for r in rows]
+
+    # why you rejected a downloaded book, and the rules that came out of it ---------------------
+    def add_rejection(self, novel_id: int, category: str | None, tags: list[str], note: str) -> int:
+        with self.db:
+            return self.db.execute(
+                "INSERT INTO rejections (novel_id, category, tags, note, ts) VALUES (?,?,?,?,?)",
+                (novel_id, category, json.dumps(tags), note, _now())).lastrowid
+
+    def get_rejection(self, rejection_id: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM rejections WHERE id=?", (rejection_id,)).fetchone()
+        return {**dict(row), "tags": json.loads(row["tags"])} if row else None
+
+    def rejection_of(self, novel_id: int) -> dict | None:
+        """The latest rejection of this book."""
+        row = self.db.execute("SELECT id FROM rejections WHERE novel_id=? ORDER BY id DESC LIMIT 1",
+                              (novel_id,)).fetchone()
+        return self.get_rejection(row["id"]) if row else None
+
+    def add_chat(self, rejection_id: int, role: str, text: str = "", rule: str | None = None,
+                 scope: str | None = None) -> None:
+        """One message of the chat about a rejection. An assistant message may carry a proposed
+        rule (and the scope it suggests)."""
+        with self.db:
+            self.db.execute(
+                "INSERT INTO rejection_chat (rejection_id, role, text, rule, scope, ts) "
+                "VALUES (?,?,?,?,?,?)", (rejection_id, role, text, rule, scope, _now()))
+
+    def chat(self, rejection_id: int) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM rejection_chat WHERE rejection_id=? ORDER BY id",
+                               (rejection_id,))
+        return [dict(r) for r in rows]
+
+    def add_rule(self, text: str, scope: str = "all", rejection_id: int | None = None) -> int:
+        with self.db:
+            return self.db.execute(
+                "INSERT INTO user_rules (text, scope, rejection_id, created) VALUES (?,?,?,?)",
+                (text.strip(), scope, rejection_id, _now())).lastrowid
+
+    def rules(self, active_only: bool = False) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM user_rules " + ("WHERE active=1 " if active_only else "")
+                               + "ORDER BY id")
+        return [dict(r) for r in rows]
+
+    def update_rule(self, rule_id: int, text: str | None = None, scope: str | None = None,
+                    active: bool | None = None) -> None:
+        with self.db:
+            self.db.execute(
+                "UPDATE user_rules SET text=COALESCE(?, text), scope=COALESCE(?, scope), "
+                "active=COALESCE(?, active) WHERE id=?",
+                (text.strip() if text is not None else None, scope,
+                 None if active is None else int(active), rule_id))
+
+    def delete_rule(self, rule_id: int) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM user_rules WHERE id=?", (rule_id,))

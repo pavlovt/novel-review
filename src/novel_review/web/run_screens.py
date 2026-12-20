@@ -77,7 +77,9 @@ def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: lis
     from .. import runner
     from ..ai_review import Reviewer
     cfg = load_config(config_path or "config.yaml")
-    reviewer = Reviewer(anthropic.Anthropic(), cfg)
+    with State(db_path) as st:
+        rules = [(r["scope"], r["text"]) for r in st.rules(active_only=True)]
+    reviewer = Reviewer(anthropic.Anthropic(), cfg, rules)
 
     def work() -> None:
         try:
@@ -215,7 +217,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             scores = st.get_scores(n["id"])
             return {**n, "score": scores[-1] if scores else None,
                     "stages": pipeline_stages(st, n),
-                    "file_name": os.path.basename(n["file_path"] or "")}
+                    "file_name": os.path.basename(n["file_path"] or ""),
+                    "rejection": st.rejection_of(n["id"]) if n["state"] == "discarded" else None}
         return {"inbox": [card(n) for n in st.all_novels("inbox")],
                 "discarded": [card(n) for n in st.all_novels("discarded")],
                 "shelves": st.shelves()}

@@ -130,6 +130,16 @@ def discard(state: State, cfg: Config, nid: int) -> Path:
     return target
 
 
+def reject(state: State, cfg: Config, nid: int, tags: list[str], note: str,
+           category: str | None = None) -> int:
+    """Discard a downloaded book and record why. Returns the id of the rejection (the chat that
+    follows hangs on it)."""
+    discard(state, cfg, nid)
+    reason = "; ".join([*tags, note.strip()] if note.strip() else tags) or "rejected by you"
+    state.set_state(nid, "discarded", reason=reason)
+    return state.add_rejection(nid, category, tags, note.strip())
+
+
 def undo_discard(state: State, cfg: Config, nid: int) -> Path:
     novel = _book(state, nid)
     if novel["state"] != "discarded":

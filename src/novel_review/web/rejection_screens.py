@@ -1,0 +1,215 @@
+"""Rejecting a downloaded book with a reason, the chat that turns the reason into a rule, and the
+page where you keep those rules. The rules are added to the exclusion rules of every later review."""
+from __future__ import annotations
+
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
+
+from .. import library
+from ..config import load_config
+from ..filters import Candidate, matching_categories
+from ..library import LibraryError
+from ..state import State
+from .run_screens import _back, _form, _one
+
+log = logging.getLogger(__name__)
+
+# the quick reasons offered on the reject form
+REASONS = ("doesn't fit the category", "weak prose", "bad grammar or translation", "slow or padded pacing",
+           "characters I dislike", "unoriginal or cliche", "content I don't want", "something else")
+
+
+def default_chatter(cfg, rules, novel, category, tags, note, transcript, categories):
+    """One turn of the chat, from Claude (needs ANTHROPIC_API_KEY)."""
+    import anthropic
+
+    from ..ai_review import Reviewer
+    return Reviewer(anthropic.Anthropic(), cfg, rules).rejection_turn(
+        novel, category, tags, note, transcript, categories)
+
+
+def chat_stage(chat: list[dict]) -> str:
+    """Where the conversation is: 'closed', 'propose' (a rule waits for you), 'question' (an
+    answer is wanted) or 'start' (nothing was said yet)."""
+    if any(m["role"] == "system" and m["text"] == "closed" for m in chat):
+        return "closed"
+    talk = [m for m in chat if m["role"] in ("assistant", "user")]
+    if not talk or talk[-1]["role"] == "user":
+        return "start"
+    return "propose" if talk[-1]["rule"] else "question"
+
+
+def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> None:
+    chatter = chatter or default_chatter
+
+    def cfg():
+        try:
+            return load_config(config_path or "config.yaml")
+        except Exception as e:
+            raise LibraryError(f"cannot load config: {e}") from e
+
+    def page(request: Request, name: str, ctx: dict):
+        q = request.query_params
+        return templates.TemplateResponse(request, name, {
+            **ctx, "msg": q.get("msg", ""), "err": q.get("err", "")})
+
+    def take_turn(st: State, c, rid: int) -> None:
+        """Ask for the next thing to say and store it; a failure becomes a note in the chat."""
+        rej = st.get_rejection(rid)
+        novel = st.get_novel(rej["novel_id"])
+        talk = [m for m in st.chat(rid) if m["role"] in ("assistant", "user")]
+        rules = [(r["scope"], r["text"]) for r in st.rules(active_only=True)]
+        try:
+            turn = chatter(c, rules, novel, rej["category"], rej["tags"], rej["note"], talk,
+                           list(c.categories))
+        except Exception as e:  # noqa: BLE001 - any failure of the API must not lose the rejection
+            log.warning("rejection chat failed: %s", e)
+            st.add_chat(rid, "system", f"Claude could not be reached ({e}). "
+                                       "You can write the rule yourself on the My rules page.")
+            return
+        if turn.rule:
+            st.add_chat(rid, "assistant", turn.comment, turn.rule, turn.scope)
+        elif turn.question:
+            st.add_chat(rid, "assistant", (turn.comment + " " + turn.question).strip())
+        else:
+            st.add_chat(rid, "assistant", turn.comment or "I could not turn this into a rule; it may "
+                        "just be a matter of taste.")
+            st.add_chat(rid, "system", "closed")
+
+    # reject a downloaded book ----------------------------------------------------------------
+    @app.get("/novel/{novel_id}/reject")
+    def reject_form(request: Request, novel_id: int):
+        with State(db_path) as st:
+            novel = st.get_novel(novel_id)
+        if novel is None or novel["state"] != "inbox":
+            return _back("/inbox", err="only books waiting in the inbox can be rejected here")
+        return page(request, "reject.html", {"novel": novel, "reasons": REASONS})
+
+    @app.post("/novel/{novel_id}/reject")
+    async def reject(request: Request, novel_id: int):
+        form = _form(await request.body())
+        tags = [t for t in form.get("tag", []) if t in REASONS]
+        note = _one(form, "note").strip()
+        if not tags and not note:
+            return _back(f"/novel/{novel_id}/reject", err="tick a reason or explain why")
+        try:
+            c = cfg()
+            with State(db_path) as st:
+                novel = st.get_novel(novel_id)
+                if novel is None or novel["state"] != "inbox":
+                    return _back("/inbox", err="only books waiting in the inbox can be rejected here")
+                cats = matching_categories(Candidate.from_row(novel), c)
+                rid = library.reject(st, c, novel_id, tags, note, cats[0] if cats else None)
+                take_turn(st, c, rid)
+        except LibraryError as e:
+            return _back("/inbox", err=str(e))
+        return RedirectResponse(f"/rejection/{rid}", status_code=303)
+
+    # the chat -----------------------------------------------------------------------------------
+    @app.get("/rejection/{rid}")
+    def rejection(request: Request, rid: int):
+        with State(db_path) as st:
+            rej = st.get_rejection(rid)
+            if rej is None:
+                return _back("/inbox", err="no such rejection")
+            chat = st.chat(rid)
+            novel = st.get_novel(rej["novel_id"])
+            saved = [r for r in st.rules() if r["rejection_id"] == rid]
+        try:
+            categories = list(cfg().categories)
+        except LibraryError:
+            categories = []
+        stage = chat_stage(chat)
+        last = next((m for m in reversed(chat) if m["role"] == "assistant"), None)
+        return page(request, "rejection.html", {
+            "rej": rej, "novel": novel, "chat": chat, "stage": stage, "saved": saved,
+            "proposal": last if stage == "propose" else None, "categories": categories})
+
+    @app.post("/rejection/{rid}/answer")
+    async def rejection_answer(rid: int, request: Request):
+        text = _one(_form(await request.body()), "text").strip()
+        try:
+            c = cfg()
+            with State(db_path) as st:
+                if st.get_rejection(rid) is None:
+                    return _back("/inbox", err="no such rejection")
+                if text:
+                    st.add_chat(rid, "user", text)
+                take_turn(st, c, rid)
+        except LibraryError as e:
+            return _back(f"/rejection/{rid}", err=str(e))
+        return RedirectResponse(f"/rejection/{rid}", status_code=303)
+
+    @app.post("/rejection/{rid}/rule")
+    async def rejection_rule(rid: int, request: Request):
+        form = _form(await request.body())
+        text, scope = _one(form, "text").strip(), _one(form, "scope") or "all"
+        with State(db_path) as st:
+            if st.get_rejection(rid) is None:
+                return _back("/inbox", err="no such rejection")
+            if _one(form, "action") != "save":
+                st.add_chat(rid, "system", "closed")
+                return _back("/inbox", msg="rejected; no rule added")
+            try:
+                allowed = ["all", *cfg().categories]
+            except LibraryError as e:
+                return _back(f"/rejection/{rid}", err=str(e))
+            if not text or scope not in allowed:
+                return _back(f"/rejection/{rid}", err="write the rule and choose where it applies")
+            st.add_rule(text, scope, rid)
+            st.add_chat(rid, "system", "closed")
+        return _back("/rules", msg="rule saved: it applies to the next review")
+
+    # your rules ---------------------------------------------------------------------------------
+    @app.get("/rules")
+    def rules_page(request: Request):
+        with State(db_path) as st:
+            rules = st.rules()
+        try:
+            categories = list(cfg().categories)
+        except LibraryError:
+            categories = []
+        return page(request, "rules.html", {"rules": rules, "categories": categories})
+
+    @app.post("/rules/add")
+    async def rule_add(request: Request):
+        form = _form(await request.body())
+        text, scope = _one(form, "text").strip(), _one(form, "scope") or "all"
+        try:
+            allowed = ["all", *cfg().categories]
+        except LibraryError as e:
+            return _back("/rules", err=str(e))
+        if not text or scope not in allowed:
+            return _back("/rules", err="write the rule and choose where it applies")
+        with State(db_path) as st:
+            st.add_rule(text, scope)
+        return _back("/rules", msg="rule added")
+
+    @app.post("/rules/{rule_id}/update")
+    async def rule_update(rule_id: int, request: Request):
+        form = _form(await request.body())
+        act = _one(form, "action")
+        with State(db_path) as st:
+            rule = next((r for r in st.rules() if r["id"] == rule_id), None)
+            if rule is None:
+                return _back("/rules", err="no such rule")
+            if act == "delete":
+                st.delete_rule(rule_id)
+                return _back("/rules", msg="rule deleted")
+            if act == "toggle":
+                st.update_rule(rule_id, active=not rule["active"])
+                return _back("/rules", msg="rule switched " + ("off" if rule["active"] else "on"))
+            text, scope = _one(form, "text").strip(), _one(form, "scope") or rule["scope"]
+            try:
+                allowed = ["all", *cfg().categories]
+            except LibraryError as e:
+                return _back("/rules", err=str(e))
+            if not text or scope not in allowed:
+                return _back("/rules", err="write the rule and choose where it applies")
+            st.update_rule(rule_id, text=text, scope=scope)
+        return _back("/rules", msg="rule saved")
+
+
+__all__ = ["REASONS", "chat_stage", "default_chatter", "register"]

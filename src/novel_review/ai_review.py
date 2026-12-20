@@ -36,6 +36,30 @@ REVIEW_SYSTEM = (
 )
 
 
+CHAT_SYSTEM = (
+    "You help one reader turn the reasons they rejected a downloaded web novel into a short, "
+    "checkable rule for screening future novels. Read the book's title and synopsis, the reasons "
+    "they gave and the conversation so far. If the reason is too vague to write a precise rule, "
+    "ask ONE short clarifying question (what exactly bothers them, whether it is always a "
+    "dealbreaker or only when it dominates, whether it applies to every category). Otherwise "
+    "propose the rule: one plain sentence a reviewer can check against a synopsis or sample "
+    "chapters, such as 'The main character is part of a harem or has several romantic partners.' "
+    "Set scope to 'all' unless the reader said it only matters in one category (then use that "
+    "category's name exactly as listed). Never repeat a rule that already exists. Ask at most "
+    "three questions in total; after that always propose a rule, or leave both fields empty when "
+    "the reason is a matter of taste that no rule can capture. " + DATA_NOTE
+)
+MAX_QUESTIONS = 3
+CHAT_TOKENS = 1500
+
+
+class ChatTurn(BaseModel):
+    question: str = ""     # a clarifying question for the reader, or empty
+    rule: str = ""         # the proposed rule, or empty
+    scope: str = "all"     # 'all' or a category name
+    comment: str = ""      # a sentence before the question or rule, optional
+
+
 class ScreenResult(BaseModel):
     fits_category: bool
     exclusions_hit: list[str] = Field(default_factory=list)
@@ -91,8 +115,10 @@ class AIFatal(RuntimeError):
 
 
 class Reviewer:
-    def __init__(self, client, cfg: Config):
+    def __init__(self, client, cfg: Config, user_rules: list[tuple[str, str]] | None = None):
+        """`user_rules`: your own rules as (scope, text), scope being 'all' or a category name."""
         self.client, self.cfg = client, cfg
+        self.user_rules = list(user_rules or [])
         self.usage: dict[str, dict[str, int]] = {}     # model -> input / output / cached tokens
 
     def _count(self, model: str, usage) -> None:
@@ -139,9 +165,14 @@ class Reviewer:
             raise AIError(f"{model} gave no usable answer (stop_reason={msg.stop_reason})")
         return msg.parsed_output
 
+    def exclusions(self, category: str) -> str:
+        """The exclusion rules of the config plus your own rules that apply to this category."""
+        mine = [text for scope, text in self.user_rules if scope in ("all", category)]
+        return "\n".join(f"- {r}" for r in [*self.cfg.exclude.rules, *mine]) or "(none)"
+
     def screen(self, title: str, synopsis: str, category: str) -> ScreenResult:
         cat = self.cfg.categories[category]
-        rules = "\n".join(f"- {r}" for r in self.cfg.exclude.rules) or "(none)"
+        rules = self.exclusions(category)
         user = (f"Category: {category}. {cat.describe}\n\nExclusion rules:\n{rules}\n\n"
                 f"Title: {title}\n\n<synopsis>\n{synopsis}\n</synopsis>")
         return self._parse(self.cfg.review.screen_model, SCREEN_SYSTEM, user, ScreenResult,
@@ -164,7 +195,7 @@ class Reviewer:
         Haiku is unsure about an exclusion. Whichever model ran last decides. With `defer` the
         Opus pass is not run: the verdict is "pending" and carries the prompt for a batch."""
         rv, cat = self.cfg.review, self.cfg.categories[category]
-        rules = "\n".join(f"- {r}" for r in self.cfg.exclude.rules) or "(none)"
+        rules = self.exclusions(category)
         sample = "\n\n".join(f'<sample_chapter number="{i}">\n{c}\n</sample_chapter>'
                             for i, c in enumerate(chapters, 1))
         user = (f"Category: {category}. {cat.describe}\n\nExclusion rules:\n{rules}\n\n"
@@ -179,6 +210,30 @@ class Reviewer:
             r, total = self._review_once(rv.borderline_model, user, REVIEW_EFFORT["borderline"])
             results.append((rv.borderline_model, r, total))
         return self.decide(results[-1][0], r, total, results)
+
+    # the chat about a rejected book --------------------------------------------------------------
+    def rejection_turn(self, novel: dict, category: str, tags: list[str], note: str,
+                       transcript: list[dict], categories: list[str]) -> ChatTurn:
+        """The next thing to say in the chat about a rejection: a question or a proposed rule.
+        `transcript` holds the messages so far ({"role": "assistant"|"user", "text": ...})."""
+        asked = sum(1 for m in transcript if m["role"] == "assistant" and not m.get("rule"))
+        talk = "\n".join(f"{'Assistant' if m['role'] == 'assistant' else 'Reader'}: {m['text']}"
+                         for m in transcript) or "(nothing yet)"
+        existing = "\n".join(f"- {t}" for _, t in self.user_rules) or "(none)"
+        user = (f"Category of the book: {category or 'unknown'}. Categories: {', '.join(categories)}.\n"
+                f"Title: {novel['title']}\n\n<synopsis>\n{novel.get('synopsis') or '(none)'}\n</synopsis>\n\n"
+                f"Reader's reasons: {', '.join(tags) or '(none ticked)'}\n"
+                f"Reader's explanation: {note or '(none)'}\n\nExisting rules:\n{existing}\n\n"
+                f"Conversation so far:\n{talk}\n\n"
+                + ("You have asked enough questions: propose a rule now, or leave both empty."
+                   if asked >= MAX_QUESTIONS else f"Questions asked so far: {asked} of {MAX_QUESTIONS}."))
+        turn = self._parse(self.cfg.review.screen_model, CHAT_SYSTEM, user, ChatTurn,
+                           CHAT_TOKENS, SCREEN_EFFORT)
+        if asked >= MAX_QUESTIONS:
+            turn.question = ""
+        if turn.scope != "all" and turn.scope not in categories:
+            turn.scope = "all"
+        return turn
 
     # Opus through the Message Batches API: half price, answers within 24 hours ------------
     def submit_batch(self, prompts: dict[int, str]) -> str:
