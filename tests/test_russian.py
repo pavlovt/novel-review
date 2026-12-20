@@ -153,6 +153,9 @@ def fake_get(pages=None, epub=None):
 def test_names_titles_and_pages():
     assert samlib.names_match("Андрей Гросс", "Гросс Андрей") and samlib.names_match("Д. Маверик", "Маверик Д.")
     assert not samlib.names_match("Леонид Свердлов", "Свердлов Семён")
+    assert samlib.names_match("Жгулёв Пётр", "Жгулёв Пётр Иванович")
+    assert not samlib.names_match("Кирилл Клеванский", "Кирилл")        # a shared first name is not an author
+    assert not samlib.names_match("Олег Сапфир", "Олег С.")
     assert samlib.title_score("Курсант 1", "Курсант. 1") == 100 and samlib.title_score("Курсант 1", "Курсант 3") == 0
     assert [a["slug"] for a in samlib.parse_author_index(INDEX_M.decode("cp1251"))] == ["menjajlow_a_a", "menjajlow_b"]
     works = samlib.parse_author_works(AUTHOR.decode("cp1251"))

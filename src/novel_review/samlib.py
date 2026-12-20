@@ -85,7 +85,11 @@ def names_match(book_author: str, samlib_author: str) -> bool:
     """'Андрей Гросс' = 'Гросс Андрей' = 'Гросс А.'; different first names do not match."""
     a, s = _tokens(book_author), _tokens(samlib_author)
     common = set(a) & set(s)
-    if not any(len(t) >= 3 for t in common):
+    # The surname has to agree: the book author's last word ('Андрей Гросс'), or both words when
+    # the book writes it the other way round ('Жгулёв Пётр'). A shared first name ('Кирилл' for
+    # 'Кирилл Клеванский') is not enough.
+    if not a or not ((a[-1] in common and len(a[-1]) >= 3)
+                     or (a[0] in common and len(a[0]) >= 3 and len(common) >= 2)):
         return False
     ra, rs = [t for t in a if t not in common], [t for t in s if t not in common]
     short, long_ = (ra, rs) if len(ra) <= len(rs) else (rs, ra)
