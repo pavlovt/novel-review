@@ -60,7 +60,7 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         rej = st.get_rejection(rid)
         novel = st.get_novel(rej["novel_id"])
         talk = [m for m in st.chat(rid) if m["role"] in ("assistant", "user")]
-        rules = [(r["scope"], r["text"]) for r in st.rules(active_only=True)]
+        rules = st.active_rules()
         try:
             turn = chatter(c, rules, novel, rej["category"], rej["tags"], rej["note"], talk,
                            list(c.categories))
@@ -184,7 +184,7 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         if not text or scope not in allowed:
             return _back("/rules", err="write the rule and choose where it applies")
         with State(db_path) as st:
-            st.add_rule(text, scope)
+            st.add_rule(text, scope, chapters_only=_one(form, "chapters_only") == "1")
         return _back("/rules", msg="rule added")
 
     @app.get("/rules/{rule_id}/delete")
@@ -218,7 +218,8 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
                 return _back("/rules", err=str(e))
             if not text or scope not in allowed:
                 return _back("/rules", err="write the rule and choose where it applies")
-            st.update_rule(rule_id, text=text, scope=scope)
+            st.update_rule(rule_id, text=text, scope=scope,
+                           chapters_only=_one(form, "chapters_only") == "1")
         return _back("/rules", msg="rule saved")
 
 

@@ -3,13 +3,15 @@
 {% block body %}
 <h1>My rules</h1>
 <p>Every review and synopsis screen treats these as extra exclusion rules: a book that clearly breaks one is rejected
-(the rule is named as the reason). They come from the books you reject, or you can add your own.</p>
+(the rule is named as the reason). They come from the books you reject, or you can add your own. A rule marked
+"chapters only" is not applied to the synopsis: the AI judges it from the sample chapters it reads for the review.</p>
 <table>
 <tr><th>Rule</th><th>Applies to</th><th>On</th><th></th></tr>
 {% for r in rules %}<tr><td colspan="4"><form method="post" action="/rules/{{ r.id }}/update" class="actions">
 <input type="text" name="text" value="{{ r.text }}">
 <select name="scope"><option value="all"{% if r.scope == "all" %} selected{% endif %}>every category</option>
 {% for c in categories %}<option value="{{ c }}"{% if r.scope == c %} selected{% endif %}>{{ c }} only</option>{% endfor %}</select>
+<label><input type="checkbox" name="chapters_only" value="1"{% if r.chapters_only %} checked{% endif %}> chapters only</label>
 <span class="state state-{{ 'approved' if r.active else 'rejected' }}">{{ "on" if r.active else "off" }}</span>
 <button name="action" value="save">Save</button>
 <button name="action" value="toggle">Switch {{ "off" if r.active else "on" }}</button>
@@ -20,5 +22,6 @@
 <form method="post" action="/rules/add" class="actions">
 <input type="text" name="text" placeholder="e.g. The main character has several romantic partners" required>
 <select name="scope"><option value="all">every category</option>{% for c in categories %}<option value="{{ c }}">{{ c }} only</option>{% endfor %}</select>
+<label><input type="checkbox" name="chapters_only" value="1"> chapters only</label>
 <button type="submit">Add</button></form>
 {% endblock %}

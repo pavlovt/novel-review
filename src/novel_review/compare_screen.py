@@ -44,7 +44,7 @@ def stored_screens(state: State, cfg: Config, limit: int, category: str | None =
     Screens made by a free model earlier are left out: they are not the reference. A rejection
     that rested only on a rule you have since removed is left out too, and removed rules are
     dropped from the other hits, so the reference follows today's rules."""
-    user_rules = [(r["scope"], r["text"]) for r in state.rules(active_only=True)]
+    user_rules = [(scope, text) for scope, text, chapters_only in state.active_rules() if not chapters_only]
     rejects, passes = [], []
     for nid, rows in sorted(state.stage_rows_by_novel().items(), reverse=True):
         row = next((r for r in rows if r["stage"] == "stage2_ai" and r["verdict"] in ("pass", "reject")

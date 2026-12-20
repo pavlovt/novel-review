@@ -55,7 +55,7 @@ review:
   accept_at: 4.0
   reject_at: 4.0
   screen_model: claude-haiku-5-5
-  borderline_model: claude-opus-5-5
+  borderline_model: claude-sonnet-5-5
   use_batches: true
 
 sites:

@@ -357,6 +357,17 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         got, wanted = state.quota_status(run_id)[cat]
         return got + sm.pending.get(cat, 0) + inflight_by_cat[cat] < wanted
 
+    def wants_more(cat):
+        """Whether to review one more candidate for `cat`. Books that are already approved and only
+        held back because their site is busy count as on their way: they will be downloaded, so
+        no new book is reviewed (and paid for) in their place."""
+        if not needs(cat):
+            return False
+        got, wanted = state.quota_status(run_id)[cat]
+        waiting = sum(1 for hcat, _, hid in held
+                      if hcat == cat and (state.get_novel(hid) or {}).get("state") == "approved")
+        return got + sm.pending.get(cat, 0) + inflight_by_cat[cat] + waiting < wanted
+
     gave_up: set[int] = set()   # batch failed for good: not reviewed again before the next run
 
     def mine(nid: int) -> bool:
@@ -557,7 +568,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                         hold(r, cat)
                     else:
                         fetch(r["id"], cat)
-            if not needs(cat):
+            if not wants_more(cat):
                 continue
             def best(c: Candidate) -> float:
                 if c.rating is None or c.votes is None:
@@ -603,7 +614,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 ordered = spread_copies(sorted(found.values(), key=lambda x: best(x[0]), reverse=True),
                                         cfg, state.decided_pairs(), load)
                 for c, nid in ordered:
-                    if not needs(cat):
+                    if not wants_more(cat):
                         break
                     try:
                         consider(c, cat, nid)
@@ -611,7 +622,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                         raise
                     except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
                         sm.errors.append(f"{c.url}: {e}")
-                if not needs(cat) or (not listed and skipped[0] == skipped_before):
+                if not wants_more(cat) or (not listed and skipped[0] == skipped_before):
                     break  # quota filled, or every listing has run out of novels
         while held:   # books skipped because their site was busy: take them as room frees up
             progress = False

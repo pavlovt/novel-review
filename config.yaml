@@ -142,7 +142,7 @@ review:
   accept_at: 4.0                                 # AI score (0-10) at or above this is acceptable; exclusions, red flags and stages 1-4 can still reject
   reject_at: 4.0                                 # must not exceed accept_at; equal = no borderline band, so no second (Opus) review on score alone
   screen_model: claude-haiku-5-5
-  borderline_model: claude-opus-5-5
+  borderline_model: claude-sonnet-5-5
   free_screen_model: ""                          # off. Was z-ai/glm-5.3:free: free but ~30 s a book and capped near 50 requests a day, while Haiku costs a fraction of a cent. Stage 2 synopsis screen on an OpenRouter free model (English only; needs OPENROUTER_API_KEY, falls back to screen_model); "" = off
   use_batches: true                              # borderline novels go to Opus as a half-price batch; answers are applied by the next run
 

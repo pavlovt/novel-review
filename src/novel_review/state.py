@@ -97,6 +97,8 @@ MIGRATIONS = [
      " novel_id INTEGER NOT NULL REFERENCES novels(id), serial INTEGER NOT NULL,"
      " title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, ts TEXT NOT NULL,"
      " PRIMARY KEY (novel_id, serial));"),
+    # 6: a rule can be judged from the sample chapters only, not from the synopsis
+    ("ALTER TABLE user_rules ADD COLUMN chapters_only INTEGER NOT NULL DEFAULT 0;"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -462,11 +464,16 @@ class State:
                                (rejection_id,))
         return [dict(r) for r in rows]
 
-    def add_rule(self, text: str, scope: str = "all", rejection_id: int | None = None) -> int:
+    def add_rule(self, text: str, scope: str = "all", rejection_id: int | None = None,
+                 chapters_only: bool = False) -> int:
         with self.db:
             return self.db.execute(
-                "INSERT INTO user_rules (text, scope, rejection_id, created) VALUES (?,?,?,?)",
-                (text.strip(), scope, rejection_id, _now())).lastrowid
+                "INSERT INTO user_rules (text, scope, rejection_id, chapters_only, created) VALUES (?,?,?,?,?)",
+                (text.strip(), scope, rejection_id, int(chapters_only), _now())).lastrowid
+
+    def active_rules(self) -> list[tuple[str, str, bool]]:
+        """The switched-on rules as the reviewer wants them: (scope, text, chapters_only)."""
+        return [(r["scope"], r["text"], bool(r["chapters_only"])) for r in self.rules(active_only=True)]
 
     def rules(self, active_only: bool = False) -> list[dict]:
         rows = self.db.execute("SELECT * FROM user_rules " + ("WHERE active=1 " if active_only else "")
@@ -474,13 +481,14 @@ class State:
         return [dict(r) for r in rows]
 
     def update_rule(self, rule_id: int, text: str | None = None, scope: str | None = None,
-                    active: bool | None = None) -> None:
+                    active: bool | None = None, chapters_only: bool | None = None) -> None:
         with self.db:
             self.db.execute(
                 "UPDATE user_rules SET text=COALESCE(?, text), scope=COALESCE(?, scope), "
-                "active=COALESCE(?, active) WHERE id=?",
+                "active=COALESCE(?, active), chapters_only=COALESCE(?, chapters_only) WHERE id=?",
                 (text.strip() if text is not None else None, scope,
-                 None if active is None else int(active), rule_id))
+                 None if active is None else int(active),
+                 None if chapters_only is None else int(chapters_only), rule_id))
 
     def delete_rule(self, rule_id: int) -> None:
         with self.db:

@@ -483,3 +483,28 @@ def test_a_finished_download_is_filed_while_the_run_is_still_listing(world):
 
     world.run({"fantasy": 2}, FakeReviewer(), download=download, discover=discover)
     assert inbox_count == [1]                    # filed during the listing, not after it
+
+
+def test_approved_books_held_back_for_a_busy_site_count_toward_the_quota(world):
+    """A download-only run (quota = the approved books) must not review new candidates because the
+    approved ones are queued behind a busy site."""
+    world.cfg.sites = dict(TWO_SITES)
+    world.cfg.download.max_queued_chapters_per_site = 400
+    world.books = [cand("Silver Moon Cultivator", "Fantasy", 9.9, host="freewebnovel.com")]   # a free site
+    for i, name in enumerate(("Crimson Lantern Chronicle", "Whispering Tide Oath", "Ashen Crown Rebirth")):
+        nid = world.state.add_novel(**{k: v for k, v in cand(name, "Fantasy", 9.0,
+                                                              chapters=300).__dict__.items()
+                                       if k in ("url", "site", "title", "author", "genres", "status", "chapters",
+                                                "rating", "votes", "synopsis")})
+        world.state.add_score(nid, "fake", {"prose": 8}, 8.0, "good")
+        world.state.set_state(nid, "approved", "AI 8.0")
+
+    def download(url, out_dir, rate_limit=None):
+        time.sleep(0.4)
+        return world.download(url, out_dir, rate_limit)
+
+    rv = FakeReviewer()
+    s = world.run({"fantasy": 3}, rv, download=download)
+    assert rv.screened == [] and rv.reviewed == []             # nothing new was looked at
+    assert s.quotas["fantasy"] == (3, 3) and not s.errors
+    assert len(world.state.all_novels("inbox")) == 3

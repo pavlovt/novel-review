@@ -21,6 +21,7 @@ from tests.test_heuristics import good
 CFG = load_config("config.yaml")
 # the borderline-band tests must not depend on the user's own thresholds in config.yaml
 CFG.review.accept_at, CFG.review.reject_at = 7.0, 5.0
+CFG.review.borderline_model = "claude-opus-5-5"   # nor on which model config.yaml names for it
 H =HeuristicsConfig(min_chars=300, min_total_chars=600)
 
 

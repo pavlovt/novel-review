@@ -238,7 +238,7 @@ def _reviewer(state, cfg):
     from .ai_review import Reviewer
     from .openrouter import client_for
     return Reviewer(anthropic.Anthropic(), cfg,
-                    [(r["scope"], r["text"]) for r in state.rules(active_only=True)],
+                    state.active_rules(),
                     free_client=client_for(cfg))
 
 
@@ -258,7 +258,7 @@ def cmd_compare_screen(args, cfg) -> int:
         print(f"set {KEY_VAR} (an OpenRouter key) first")
         return 2
     with State(args.db) as state:
-        reviewer = Reviewer(None, cfg, [(r["scope"], r["text"]) for r in state.rules(active_only=True)],
+        reviewer = Reviewer(None, cfg, state.active_rules(),
                             free_client=OpenRouterClient(cooldown=0))
         pairs = compare_screen.compare(
             state, cfg, lambda t, s, c: reviewer.screen_free(t, s, c, model), args.limit,

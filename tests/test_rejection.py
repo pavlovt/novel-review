@@ -159,7 +159,7 @@ def test_reject_chat_question_then_proposal_then_saved_rule(tmp_path):
     with State(w.db) as st:
         st.set_state(nid, "inbox")
     w.post(f"/novel/{nid}/reject", note="again")
-    assert w.asked[-1]["rules"] == [("fantasy", "The hero has several romantic partners.")]
+    assert w.asked[-1]["rules"] == [("fantasy", "The hero has several romantic partners.", False)]
 
 
 def test_nothing_to_learn_closes_the_chat(tmp_path):
@@ -254,4 +254,20 @@ def test_run_starter_gives_the_reviewer_your_active_rules(tmp_path, monkeypatch)
         off = st.add_rule("off", "all")
         st.update_rule(off, active=False)
     rs.default_run_starter(tmp_path / "s.db", None, {"fantasy": 1}, [])
-    assert seen["rules"] == [("all", "on")]
+    assert seen["rules"] == [("all", "on", False)]
+
+
+def test_a_chapters_only_rule_is_left_out_of_the_synopsis_screen_but_used_in_the_review(tmp_path):
+    st = State(tmp_path / "s.db")
+    a = st.add_rule("Heavy gore", "all")
+    st.add_rule("Purely everyday life, no conflict", "all", chapters_only=True)
+    assert [r["chapters_only"] for r in st.rules()] == [0, 1]
+    assert st.active_rules() == [("all", "Heavy gore", False), ("all", "Purely everyday life, no conflict", True)]
+    r = Reviewer(None, CFG, st.active_rules())
+    screen, review = r.exclusions("fantasy", synopsis_only=True), r.exclusions("fantasy")
+    assert "Heavy gore" in screen and "Purely everyday" not in screen
+    assert "Heavy gore" in review and "Purely everyday" in review
+    st.update_rule(a, chapters_only=True)
+    assert all(row["chapters_only"] for row in st.rules())
+    assert Reviewer(None, CFG, [("all", "old style two-part rule")]).user_rules == [("all", "old style two-part rule", False)]
+    st.close()

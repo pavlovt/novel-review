@@ -141,9 +141,10 @@ class AIFatal(RuntimeError):
 
 
 class Reviewer:
-    def __init__(self, client, cfg: Config, user_rules: list[tuple[str, str]] | None = None,
+    def __init__(self, client, cfg: Config, user_rules: list[tuple] | None = None,
                  free_client=None):
-        """`user_rules`: your own rules as (scope, text), scope being 'all' or a category name.
+        """`user_rules`: your own rules as (scope, text) or (scope, text, chapters_only), scope being
+        'all' or a category name; a chapters-only rule is left out of the synopsis screen.
         `free_client`: an OpenRouter client for the synopsis screen (see `review.free_screen_model`);
         without one, or when it gives up, the screen goes to `review.screen_model`."""
         self.client, self.cfg = client, cfg
@@ -152,7 +153,7 @@ class Reviewer:
         # the prompts follow the config's language; any other language falls back to English
         self.screen_system, self.review_system = SYSTEMS.get(getattr(cfg, "language", "en"),
                                                              SYSTEMS["en"])
-        self.user_rules = list(user_rules or [])
+        self.user_rules = [(r[0], r[1], bool(r[2]) if len(r) > 2 else False) for r in (user_rules or [])]
         self.usage: dict[str, dict[str, int]] = {}     # model -> input / output / cached tokens
 
     def _count(self, model: str, usage) -> None:
@@ -199,14 +200,16 @@ class Reviewer:
             raise AIError(f"{model} gave no usable answer (stop_reason={msg.stop_reason})")
         return msg.parsed_output
 
-    def exclusions(self, category: str) -> str:
-        """The exclusion rules of the config plus your own rules that apply to this category."""
-        mine = [text for scope, text in self.user_rules if scope in ("all", category)]
+    def exclusions(self, category: str, synopsis_only: bool = False) -> str:
+        """The exclusion rules of the config plus your own rules that apply to this category. The
+        synopsis screen (`synopsis_only`) leaves out the rules you want judged from the chapters."""
+        mine = [text for scope, text, chapters_only in self.user_rules
+                if scope in ("all", category) and not (synopsis_only and chapters_only)]
         return "\n".join(f"- {r}" for r in [*self.cfg.exclude.rules, *mine]) or "(none)"
 
     def _screen_prompt(self, title: str, synopsis: str, category: str) -> str:
         cat = self.cfg.categories[category]
-        rules = self.exclusions(category)
+        rules = self.exclusions(category, synopsis_only=True)
         return (f"Category: {category}. {cat.describe}\n\nExclusion rules:\n{rules}\n\n"
                 f"Title: {title}\n\n<synopsis>\n{synopsis}\n</synopsis>")
 
@@ -281,7 +284,7 @@ class Reviewer:
         asked = sum(1 for m in transcript if m["role"] == "assistant" and not m.get("rule"))
         talk = "\n".join(f"{'Assistant' if m['role'] == 'assistant' else 'Reader'}: {m['text']}"
                          for m in transcript) or "(nothing yet)"
-        existing = "\n".join(f"- {t}" for _, t in self.user_rules) or "(none)"
+        existing = "\n".join(f"- {t}" for _, t, _ in self.user_rules) or "(none)"
         user = (f"Category of the book: {category or 'unknown'}. Categories: {', '.join(categories)}.\n"
                 f"Title: {novel['title']}\n\n<synopsis>\n{novel.get('synopsis') or '(none)'}\n</synopsis>\n\n"
                 f"Reader's reasons: {', '.join(tags) or '(none ticked)'}\n"
