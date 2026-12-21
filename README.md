@@ -49,16 +49,17 @@ to change).
 | `novel-review calibrate [FILE]` | Compares the AI with your verdicts on a calibration set. |
 | `novel-review compare-screen [--model ID] [--limit N]` | Runs an OpenRouter free model over synopses Haiku already screened and counts where they agree. Needs `OPENROUTER_API_KEY`; calls nothing from Anthropic. |
 
-The web UI has these screens: dashboard (live run progress), new run, review inbox, shelves,
-possible duplicates, candidates, novel detail, AI vs you, add URL and configuration.
+The web UI has these screens: Dashboard (live run details, per-book review and download status,
+pause/resume/stop controls), New run, Manual list, Shelves, Batches, Already read, Duplicates, My
+rules, Candidates, Novel detail, AI vs you, Add URL and Configuration (the Inbox link is hidden by
+default; set `ui.show_inbox: true` to show it, or visit `/inbox` directly).
 
 With `review.use_batches: true` (the default) a borderline novel is not sent to the borderline model at once. It
 is queued, and at the end of the run all queued novels go to the borderline model as one Message Batch (half
 price, answered within 24 hours). Books waiting for the batch count toward the run's quota, so a big
-job such as `--want fantasy=100` does not review more candidates than it needs. The next run (or
-the dashboard's "Top up") applies the answers first, downloads the accepted books and carries on
-discovering for what is still missing. `status` shows how many are waiting. Set it to `false` to
-review everything at once at full price.
+job such as `--want fantasy=100` does not review more candidates than it needs. The next run applies
+the answers first, downloads the accepted books and carries on discovering for what is still missing.
+`status` shows how many are waiting. Set it to `false` to review everything at once at full price.
 
 A daily run with Windows Task Scheduler is described in [docs/scheduling.md](docs/scheduling.md).
 
@@ -83,8 +84,11 @@ a time. Each language has its own folder, and inside it one folder per batch:
 
 - The date always comes first, so batches sort in order. A name that is already taken gets ` (2)`.
 - A book keeps the batch of the run that first looked at it, wherever its file ends up later, and
-  **Undo** puts it back in that batch's folder. The "Top up" button goes on with the batch of the run it finishes.
-- The inbox, Already read and Shelves screens have a language selector and a batch selector.
+  **Undo** puts it back in that batch's folder.
+- Copying a book to a shelf copies its EPUB from the batch folder so one book can sit on multiple
+  shelves while staying in its batch.
+- The Batches, Inbox, Already read and Shelves screens filter by language and batch; you can create,
+  rename, delete empty batches, and move books between batches on **Batches**.
 - The database is shared by both languages: a book already downloaded, read or discarded in any
   earlier batch is never fetched again, and a copy of it on another site counts as a duplicate.
 - English and Russian runs have separate run locks (`_run.lock`, `_run.ru.lock` in `library_dir`),
@@ -113,7 +117,7 @@ with the Haiku screens already stored in your database.
 
 ## Russian books
 
-A separate run with its own button (**New run → Start Russian run**) and its own settings in
+A separate run selected via the language dropdown (**New run** → choose **Russian**) with its own settings in
 `config.ru.yaml`, next to `config.yaml`. The English run never reads it. From the command line:
 `novel-review --config config.ru.yaml run --want fantasy-ru=3`.
 

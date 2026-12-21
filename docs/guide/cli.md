@@ -54,8 +54,8 @@ Without `--allow-remote`, any other host is refused, because the web UI has no p
 ## status
 
 Prints the latest run of the config's language with its quotas, the number of novels in each state, the inbox
-size, and how many borderline books wait for the batch. A run is `running`, `finished`, `short` (a quota was
-not filled) or `failed`.
+size, and how many borderline books wait for the batch. A run is `running`, `paused`, `finished`, `short` (a quota
+was not filled), `stopped` (stopped by the user) or `failed`.
 
 ## progress
 
@@ -63,7 +63,7 @@ The latest run as it is now: the accepted and rejected books with their scores, 
 
 | Option | |
 | --- | --- |
-| `--every SECONDS` | repeat every N seconds until the run ends. Default: once. |
+| `--every SECONDS` | repeat every N seconds while the run is `running` or `paused`, until it ends. Default: once. |
 
 ## discover
 

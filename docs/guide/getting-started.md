@@ -88,11 +88,12 @@ novel-review serve
 Open http://127.0.0.1:8000. The web UI starts even without a `config.yaml`, so you can paste one in on the
 **Config** screen.
 
-1. **New run**: tick the categories, set a number for each, and press **Start run**. Leave the sites unticked to
-   use them all.
-2. **Dashboard**: follow the run. It lists each accepted and rejected book with its score and reason, and the
-   download progress in chapters.
-3. **Inbox**: when the books arrive, accept each onto a shelf, mark it as already read, or reject it.
+1. **New run**: choose a **Language**, pick categories from the dropdown, set a number for each, and press
+   **Start run**. Leave the sites unticked to use them all.
+2. **Dashboard**: follow the active run at the top with live activity, per-book review details and download status,
+   and **Pause** / **Resume** / **Stop** controls.
+3. **Batches** / **Inbox**: when the books arrive, open the batch on **Batches** (or **Inbox** if enabled via
+   `ui.show_inbox`) to copy each book onto one or more shelves, mark it as already read, or reject it.
 
 A run started from the web UI runs inside the server. If you stop the server, the run stops too. It is marked
 interrupted the next time the server or `novel-review status` starts, and the lock it left does not block the

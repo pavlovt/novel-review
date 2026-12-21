@@ -57,10 +57,11 @@ novel-review serve                              # the web UI at http://127.0.0.1
   ones, sent as a half-price batch.
 - **No duplicates**: the same novel on another site, or a book you already read, is never fetched again.
 - **Your own rules**: reject a book in the inbox, explain why, and the AI turns it into a rule for later reviews.
-- **A library on disk**: an inbox folder per run, shelves as plain folders, and Already read and Discarded
-  folders, one set per language.
+- **A library on disk**: foldable batches (one inbox folder per run), multi-shelf copying onto plain folders, and
+  Already read and Discarded folders, one set per language.
 - **Russian books** from author.today and free Russian sites, with FB2 converted to EPUB.
-- **A web UI** with live run progress, and a Windows desktop app around it.
+- **A web UI** with live run monitoring (per-book review details, download status, and pause, resume, and stop
+  controls), and a Windows desktop app around it.
 
 ## Guides
 

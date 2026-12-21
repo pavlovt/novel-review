@@ -11,23 +11,33 @@ not.
 
 ## Dashboard
 
-What is going on now, updated live while a run is going.
+What is going on now, updated live while a run is `running` or `paused`.
 
-- **Right now**: the running run, per language. Each accepted book with its site, AI score, download state (a
-  progress bar in chapters, "waiting in the queue", "in your inbox", or "manual list") and the reason; each
-  rejected book with its score, the stage that rejected it and why.
-- **Latest run**: its status, times, the quota per category (`got / wanted`) and the summary.
-  **Top up** appears when a quota was not filled. It starts a run for the missing numbers, in the same batch.
+- **Current run**: only active runs (`running` or `paused`) appear at the top, one panel per active language (when no
+  run is active, it links to **New run**). Each panel shows:
+  - live activity (which site and page is being discovered, or which book and review stage is running now), start
+    time and elapsed duration, batch link, site filter, per-category quota progress bars, and summary counters;
+  - **Pause**, **Resume** and **Stop** buttons for runs controlled by this server. **Pause** holds the run at
+    checkpoints and stops queued downloads from starting; **Stop** finishes the run with status `stopped`, releases
+    the lock, keeps already downloaded books, and does not record cancelled queued downloads as errors;
+  - **Books in this run** (in-progress candidates and accepted books) and **Rejected** books, each with a status
+    badge, review details when available (AI score, model, review text, criteria, red flags, or stage reason /
+    current reviewing stage), and unambiguous download status (`Downloaded (in inbox)`, `Downloading` with a
+    chapter progress bar when available, `Queued (not started)`, `Not started`, `manual list`, `Failed`, or
+    `Not downloaded`).
+- **Latest run**: read-only summary of the latest run per language — its status, times, the quota per category
+  (`got / wanted`) and the summary. Finished runs cannot be restarted; start a new one from **New run**.
 - **Recent runs** and the number of novels in each state.
 
 ## New run
 
-Tick the categories and set a number for each; the numbers start from `default_quota`. Tick sites to use only
-those; none ticked means all. A batch name is optional: without one the batch is named after the date and the
-categories. **Start run** starts it and opens the dashboard.
+Choose a **Language** (`English` or `Russian`; changing it clears selected categories and updates available sites),
+pick one or more categories from the searchable multi-select dropdown, and set the quota for each (defaults come
+from `default_quota`). Tick sites to use only those; none ticked means all sites of that language. A batch name is
+optional: without one the batch is named after the date and the categories. **Start run** starts it and opens the
+dashboard.
 
-Below it, **Start Russian run** does the same with the categories of `config.ru.yaml`. An English and a Russian run
-can go at the same time; two of one language cannot.
+An English and a Russian run can go at the same time; two of one language cannot.
 
 ## Inbox
 
@@ -84,7 +94,7 @@ Each batch lists all books assigned to it **except** manual-list books and **Alr
   actions (**Approve**, **Reject**, **Re-review**, **Already read**, **Download now**), and **Move**.
 
 You can also **Create batch**, **Rename** a batch (renaming its inbox folder and updating stored file paths),
-and **Delete** an empty batch (no books assigned, no files in its folder, and no running run using it).
+and **Delete** an empty batch (no books assigned, no files in its folder, and no active (`running` or `paused`) run using it).
 
 ## Already read
 
@@ -148,7 +158,8 @@ author.today URL goes to the Russian config. The new book opens from a link and 
 
 ## Config
 
-Shows the categories, exclusions and main thresholds of `config.yaml` or `config.ru.yaml`, and an editor for the
-file. **Save** checks the YAML and the config first and refuses with the list of problems; the old file is kept as
-`.bak`. A Russian config must say `language: ru`. With `lncrawl_index` set, the page also lists every site lncrawl
-supports and which of them have an adapter.
+Shows the **Show Inbox link in the header** toggle (`ui.show_inbox`, off by default), plus the categories,
+exclusions and main thresholds of `config.yaml` or `config.ru.yaml`, and an editor for the file. **Save** checks
+the YAML and the config first and refuses with the list of problems; the old file is kept as `.bak`. A Russian
+config must say `language: ru`. With `lncrawl_index` set, the page also lists every site lncrawl supports and which
+of them have an adapter.

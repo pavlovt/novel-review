@@ -1,7 +1,7 @@
 # Russian books
 
 Russian books have a run of their own, with its own settings in `config.ru.yaml` next to `config.yaml`. The
-English run never reads that file. Start a Russian run with **New run → Start Russian run**, or:
+English run never reads that file. Start a Russian run with **New run** (choose **Russian** under **Language**), or:
 
 ```powershell
 novel-review --config config.ru.yaml run --want fantasy-ru=3

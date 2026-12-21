@@ -89,10 +89,9 @@ waits, and at the end of the run all waiting books go to that model as one Messa
 within 24 hours. A waiting book counts toward the run's quota, so a large quota does not review more candidates
 than it needs.
 
-The next run, or the dashboard's **Top up** button, applies the answers first, downloads the accepted books and
-goes on finding what is still missing. `novel-review status` shows how many books wait. An entry that gets no
-usable answer goes into the next batch, up to three times. Set `use_batches: false` to review everything at once,
-at full price.
+The next run applies the answers first, downloads the accepted books and goes on finding what is still missing.
+`novel-review status` shows how many books wait. An entry that gets no usable answer goes into the next batch, up to
+three times. Set `use_batches: false` to review everything at once, at full price.
 
 If the AI cannot be reached, the book is held, not rejected, and a later run tries again.
 

@@ -160,6 +160,12 @@ They must keep `ask_from <= ask_below <= fuzzy_title_min`.
 `library_dir` holds a folder per language. Both config files can name the same folder: English books go into its
 `en/` folder and Russian ones into `ru/`. See [Library](library.md).
 
+## ui
+
+| Key | Default | |
+| --- | --- | --- |
+| `show_inbox` | `false` | show the **Inbox** link in the header navigation bar (also toggleable on the **Config** screen) |
+
 ## search, lncrawl_index, language
 
 - `search`: a second way to find books, by searching each category keyword through lncrawl. It gives no ratings.
@@ -171,8 +177,8 @@ They must keep `ask_from <= ask_below <= fuzzy_title_min`.
 
 ## config.ru.yaml
 
-The same sections, with `language: ru`. The English run never reads it; the **Start Russian run** button and
-`novel-review --config config.ru.yaml ...` do. Its category names end in `-ru` so they never clash with the
+The same sections, with `language: ru`. The English run never reads it; choosing **Russian** on the **New run**
+screen and `novel-review --config config.ru.yaml ...` do. Its category names end in `-ru` so they never clash with the
 English ones. The differences from `config.yaml`:
 
 ```yaml

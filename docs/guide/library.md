@@ -35,15 +35,16 @@ Every run is a batch. Its books are kept together in one inbox folder, so you ca
 - Name a batch in the **New run** form or with `novel-review run --name`.
 - A book keeps the batch of the run that first looked at it, wherever its file goes later. **Undo** and
   **Back to inbox** put it back in that batch's folder.
-- **Top up** goes on with the batch of the run it finishes.
-- `_read` and `_discarded` are flat. The inbox, Shelves and Already read screens have a batch selector and a
-  language selector all the same.
+- Manage batches (create, rename, delete empty batches, and move books between batches of the same language) on the
+  **Batches** screen.
+- `_read` and `_discarded` are flat. The Batches, Inbox, Shelves and Already read screens filter by language and batch.
 
 ## The inbox
 
-A downloaded book lands in `<lang>/_inbox/<batch>/`. From there, on the [Inbox](web-ui.md#inbox) screen, you
-accept it onto a shelf, mark it read, or discard or reject it. Every decision is stored next to the AI's score, and
-the **AI vs you** screen compares the two.
+A downloaded book lands in `<lang>/_inbox/<batch>/`. The **Inbox** link in the header is hidden by default
+(`ui.show_inbox: false`) in favour of **Batches**, though `/inbox` still works directly. From either screen you
+copy a book onto a shelf, mark it read, or discard or reject it. Every decision is stored next to the AI's score,
+and the **AI vs you** screen compares the two.
 
 ## Shelves
 
@@ -53,7 +54,9 @@ shelf called "Cultivation favourites".
 - Create, rename and delete shelves on the **Shelves** screen. Renaming a shelf renames its folder.
 - A shelf belongs to one language and holds only that language's books.
 - Shelf names are unique across both languages. A name must be a valid folder name and must not start with `_`.
-- A book is on one shelf at a time; moving it moves the file.
+- Copying a book onto a shelf copies its EPUB from the batch folder so one book can sit on multiple shelves while
+  staying in its batch. **Move** moves that copy to another shelf of the same language, and **Remove** deletes the
+  shelf copy without removing the book from its batch.
 - A shelf can only be deleted when its folder is empty.
 
 ## Read and discarded
