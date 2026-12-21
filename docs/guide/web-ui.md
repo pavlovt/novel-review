@@ -1,0 +1,133 @@
+# Web UI
+
+`novel-review serve` starts it at http://127.0.0.1:8000. The desktop app shows the same screens in its own window.
+The menu at the top of every page: Dashboard, New run, Inbox, Manual list, Shelves, Already read, Duplicates,
+My rules, Candidates, AI vs you, Add URL and Config.
+
+Every change is a plain form: press a button, and the page comes back with a line saying what was done, or why
+not.
+
+## Dashboard
+
+What is going on now, updated live while a run is going.
+
+- **Right now**: the running run, per language. Each accepted book with its site, AI score, download state (a
+  progress bar in chapters, "waiting in the queue", "in your inbox", or "manual list") and the reason; each
+  rejected book with its score, the stage that rejected it and why.
+- **Latest run**: its status, times, the quota per category (`got / wanted`) and the summary.
+  **Top up** appears when a quota was not filled. It starts a run for the missing numbers, in the same batch.
+- **Recent runs** and the number of novels in each state.
+
+## New run
+
+Tick the categories and set a number for each; the numbers start from `default_quota`. Tick sites to use only
+those; none ticked means all. A batch name is optional: without one the batch is named after the date and the
+categories. **Start run** starts it and opens the dashboard.
+
+Below it, **Start Russian run** does the same with the categories of `config.ru.yaml`. An English and a Russian run
+can go at the same time; two of one language cannot.
+
+## Inbox
+
+Every downloaded book waits here, with its cover, site, AI score and reason, and a badge per stage. A language
+selector and a batch selector narrow the list. For each book:
+
+- **Accept** moves it onto the shelf you chose. Shelves of the book's own language are offered.
+- **Already read** moves it to the read folder. It is never fetched again.
+- **Open** opens the EPUB in your default EPUB app (Windows).
+- **Reject…** asks what was wrong, moves the book to Discarded, and can turn your answer into a rule. See
+  [Rejecting a book](#rejecting-a-book).
+
+Tick several books to accept them, mark them read, or **Discard (no reason)** them at once.
+
+**Discarded** lists the discarded books. **Undo** puts one back in the inbox, in its own batch's folder.
+**Delete discarded files...** asks for a confirmation and then deletes their EPUB files. The books stay in the
+database, so they are never fetched again.
+
+## Rejecting a book
+
+The reject form has eight reasons to tick, such as "weak prose" or "content I don't want", and a box for your own
+words. After **Reject and continue**, the chat page offers **Ask Claude about it** or **Skip**.
+
+Claude asks up to three questions, then proposes a rule. You can edit it, choose whether it applies to every
+category or one, and **Save rule**, choose **No rule**, or tell Claude what to change. A saved rule appears on
+**My rules**. The chat stays linked from the book in Discarded.
+
+## My rules
+
+Extra exclusion rules for every synopsis screen and review. A book that clearly breaks one is rejected, with the
+rule as the reason. Each rule has its text, its category (or every category) and a **chapters only** box: such a
+rule is not checked on the synopsis, only on the sample chapters. **Save** keeps an edit, **Switch off** keeps a
+rule without using it, and **Delete…** asks first. **Add a rule** writes one yourself.
+
+## Shelves
+
+Your own shelves, each a folder in the library. Create one with a name and a language, rename it (the folder is
+renamed too), or delete it when it is empty. Each book on a shelf has **Move** to another shelf of its language and
+**Already read**.
+
+## Already read
+
+The books you have read. **Open** opens one, and **Back to inbox** takes it off the list. A book marked read
+before it had a file has **Not read after all**, which sends it back to the candidates to be reviewed again.
+
+## Manual list
+
+Russian books the AI accepted that have no free copy to download. Each has its link, score, a summary and why no
+file was found. Get the file yourself, then open the book's **details** and upload it with **Import file**.
+**Dismiss ticked** removes the books you are done with; they are not
+searched for again. See [Russian books](russian.md#the-manual-list).
+
+## Possible duplicates
+
+Two books side by side, with author, site, chapters and synopsis. **Same book** records it; when the newer of the
+two is in the inbox it is discarded, and when it is still waiting it is rejected. **Different book** records that
+too. Your answers are remembered for later checks.
+
+## Candidates
+
+Every novel in the database, 200 to a page, with its state and the verdicts of the stages it reached. Filter by
+state, site, category, the last stage reached, its verdict, or a word in the title.
+
+## Novel detail
+
+One book: its state and reason, the metadata, the synopsis, the sample chapters the review read, a table per
+stage with the measured values and red flags, the AI scores per model and criterion, and your decisions.
+
+The buttons depend on the state. Before a book has a file:
+
+| Button | Offered when | What it does |
+| --- | --- | --- |
+| Approve | candidate, rejected | marks it approved; the next run that wants its category downloads it |
+| Reject | candidate, approved | marks it rejected |
+| Re-review | rejected, approved | clears the stage results and makes it a candidate again, to be reviewed afresh by a run or `novel-review review` |
+| Already read | candidate, approved, rejected | marks it read, so it is never fetched |
+| Not read after all | read | back to the candidates |
+| Download now | candidate, approved, rejected | downloads it now into the inbox, without a review or a duplicate check |
+
+**Download now** counts as your approval. It is refused while a run of the book's language is going. The page
+shows its progress and then the result.
+
+A book with no file also has **Import file**: upload an `.epub`, `.fb2` or `.fb2.zip` you got yourself, up to
+200 MB. An FB2 is converted to EPUB, and the book goes to the inbox.
+
+A book with a file has the inbox, shelf, read or discarded buttons for its state, and its cover.
+
+## AI vs you
+
+How often the AI agrees with you. Each of your decisions on a book with an AI score counts: accepting, approving
+or marking as read is a keep; discarding or rejecting is a drop. The page shows how many decisions the current
+`review.accept_at` gets right, a plot of the scores, and the agreement for every threshold from 4.0 to 9.0, so you
+can see where to move it.
+
+## Add URL
+
+Queues one novel URL, like `novel-review add`. It uses the config that has an adapter for the site, so an
+author.today URL goes to the Russian config. The new book opens from a link and is a candidate.
+
+## Config
+
+Shows the categories, exclusions and main thresholds of `config.yaml` or `config.ru.yaml`, and an editor for the
+file. **Save** checks the YAML and the config first and refuses with the list of problems; the old file is kept as
+`.bak`. A Russian config must say `language: ru`. With `lncrawl_index` set, the page also lists every site lncrawl
+supports and which of them have an adapter.
