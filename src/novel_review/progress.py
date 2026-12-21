@@ -18,7 +18,18 @@ from .dedup import fetch_url
 from .state import State
 
 ACCEPTED = ("approved", "downloaded", "inbox")
+_HAS_FILE_STATES = ("downloaded", "inbox", "shelved", "discarded", "read")
 SAMPLE_CHAPTERS = 4   # the review's sample (3 first, 1 recent) is cached by lncrawl: not yet a download
+_STAGE_LABELS = {
+    "stage1": "Metadata filter",
+    "stage2_keywords": "Keyword screen",
+    "stage2_ai": "AI synopsis screen",
+    "stage4": "Text checks",
+    "stage5": "AI review",
+    "dedup": "Duplicate check",
+    "manual": "Manual list",
+    "error": "Error",
+}
 
 
 def lncrawl_db_path() -> Path | None:
@@ -54,9 +65,135 @@ def chapter_progress(urls: list[str], db_path: Path | None = None) -> dict[str, 
     return {u: (int(done), int(total)) for u, total, done in rows}
 
 
-def _score(state: State, nid: int) -> tuple[float | None, str]:
+def _latest_score(state: State, nid: int) -> dict | None:
     scores = state.get_scores(nid)
-    return (scores[-1]["total"], scores[-1]["model"]) if scores else (None, "")
+    return scores[-1] if scores else None
+
+
+def _score(state: State, nid: int) -> tuple[float | None, str]:
+    last = _latest_score(state, nid)
+    return (last["total"], last["model"]) if last else (None, "")
+
+
+def _stage_label(stage: str) -> str:
+    return _STAGE_LABELS.get(stage, stage)
+
+
+def _download_info(n: dict, manual: bool, err_stage: dict | None, progress: dict | None,
+                   live: dict | None) -> tuple[str, str]:
+    state = n["state"]
+    nid = n["id"]
+    if n.get("file_path") or state in _HAS_FILE_STATES:
+        if state == "inbox":
+            return "downloaded", "Downloaded (in inbox)"
+        return "downloaded", f"Downloaded ({state})"
+    if manual:
+        return "manual", "Manual list (no free copy)"
+    if (live and nid in live["active_downloads"]) or (progress and progress.get("started")):
+        return "started", "Downloading"
+    if live and nid in live["queued_downloads"]:
+        return "queued", "Queued (not started)"
+    if err_stage and err_stage["data"].get("stage") == "download":
+        return "error", "Failed"
+    if state == "rejected":
+        return "skipped", "Not downloaded"
+    return "not_started", "Not started"
+
+
+def _status_badge(n: dict, dl_status: str, manual: bool, err_stage: dict | None,
+                  pending_batch: bool, is_reviewing: bool, review_stage: str) -> tuple[str, str]:
+    if is_reviewing:
+        return (f"Reviewing: {review_stage}" if review_stage else "Reviewing"), "running"
+    if n["state"] == "rejected":
+        return "Rejected", "rejected"
+    if n["state"] == "inbox":
+        return "Downloaded", "approved"
+    if n["state"] in ("downloaded", "shelved", "discarded", "read"):
+        return f"Downloaded ({n['state']})" if n["state"] != "downloaded" else "Downloaded", "approved"
+    if manual:
+        return "Manual list", "hold"
+    if dl_status == "started":
+        return "Downloading", "running"
+    if dl_status == "queued":
+        return "Queued", "hold"
+    if pending_batch:
+        return "Pending batch", "hold"
+    if err_stage:
+        return "Error", "hold"
+    if n["state"] == "approved":
+        return "Approved", "approved"
+    return n["state"].capitalize(), "hold"
+
+
+def _enrich_item(state: State, n: dict, run: dict, live: dict | None,
+                 progress: dict | None = None) -> dict:
+    nid = n["id"]
+    last_score = _latest_score(state, nid)
+    score = last_score["total"] if last_score else None
+    model = last_score["model"] if last_score else ""
+    criteria = last_score["criteria"] if last_score and isinstance(last_score["criteria"], dict) else {}
+    stage5 = state.get_stage(nid, "stage5")
+    stage2_ai = state.get_stage(nid, "stage2_ai")
+    manual_stage = state.get_stage(nid, "manual")
+    err_stage = state.get_stage(nid, "error")
+    raw_flags = (stage5["data"].get("red_flags") if stage5 else None)
+    red_flags = [str(f) for f in raw_flags] if isinstance(raw_flags, list) else []
+    manual = n["state"] == "approved" and not n["file_path"] and manual_stage is not None
+    pending_batch = bool(state.is_pending(nid))
+    is_reviewing = bool(live and live["current_book_id"] == nid)
+    review_stage = (live["current_book_stage"] if is_reviewing else "") or ""
+
+    stage = ""
+    stage_reason = ""
+    if n["state"] == "rejected":
+        row = state.db.execute(
+            "SELECT stage, reason FROM stage_results WHERE novel_id=? AND verdict='reject' "
+            "ORDER BY ts DESC LIMIT 1", (nid,)).fetchone()
+        if row:
+            stage = row["stage"]
+            stage_reason = row["reason"] or ""
+
+    review_text = (
+        (last_score["reason"] if last_score and last_score.get("reason") else "")
+        or (stage5["reason"] if stage5 and stage5.get("reason") else "")
+        or (stage2_ai["reason"] if stage2_ai and stage2_ai.get("reason") else "")
+        or stage_reason
+        or ""
+    )
+    dl_status, dl_label = _download_info(n, manual, err_stage, progress, live)
+    status_label, status_class = _status_badge(
+        n, dl_status, manual, err_stage, pending_batch, is_reviewing, review_stage)
+
+    return {
+        "id": nid,
+        "title": n["title"],
+        "author": n.get("author") or "",
+        "site": n["site"],
+        "score": score,
+        "model": model,
+        "criteria": criteria,
+        "red_flags": red_flags,
+        "review_text": review_text,
+        "reason": n["reason"] or "",
+        "state": n["state"],
+        "chapters": n["chapters"],
+        "url": fetch_url(n),
+        "progress": progress,
+        "carried": n["updated"] < run["started"],
+        "manual": manual,
+        "manual_reason": (manual_stage["reason"] or "") if manual_stage else "",
+        "error_reason": (err_stage["reason"] or "") if err_stage else "",
+        "pending_batch": pending_batch,
+        "is_reviewing": is_reviewing,
+        "review_stage": review_stage,
+        "stage": stage,
+        "stage_label": _stage_label(stage) if stage else "",
+        "stage_reason": stage_reason,
+        "download_status": dl_status,
+        "download_label": dl_label,
+        "status_label": status_label,
+        "status_class": status_class,
+    }
 
 
 def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = None,
@@ -71,10 +208,22 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
                 run_id = rid
                 break
     run = state.get_run(run_id) if run_id else None
-    out = {"run": run, "quotas": state.quota_status(run_id) if run else {},
-           "accepted": [], "rejected": [], "reviewed": 0}
+    out = {
+        "run": run,
+        "quotas": state.quota_status(run_id) if run else {},
+        "accepted": [],
+        "rejected": [],
+        "in_progress": [],
+        "reviewed": 0,
+        "live": None,
+        "batch": None,
+        "elapsed": "",
+        "counts": {},
+    }
     if not run:
         return out
+    live = runner.live_info(run["id"])
+    batch = state.get_batch(run.get("batch_id"))
     lang = runner.run_language(state, run_id, cfgs)
     # a finished run lists only what changed while it ran, not later hand actions (undo, dismiss);
     # timestamps are fixed-width UTC ISO strings, so they compare correctly as text
@@ -88,23 +237,14 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
             "SELECT * FROM novels WHERE state = 'approved' OR (updated >= ? AND state IN "
             "('downloaded','inbox','rejected')) ORDER BY updated", (run["started"],))
     accepted, rejected = [], []
+    seen_ids: set[int] = set()
     for r in novels:
         n = dict(r)
         if library.book_language(state, n, cfgs) != lang:   # the one rule: batch first, then the site
             continue
-        score, model = _score(state, n["id"])
-        item = {"id": n["id"], "title": n["title"], "site": n["site"], "score": score,
-                "model": model, "reason": n["reason"] or "", "state": n["state"],
-                "chapters": n["chapters"], "url": fetch_url(n), "progress": None,
-                "carried": n["updated"] < run["started"],   # approved by an earlier run, downloaded now
-                # accepted, but no free copy exists: the file is yours to fetch
-                "manual": n["state"] == "approved" and not n["file_path"]
-                          and state.get_stage(n["id"], "manual") is not None}
+        item = _enrich_item(state, n, run, live)
+        seen_ids.add(item["id"])
         if n["state"] == "rejected":
-            stage = state.db.execute(
-                "SELECT stage FROM stage_results WHERE novel_id=? AND verdict='reject' "
-                "ORDER BY ts DESC LIMIT 1", (n["id"],)).fetchone()
-            item["stage"] = stage["stage"] if stage else ""
             rejected.append(item)
         else:
             accepted.append(item)
@@ -117,8 +257,81 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
         a["progress"] = {"done": done, "total": total,
                          "started": a["url"] in found and done > SAMPLE_CHAPTERS,
                          "pct": round(100 * done / total, 1) if total else 0.0}
-    out.update(accepted=accepted, rejected=rejected,
-               reviewed=sum(not a["carried"] for a in accepted) + len(rejected))
+        if a["progress"]["started"] and a["download_status"] in ("not_started", "queued"):
+            a["download_status"] = "started"
+            a["download_label"] = "Downloading"
+            if not a["is_reviewing"]:
+                a["status_label"] = "Downloading"
+                a["status_class"] = "running"
+
+    in_progress: list[dict] = []
+    cand_rows: list[dict] = []
+    if live:
+        for nid in live["touched_books"]:
+            if nid in seen_ids:
+                continue
+            row = state.get_novel(nid)
+            if row is not None and row["state"] == "candidate":
+                cand_rows.append(row)
+                seen_ids.add(nid)
+        cur_id = live["current_book_id"]
+        if cur_id is not None and cur_id not in seen_ids:
+            row = state.get_novel(cur_id)
+            if row is not None and row["state"] == "candidate":
+                cand_rows.append(row)
+                seen_ids.add(cur_id)
+    if not run["finished"]:
+        extra_rows = state.db.execute(
+            "SELECT * FROM novels WHERE state = 'candidate' AND updated >= ? ORDER BY updated",
+            (run["started"],)).fetchall()
+        for r in extra_rows:
+            if r["id"] in seen_ids:
+                continue
+            n = dict(r)
+            if library.book_language(state, n, cfgs) != lang:
+                continue
+            has_activity = (
+                state.is_pending(n["id"])
+                or state.get_stage(n["id"], "error") is not None
+                or state.get_stage(n["id"], "dedup") is not None
+                or state.get_stage(n["id"], "stage2_ai") is not None
+            )
+            if has_activity:
+                cand_rows.append(n)
+                seen_ids.add(n["id"])
+    for n in cand_rows:
+        in_progress.append(_enrich_item(state, n, run, live))
+    in_progress.sort(key=lambda x: (not x["is_reviewing"], not x["pending_batch"], x["id"]))
+
+    fresh_accepted = sum(not a["carried"] for a in accepted)
+    carried = sum(a["carried"] for a in accepted)
+    downloading = sum(a["download_status"] == "started" for a in accepted)
+    downloaded = sum(a["download_status"] == "downloaded" for a in accepted)
+    not_started = sum(a["download_status"] in ("not_started", "queued") for a in accepted)
+    manual = sum(bool(a["manual"]) for a in accepted)
+    pending = sum(bool(x["pending_batch"]) for x in [*in_progress, *accepted])
+    errors = sum(bool(x["error_reason"]) for x in [*in_progress, *accepted])
+
+    out.update(
+        accepted=accepted,
+        rejected=rejected,
+        in_progress=in_progress,
+        reviewed=fresh_accepted + len(rejected),
+        live=live,
+        batch=batch,
+        elapsed=_since(run["started"]),
+        counts={
+            "accepted": fresh_accepted,
+            "rejected": len(rejected),
+            "carried": carried,
+            "downloading": downloading,
+            "downloaded": downloaded,
+            "not_started": not_started,
+            "manual": manual,
+            "pending": pending,
+            "errors": errors,
+        },
+    )
     return out
 
 
@@ -198,6 +411,6 @@ def watch(state_path, every: float = 180.0, out=None, cfg=None) -> int:
         now = time.monotonic()
         print(format_report(snap, previous, now - last, datetime.now().strftime("%H:%M")), file=out, flush=True)
         previous, last = snap, now
-        if not snap["run"] or snap["run"]["status"] != "running":
+        if not snap["run"] or snap["run"]["status"] not in ("running", "paused"):
             return 0
         time.sleep(every)

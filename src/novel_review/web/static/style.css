@@ -78,3 +78,21 @@ summary.batch-summary:hover .batch-title { text-decoration: underline; }
 .run-sites { display: flex; flex-direction: column; gap: .25rem; }
 .run-sites label { margin: 0; }
 .run-sites-empty { color: var(--pico-muted-color); margin: 0; }
+/* Dashboard active run panel */
+.run-panel { border: 1px solid var(--pico-muted-border-color); border-radius: var(--pico-border-radius); padding: .9rem 1rem; margin: .75rem 0 1.25rem; }
+.run-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: .5rem; }
+.run-panel-head h2 { margin: 0; }
+.run-controls { display: flex; gap: .5rem; align-items: center; }
+.run-controls form { display: inline; margin: 0; }
+.run-controls button { width: auto; margin: 0; }
+.run-meta { margin: .35rem 0 .75rem; font-size: .92em; }
+.run-quotas-live { display: flex; flex-direction: column; gap: .35rem; max-width: 30rem; margin: .5rem 0 .75rem; }
+.run-quota-live-row { display: grid; grid-template-columns: 11rem 1fr; align-items: center; gap: .6rem; }
+.run-quota-live-row progress { margin: 0; }
+.state-running { background: #cfe0f5; color: #153457; }
+.state-paused, .state-hold { background: #f3e6b8; color: #4a3b0c; }
+.state-stopped, .state-short { background: #e8e0cc; color: #4a3d1c; }
+.state-failed { background: #f0cccc; color: #4a1c1c; }
+.state-finished { background: #cfe8cf; color: #1d3b1d; }
+.muted { color: var(--pico-muted-color); }
+.flag-note { color: #e08b8b; }

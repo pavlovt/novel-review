@@ -636,12 +636,15 @@ def test_run_page_without_a_russian_config(tmp_path):
     assert "not found" in env.post("/run", lang="ru", cat=["x"]).text and not env.started
 
 
-def test_topup_of_a_russian_run_uses_the_russian_config(tmp_path):
+def test_russian_dashboard_has_no_topup_button_or_route(tmp_path):
     env = WebEnv(tmp_path)
     with State(env.db) as st:
         rid = st.start_run({"fantasy-ru": 2})
-    env.post("/run/topup", run_id=rid)
-    assert env.started[-1][1].name == "config.ru.yaml" and env.started[-1][2] == {"fantasy-ru": 1}
+        st.finish_run(rid, "short")
+    assert "Top up" not in env.client.get("/dashboard").text
+    resp = env.client.post("/run/topup", content=f"run_id={rid}", headers=H)
+    assert resp.status_code == 404
+    assert not env.started
 
 
 def test_manual_list_page_and_dismiss(tmp_path):

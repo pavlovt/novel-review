@@ -123,6 +123,7 @@ MIGRATIONS = [
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
+ACTIVE_RUN_STATUSES = ("running", "paused")
 _NOVEL_COLS = ("url", "site", "title", "author", "alt_names", "synopsis", "genres", "tags",
                "status", "chapters", "rating", "votes", "rating_scale", "last_update",
                "has_mtl", "source_url")
@@ -389,6 +390,11 @@ class State:
                                (run_id,))
         return {r["category"]: (r["got"], r["wanted"]) for r in rows}
 
+    def set_run_status(self, run_id: int, status: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE runs SET status=? WHERE id=? AND finished IS NULL",
+                            (status, run_id))
+
     def finish_run(self, run_id: int, status: str, summary: str = "") -> None:
         with self.db:
             self.db.execute("UPDATE runs SET finished=?, status=?, summary=? WHERE id=?",
@@ -398,7 +404,7 @@ class State:
         """Close runs that never finished. Call only while holding the run lock."""
         with self.db:
             self.db.execute("UPDATE runs SET finished=?, status='failed', summary=? "
-                            "WHERE status='running'", (_now(), summary))
+                            "WHERE status IN ('running', 'paused')", (_now(), summary))
 
     def get_run(self, run_id: int) -> dict | None:
         row = self.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
@@ -454,7 +460,7 @@ class State:
         if n:
             raise ValueError(f"batch is not empty ({n} books)")
         running = self.db.execute(
-            "SELECT COUNT(*) FROM runs WHERE batch_id=? AND status='running'",
+            "SELECT COUNT(*) FROM runs WHERE batch_id=? AND status IN ('running', 'paused')",
             (batch_id,)).fetchone()[0]
         if running:
             raise ValueError("a run is currently using this batch")

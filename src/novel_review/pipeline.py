@@ -33,7 +33,8 @@ def _stage5_data(v: Verdict) -> dict:
 
 def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: Reviewer,
                  sample_fn: Callable = engine.sample,
-                 hcfg: heuristics.HeuristicsConfig | None = None, defer: bool = False) -> str:
+                 hcfg: heuristics.HeuristicsConfig | None = None, defer: bool = False,
+                 on_stage: Callable[[str], None] | None = None) -> str:
     """Returns the novel's resulting state: rejected, approved, or candidate (AI unavailable;
     nothing is decided, so a later run retries). With `defer`, a borderline novel is queued for
     the Opus batch and the result is "pending": it stays a candidate until the answer is applied."""
@@ -43,17 +44,23 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
     if hcfg is None and lang != "en":    # English keeps the defaults it always had
         hcfg = heuristics.HeuristicsConfig(language=lang)
 
+    if on_stage:
+        on_stage("Metadata filter")
     r1 = stage1(c, cfg, site_means=state.site_means())
     if not r1.passed:
         return _reject(state, nid, "stage1", r1.reasons)
     state.set_stage(nid, "stage1", "pass")
 
+    if on_stage:
+        on_stage("Keyword screen")
     r2 = stage2_keywords(c, cfg)
     if not r2.passed:
         return _reject(state, nid, "stage2_keywords", r2.reasons)
 
     passed = state.get_stage(nid, "stage2_ai")
     if not (passed and passed["verdict"] == "pass"):  # a retry after a hold keeps the earlier pass
+        if on_stage:
+            on_stage("AI synopsis screen")
         try:
             s = reviewer.screen(c.title, c.synopsis, category)
         except AIError as e:
@@ -71,6 +78,8 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
         # a retry after a stage 5 hold: the sample passed its checks already, so reuse it
         texts = [s["text"] for s in stored]
     else:
+        if on_stage:
+            on_stage("Fetching sample chapters")
         meta, chapters = sample_fn(fetch_url(row), first=first, last=last)
         # kept whatever the verdict, so a rejected book's chapters can be read later
         state.save_samples(nid, [(getattr(ch, "serial", i), getattr(ch, "title", ""), ch.text)
@@ -78,11 +87,15 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
         if cfg.filters.reject_mtl and getattr(meta, "mtl", False):
             return _reject(state, nid, "stage4", ["source is flagged machine-translated by lncrawl"])
         texts = [ch.text for ch in chapters]
+        if on_stage:
+            on_stage("Text checks")
         h = heuristics.check_chapters(texts, hcfg)
         if not h.passed:
             return _reject(state, nid, "stage4", h.reasons, {"metrics": h.metrics})
         state.set_stage(nid, "stage4", "pass", data={"metrics": h.metrics})
 
+    if on_stage:
+        on_stage("AI review")
     try:
         v = reviewer.review(c.title, category, texts, defer=defer)
     except AIError as e:

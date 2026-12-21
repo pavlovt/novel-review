@@ -304,16 +304,18 @@ def test_the_new_run_form_takes_an_optional_batch_name(tmp_path):
     assert "batch_name" in env.client.get("/run").text
 
 
-def test_a_top_up_continues_the_batch_of_its_run(tmp_path):
+def test_top_up_route_is_removed_and_finished_runs_cannot_restart(tmp_path):
     env = Env(tmp_path)
     with State(env.db) as st:
         bid = st.add_batch("en", "", "2026-12-20 fantasy 2")
         rid = st.start_run({"fantasy": 2}, bid)
-        plain = st.start_run({"fantasy": 2})
-    env.post("/run/topup", run_id=rid)
-    assert env.started[-1][3:] == ([], "", bid)
-    env.post("/run/topup", run_id=plain)
-    assert env.started[-1][3:] == ([],)
+        st.finish_run(rid, "short")
+    resp = env.client.post("/run/topup", content=f"run_id={rid}", headers={"content-type": "application/x-www-form-urlencoded"})
+    assert resp.status_code == 404
+    assert not env.started
+    page = env.client.get("/dashboard").text
+    assert "Top up" not in page
+    assert "No run is currently active" in page
 
 
 def test_a_shelf_is_made_in_the_chosen_language(tmp_path):

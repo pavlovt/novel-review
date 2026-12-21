@@ -168,18 +168,16 @@ def test_duplicates_same_and_different(env):
     assert "invalid" in env.post("/duplicates/resolve", a=1, b=2, answer="x").text
 
 
-def test_dashboard_progress_and_topup(env):
+def test_dashboard_progress_and_no_topup(env):
     with State(env.db) as st:
         rid = st.start_run({"fantasy": 3, "apocalypse": 2})
         st.add_to_quota(rid, "fantasy", 2)
         env.inbox_book(st)
     r = env.client.get("/dashboard")
     assert "fantasy 2 / 3" in r.text and "apocalypse 0 / 2" in r.text and "1 waiting" in r.text
-    assert "Top up (fantasy 1)" in r.text
-    env.post("/run/topup", run_id=rid)
-    assert env.started[-1][2] == {"fantasy": 1}
-    env.short = {}
-    assert "Top up" not in env.client.get("/dashboard").text
+    assert "Top up" not in r.text
+    assert env.client.post("/run/topup", content=f"run_id={rid}", headers=H).status_code == 404
+    assert not env.started
 
 
 def test_dashboard_without_runner(tmp_path):

@@ -1,36 +1,135 @@
-{% for g in groups %}{% set live = g.live %}
-{% if live and live.run %}
-<h2>Right now{% if groups|length > 1 %} &middot; {{ g.label }}{% endif %} &middot; run #{{ live.run.id }} {{ live.run.status }}</h2>
-{% set carried = live.accepted|selectattr("carried")|list|length %}
-<p>Reviewed in this run {{ live.reviewed }}: {{ live.accepted|length - carried }} accepted, {{ live.rejected|length }} rejected{% if carried %}; {{ carried }} more approved earlier and still waiting{% endif %}</p>
-{% if live.accepted %}<h3>Accepted</h3>
-<table><tr><th>Book</th><th>Site</th><th>AI score</th><th>Download</th><th>Why</th></tr>
-{% for a in live.accepted %}<tr><td><a href="/novel/{{ a.id }}">{{ a.title }}</a>{% if a.carried %} <small>(approved earlier)</small>{% endif %}</td><td>{{ a.site }}</td>
-<td>{% if a.score is not none %}{{ "%.2f"|format(a.score) }}{% else %}&ndash;{% endif %}</td>
-<td>{% if a.state != "approved" %}{{ "in your inbox" if a.state == "inbox" else a.state }}
-{% elif a.manual %}<a href="/manual">manual list</a>: no free copy, fetch it yourself
-{% elif a.progress and a.progress.total and a.progress.started %}<progress max="{{ a.progress.total }}" value="{{ a.progress.done }}"></progress>
-{{ a.progress.done }} / {{ a.progress.total }} chapters &middot; {{ a.progress.pct }}% done, {{ (100 - a.progress.pct)|round(1) }}% left
-{% else %}waiting in the queue{% endif %}</td><td>{{ a.reason }}</td></tr>{% endfor %}</table>{% endif %}
-{% if live.rejected %}<h3>Rejected</h3>
-<table><tr><th>Book</th><th>Site</th><th>AI score</th><th>Stage</th><th>Why</th></tr>
-{% for r in live.rejected|reverse %}<tr><td><a href="/novel/{{ r.id }}">{{ r.title }}</a></td><td>{{ r.site }}</td>
-<td>{% if r.score is not none %}{{ "%.2f"|format(r.score) }}{% else %}&ndash;{% endif %}</td><td>{{ r.stage }}</td><td>{{ r.reason }}</td></tr>{% endfor %}</table>{% endif %}
-{% endif %}{% endfor %}
+{% if active_runs %}
+{% for item in active_runs %}{% set r = item.run %}{% set snap = item.live %}{% set ctrl = item.control %}{% set c = snap.counts %}
+<article class="run-panel">
+  <div class="run-panel-head">
+    <div>
+      <h2>Current run &middot; {{ item.label }} &middot; #{{ r.id }}
+        {% if ctrl and ctrl.stopping %}<span class="state state-stopped">stopping&hellip;</span>
+        {% elif ctrl and ctrl.pausing %}<span class="state state-hold">pausing&hellip;</span>
+        {% elif r.status == "paused" or (ctrl and ctrl.paused) %}<span class="state state-paused">paused</span>
+        {% else %}<span class="state state-running">{{ r.status }}</span>{% endif %}
+      </h2>
+    </div>
+    {% if item.controllable and not (ctrl and ctrl.stopping) %}
+    <div class="run-controls">
+      {% if r.status == "paused" or (ctrl and ctrl.paused) %}
+      <form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Resume</button></form>
+      {% else %}
+      <form method="post" action="/run/{{ r.id }}/pause"><button type="submit" class="secondary">Pause</button></form>
+      {% endif %}
+      <form method="post" action="/run/{{ r.id }}/stop"><button type="submit" class="secondary">Stop</button></form>
+    </div>
+    {% endif %}
+  </div>
+
+  <p class="run-meta">
+    {% if ctrl and ctrl.activity %}<strong>Now:</strong> {{ ctrl.activity }}<br>{% endif %}
+    <strong>Started:</strong> {{ r.started }}{% if snap.elapsed %} ({{ snap.elapsed }} elapsed){% endif %}
+    {% if item.batch %} &middot; <strong>Batch:</strong> <a href="/batches?open={{ item.batch.id }}">{{ item.batch.folder }}</a>{% endif %}
+    &middot; <strong>Sites:</strong> {% if ctrl and ctrl.sites %}{{ ctrl.sites | join(", ") }}{% else %}All sites{% endif %}
+  </p>
+
+  {% if snap.quotas %}
+  <div class="run-quotas-live">
+    {% for cat, q in snap.quotas.items() %}
+    <div class="run-quota-live-row">
+      <span><strong>{{ cat }}:</strong> {{ q[0] }} / {{ q[1] }}</span>
+      <progress max="{{ q[1] if q[1] > 0 else 1 }}" value="{{ q[0] }}"></progress>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <p class="run-meta">
+    <strong>Reviewed:</strong> {{ snap.reviewed }}
+    ({{ c.accepted }} accepted, {{ c.rejected }} rejected)
+    &middot; <strong>Downloading:</strong> {{ c.downloading }}
+    &middot; <strong>Downloaded:</strong> {{ c.downloaded }}
+    &middot; <strong>Not started:</strong> {{ c.not_started }}
+    {% if c.manual %} &middot; <strong>Manual:</strong> {{ c.manual }}{% endif %}
+    {% if c.pending %} &middot; <strong>Pending batch:</strong> {{ c.pending }}{% endif %}
+    {% if c.errors %} &middot; <strong>Errors:</strong> {{ c.errors }}{% endif %}
+    {% if c.carried %} &middot; <strong>Carried over:</strong> {{ c.carried }}{% endif %}
+  </p>
+
+  {% set active_books = snap.in_progress + snap.accepted %}
+  {% if active_books %}
+  <h3>Books in this run</h3>
+  <table>
+    <tr><th>Book</th><th>Status</th><th>Review</th><th>Download</th></tr>
+    {% for b in active_books %}
+    <tr>
+      <td>
+        <a href="/novel/{{ b.id }}">{{ b.title }}</a>{% if b.carried %} <small>(approved earlier)</small>{% endif %}
+        <br><small class="muted">{{ b.site }}{% if b.author %} &middot; {{ b.author }}{% endif %}</small>
+      </td>
+      <td><span class="state state-{{ b.status_class }}">{{ b.status_label }}</span></td>
+      <td>
+        {% if b.score is not none %}<strong>AI {{ "%.2f"|format(b.score) }}</strong>{% if b.model %} <small>({{ b.model }})</small>{% endif %}{% endif %}
+        {% if b.review_text %}{% if b.score is not none %}<br>{% endif %}{{ b.review_text }}{% elif b.is_reviewing and b.review_stage %}<small>{{ b.review_stage }}&hellip;</small>{% elif b.error_reason %}<small class="flag-note">{{ b.error_reason }}</small>{% elif b.score is none %}<small class="muted">Not reviewed yet</small>{% endif %}
+        {% if b.criteria %}<br><small class="muted">{% for k, v in b.criteria.items() %}{{ k }}: {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</small>{% endif %}
+        {% if b.red_flags %}<br><small class="flag-note">Red flags: {{ b.red_flags | join(", ") }}</small>{% endif %}
+      </td>
+      <td>
+        {% if b.download_status == "downloaded" %}<span class="state state-approved">{{ b.download_label }}</span>
+        {% elif b.download_status == "manual" %}<a href="/manual">manual list</a>: no free copy{% if b.manual_reason %}<br><small class="muted">{{ b.manual_reason }}</small>{% endif %}
+        {% elif b.download_status == "started" %}
+          {% if b.progress and b.progress.total and b.progress.started %}
+            <progress max="{{ b.progress.total }}" value="{{ b.progress.done }}"></progress>
+            <small>{{ b.progress.done }} / {{ b.progress.total }} chapters &middot; {{ b.progress.pct }}% done</small>
+          {% else %}<span class="state state-running">Downloading&hellip;</span>{% endif %}
+        {% elif b.download_status == "queued" %}<span class="state state-hold">Queued (not started)</span>
+        {% elif b.download_status == "error" %}<span class="state state-failed">Failed</span>{% if b.error_reason %}<br><small class="flag-note">{{ b.error_reason }}</small>{% endif %}
+        {% elif b.download_status == "skipped" %}<small class="muted">Not downloaded</small>
+        {% else %}<small class="muted">Not started</small>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  {% if snap.rejected %}
+  <h3>Rejected</h3>
+  <table>
+    <tr><th>Book</th><th>Stage</th><th>Review / Why</th><th>Download</th></tr>
+    {% for rbook in snap.rejected|reverse %}
+    <tr>
+      <td>
+        <a href="/novel/{{ rbook.id }}">{{ rbook.title }}</a>
+        <br><small class="muted">{{ rbook.site }}{% if rbook.author %} &middot; {{ rbook.author }}{% endif %}</small>
+      </td>
+      <td>{% if rbook.stage_label %}{{ rbook.stage_label }} <small class="muted">({{ rbook.stage }})</small>{% elif rbook.stage %}{{ rbook.stage }}{% else %}&ndash;{% endif %}</td>
+      <td>
+        {% if rbook.score is not none %}<strong>AI {{ "%.2f"|format(rbook.score) }}</strong>{% if rbook.model %} <small>({{ rbook.model }})</small>{% endif %}{% endif %}
+        {% if rbook.review_text %}{% if rbook.score is not none %}<br>{% endif %}{{ rbook.review_text }}{% elif rbook.reason %}{% if rbook.score is not none %}<br>{% endif %}{{ rbook.reason }}{% else %}<small class="muted">No review details</small>{% endif %}
+        {% if rbook.stage_reason and rbook.stage_reason != rbook.review_text %}<br><small class="muted">{{ rbook.stage_reason }}</small>{% endif %}
+        {% if rbook.criteria %}<br><small class="muted">{% for k, v in rbook.criteria.items() %}{{ k }}: {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</small>{% endif %}
+        {% if rbook.red_flags %}<br><small class="flag-note">Red flags: {{ rbook.red_flags | join(", ") }}</small>{% endif %}
+      </td>
+      <td><small class="muted">Not downloaded</small></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  {% if not active_books and not snap.rejected %}
+  <p class="muted">No books reviewed or queued yet in this run.</p>
+  {% endif %}
+</article>
+{% endfor %}
+{% else %}
+<p>No run is currently active. <a href="/run">Start a new run</a>.</p>
+{% endif %}
 <p>Inbox: <a href="/inbox">{{ inbox }} waiting</a></p>
-{% for g in groups %}{% set latest = g.latest %}{% set short = g.short %}
+{% for g in groups %}{% set latest = g.latest %}
 <h2>Latest run{% if groups|length > 1 %} &middot; {{ g.label }}{% endif %}</h2>
-<p>Run #{{ latest.id }} &middot; {{ latest.status }} &middot; started {{ latest.started }}{% if latest.finished %}, finished {{ latest.finished }}{% endif %}</p>
+<p>Run #{{ latest.id }} &middot; <span class="state state-{{ latest.status }}">{{ latest.status }}</span> &middot; started {{ latest.started }}{% if latest.finished %}, finished {{ latest.finished }}{% endif %}</p>
 <ul>{% for cat, q in latest.quotas.items() %}<li>{{ cat }} {{ q[0] }} / {{ q[1] }}</li>{% endfor %}</ul>
 {% if latest.summary %}<pre>{{ latest.summary }}</pre>{% endif %}
-{% if short %}
-<form method="post" action="/run/topup"><input type="hidden" name="run_id" value="{{ latest.id }}">
-<button type="submit">Top up ({% for c, n in short.items() %}{{ c }} {{ n }}{% if not loop.last %}, {% endif %}{% endfor %})</button></form>
-{% endif %}
 {% else %}<p>No runs yet. <a href="/run">Start one</a>.</p>{% endfor %}
 <h2>Recent runs</h2>
 <table><tr><th>#</th><th>Status</th><th>Started</th><th>Progress</th></tr>
-{% for r in runs %}<tr><td>{{ r.id }}</td><td>{{ r.status }}</td><td>{{ r.started }}</td>
+{% for r in runs %}<tr><td>{{ r.id }}</td><td><span class="state state-{{ r.status }}">{{ r.status }}</span></td><td>{{ r.started }}</td>
 <td>{% for cat, q in r.quotas.items() %}{{ cat }} {{ q[0] }} / {{ q[1] }}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
 {% endfor %}</table>
 <h2>Novels per state</h2>

@@ -17,11 +17,11 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
 
-from .. import library, progress
+from .. import library, progress, runner
 from ..config import language_configs, load_config
 from ..library import LibraryError
 from ..runner import run_language as runner_language
-from ..state import State
+from ..state import ACTIVE_RUN_STATUSES, State
 
 log = logging.getLogger(__name__)
 _NEWER_REJECTABLE = {"candidate", "approved", "downloaded"}
@@ -256,25 +256,50 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         with State(db_path) as st:
             ids = [r[0] for r in st.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 10")]
             runs = [{**st.get_run(i), "quotas": st.quota_status(i)} for i in ids]
+            active_ids = [r[0] for r in st.db.execute(
+                "SELECT id FROM runs WHERE status IN ('running', 'paused') ORDER BY id DESC")]
+            active_rows = [{**st.get_run(i), "quotas": st.quota_status(i)} for i in active_ids]
             counts = Counter(n["state"] for n in st.all_novels())
             try:
                 cfgs = list(language_configs(config_path or "config.yaml").values())
             except Exception:  # noqa: BLE001 - the quota names still tell the language
                 cfgs = []
+            active_runs = []
+            for r in active_rows:
+                lang = runner_language(st, r["id"], cfgs)
+                ctrl = runner.live_info(r["id"])
+                active_runs.append({
+                    "language": lang,
+                    "label": {"en": "English", "ru": "Russian"}[lang],
+                    "run": r,
+                    "live": progress.snapshot(st, r["id"], cfgs=cfgs),
+                    "control": ctrl,
+                    "controllable": ctrl is not None,
+                    "batch": st.get_batch(r.get("batch_id")),
+                })
             # one block per language that has had a run: an English and a Russian run can go together
             groups = []
             for r in runs:
                 lang = runner_language(st, r["id"], cfgs)
                 if any(g["language"] == lang for g in groups):
                     continue
-                groups.append({"language": lang, "label": {"en": "English", "ru": "Russian"}[lang],
-                               "latest": r, "short": missing(st, r["id"]),
-                               "live": progress.snapshot(st, r["id"], cfgs=cfgs)})
+                groups.append({
+                    "language": lang,
+                    "label": {"en": "English", "ru": "Russian"}[lang],
+                    "latest": r,
+                    "live": progress.snapshot(st, r["id"], cfgs=cfgs),
+                })
             latest = runs[0] if runs else None
             first = groups[0] if groups else {}
-        return {"latest": latest, "runs": runs, "counts": sorted(counts.items()),
-                "inbox": counts.get("inbox", 0), "short": first.get("short"), "live": first.get("live"),
-                "groups": groups}
+        return {
+            "latest": latest,
+            "runs": runs,
+            "counts": sorted(counts.items()),
+            "inbox": counts.get("inbox", 0),
+            "live": first.get("live"),
+            "groups": groups,
+            "active_runs": active_runs,
+        }
 
     @app.get("/dashboard")
     def dashboard(request: Request):
@@ -283,8 +308,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     @app.get("/dashboard/events")
     async def dashboard_events(poll_seconds: float = 2.0):
         """Server-sent events: the live part of the dashboard, re-sent whenever it changes while
-        a run is going. With no run going the stream ends after one event and the browser
-        reconnects after `retry` ms, so a run started later is picked up too."""
+        a run is active (running or paused). With no active run the stream ends after one event
+        and the browser reconnects after `retry` ms, so a run started later is picked up too."""
         if not math.isfinite(poll_seconds):
             poll_seconds = 2.0
         poll_seconds = max(MIN_POLL_SECONDS, min(poll_seconds, MAX_POLL_SECONDS))
@@ -299,7 +324,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                     last = html
                     yield "event: dashboard\n" + "".join(
                         f"data: {line}\n" for line in html.splitlines()) + "\n"
-                if not any(g["latest"]["status"] == "running" for g in ctx["groups"]):
+                if not ctx["active_runs"]:
                     return
                 await asyncio.sleep(poll_seconds)
         return StreamingResponse(stream(), media_type="text/event-stream",
@@ -393,21 +418,41 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     async def run_start(request: Request):
         return _start_run(_form(await request.body()))
 
-    @app.post("/run/topup")
-    async def topup(request: Request):
-        run_id = _int(_one(_form(await request.body()), "run_id"))
+    @app.post("/run/{run_id}/pause")
+    def pause_run_route(run_id: int):
         with State(db_path) as st:
-            short = missing(st, run_id) if run_id else None
-            run = st.get_run(run_id) if run_id else None
-        if not short:
-            return _back("/dashboard", err="nothing to top up")
-        try:
-            # the top-up goes on with the batch of the run it finishes
-            run_starter(db_path, config_for(short), short, [],
-                        *(("", run["batch_id"]) if run and run.get("batch_id") else ()))
-        except Exception as e:  # noqa: BLE001 - shown to the user
-            return _back("/dashboard", err=f"could not start the run: {e}")
-        return _back("/dashboard", msg="top-up run started")
+            r = st.get_run(run_id)
+            if r is None:
+                return _back("/dashboard", err=f"run #{run_id} not found")
+            if r["finished"] is not None or r["status"] not in ACTIVE_RUN_STATUSES:
+                return _back("/dashboard", err=f"run #{run_id} is not active")
+            if not runner.pause_run(run_id, st):
+                return _back("/dashboard", err=f"run #{run_id} cannot be paused (not controlled by this server)")
+        return _back("/dashboard", msg=f"pause requested for run #{run_id}")
+
+    @app.post("/run/{run_id}/resume")
+    def resume_run_route(run_id: int):
+        with State(db_path) as st:
+            r = st.get_run(run_id)
+            if r is None:
+                return _back("/dashboard", err=f"run #{run_id} not found")
+            if r["finished"] is not None or r["status"] != "paused":
+                return _back("/dashboard", err=f"run #{run_id} is not paused")
+            if not runner.resume_run(run_id, st):
+                return _back("/dashboard", err=f"run #{run_id} cannot be resumed (not controlled by this server)")
+        return _back("/dashboard", msg=f"resumed run #{run_id}")
+
+    @app.post("/run/{run_id}/stop")
+    def stop_run_route(run_id: int):
+        with State(db_path) as st:
+            r = st.get_run(run_id)
+            if r is None:
+                return _back("/dashboard", err=f"run #{run_id} not found")
+            if r["finished"] is not None or r["status"] not in ACTIVE_RUN_STATUSES:
+                return _back("/dashboard", err=f"run #{run_id} is not active")
+            if not runner.stop_run(run_id, st):
+                return _back("/dashboard", err=f"run #{run_id} cannot be stopped (not controlled by this server)")
+        return _back("/dashboard", msg=f"stop requested for run #{run_id}")
 
     # manual list: accepted books that have no free file ------------------------------------
     @app.get("/manual")
