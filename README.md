@@ -1,5 +1,7 @@
 # novel-review
 
+![novel-review: web novels reviewed before they are downloaded](docs/images/banner.png)
+
 A Python tool that runs unattended, finds novels on chosen sites that match chosen categories,
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
