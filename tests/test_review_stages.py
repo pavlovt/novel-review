@@ -181,8 +181,19 @@ def test_low_score_with_an_unsure_exclusion_is_not_escalated(defer):
 
 @pytest.mark.parametrize("defer", [False, True])
 def test_a_clear_exclusion_hit_is_not_escalated_even_when_borderline(defer):
-    v, c = review(review_result(6, exclusions_hit=["harem"], unsure_exclusions=True), defer=defer)
+    v, c = review(review_result(6, exclusions_hit=["harem"]), defer=defer)
     assert v.decision == "reject" and "harem" in v.reason and len(c.calls) == 1
+
+
+def test_an_unsure_exclusion_hit_on_a_score_that_could_pass_gets_a_second_opinion():
+    # the prompt has the model list the rule it doubts AND set unsure_exclusions
+    first = review_result(8.5, exclusions_hit=["harem"], unsure_exclusions=True)
+    v, c = review(first)
+    assert v.model == OPUS and len(c.calls) == 2
+    v, c = review(first, defer=True)
+    assert v.decision == "pending" and len(c.calls) == 1
+    v, c = review(review_result(3, exclusions_hit=["harem"], unsure_exclusions=True))
+    assert v.decision == "reject" and len(c.calls) == 1        # under reject_at: nothing to settle
 
 
 @pytest.mark.parametrize("first", [review_result(9, unsure_exclusions=True), review_result(6)])

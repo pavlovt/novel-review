@@ -216,3 +216,28 @@ def test_rate_limit_spaces_the_page_fetches(monkeypatch):
     sleeps.clear()
     list(discovery.discover("novelfull.com", "novelfull", ["Fantasy"], limit=2, scraper=fake))
     assert sleeps == []                 # no rate limit: no waiting
+
+
+def test_a_shared_memo_fetches_nothing_twice_across_calls():
+    fake = FakeScraper("novelfull_genre.html", "novelfull_novel.html")
+    memo = discovery.Memo()
+    first = list(discovery.discover("novelfull.com", "novelfull", ["Fantasy"], limit=2, scraper=fake,
+                                    memo=memo))
+    fetched = len(fake.fetched)
+    second = list(discovery.discover("novelfull.com", "novelfull", ["Fantasy"], limit=2, scraper=fake,
+                                     memo=memo))                    # another category, same listing
+    assert [c.url for c in second] == [c.url for c in first] and len(fake.fetched) == fetched
+    list(discovery.discover("novelfull.com", "novelfull", ["Fantasy"], limit=2, scraper=fake))
+    assert len(fake.fetched) > fetched                              # without a memo each call starts fresh
+
+
+def test_a_shared_memo_keeps_the_rate_limit_across_calls(monkeypatch):
+    now, sleeps = [100.0], []
+    monkeypatch.setattr(discovery, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(discovery, "_sleep", lambda s: (sleeps.append(s), now.__setitem__(0, now[0] + s)))
+    fake = FakeScraper("novelfull_genre.html", "novelfull_novel.html")
+    memo = discovery.Memo()
+    for genre in ("Fantasy", "Sci-fi"):             # two calls, each fetching only its listing page
+        list(discovery.discover("novelfull.com", "novelfull", [genre], limit=1, scraper=fake,
+                                rate_limit=0.5, memo=memo, skip=lambda url: True))
+    assert sleeps == [2.0]                          # the second call's first fetch waited for the clock

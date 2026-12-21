@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Candidates{% endblock %}
 {% block body %}
-<h1>Candidates</h1>
+<h1>Candidates ({{ total }})</h1>
 <form class="filters" method="get" action="/">
   <select name="state"><option value="">any state</option>
     {% for s in states %}<option value="{{ s }}" {% if s == f_state %}selected{% endif %}>{{ s }}</option>{% endfor %}

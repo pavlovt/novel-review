@@ -76,33 +76,45 @@ def make_scraper(base_url: str):
     return Scraper(origin=base_url)
 
 
+class Memo:
+    """What one site's fetches of a run remember between `discover` calls: the novel pages and
+    listing pages already fetched (so a book listed under several categories, or a page that
+    failed, is not fetched again) and when the last page went out (so the site's rate limit
+    holds across calls, not just inside one). Give the same Memo to every call for a site."""
+
+    def __init__(self) -> None:
+        self.novels: dict[str, Candidate | None] = {}   # novel page url -> its candidate, None if it failed
+        self.listings: dict[str, str] = {}               # listing page url -> its html
+        self.last: float | None = None                   # when the previous page fetch started
+
+
 def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
              limit: int | None = None, scraper=None, start_page: int = 1,
              skip: Callable[[str], bool] | None = None, free_only: bool = False,
-             rate_limit: float | None = None) -> Iterator[Candidate]:
+             rate_limit: float | None = None, memo: Memo | None = None) -> Iterator[Candidate]:
     """Yield full candidates for the novels in the given genre listings.
     `site` is a host such as novelfull.com. Listing order is kept (best first). Per genre it
     reads `pages` listing pages from `start_page` and yields at most `limit` novels. A novel
     whose url `skip` accepts is passed over without fetching its page and does not count toward
     the limit; a listing page with no novels, or one that fails, ends that genre; a novel page
-    that fails or has no title is passed over. A novel page is fetched once per call, however
-    many genres list it (a failed one is not tried again), and so is a listing page that two
-    genres share (an adapter may map several genres to one listing). With `rate_limit` (requests per
-    second, as in the site config) two page fetches are at least 1/rate_limit seconds apart."""
+    that fails or has no title is passed over. A novel page is fetched once per `memo` (one per
+    call when none is given), however many genres or categories list it (a failed one is not
+    tried again), and so is a listing page that two genres share (an adapter may map several
+    genres to one listing). With `rate_limit` (requests per second, as in the site config) two
+    page fetches are at least 1/rate_limit seconds apart, also across calls sharing a `memo`."""
     layout = LAYOUTS[adapter]
     base = f"https://{site}"
     scraper = scraper or make_scraper(base)
     gap = 1 / rate_limit if rate_limit else 0.0
-    last = [None]   # when the previous page fetch started
-    novels: dict[str, Candidate | None] = {}   # novel page url -> its candidate, None if it failed
-    listings: dict[str, str] = {}               # listing page url -> its html, fetched once per call
+    memo = memo or Memo()
+    novels, listings = memo.novels, memo.listings
 
     def get(url: str):
-        if gap and last[0] is not None:
-            wait = last[0] + gap - _monotonic()
+        if gap and memo.last is not None:
+            wait = memo.last + gap - _monotonic()
             if wait > 0:
                 _sleep(wait)
-        last[0] = _monotonic()
+        memo.last = _monotonic()
         return scraper.get_soup(url)
 
     for genre in genres or ["most-popular"]:
@@ -155,4 +167,4 @@ def fetch_novel(url: str, adapter: str, scraper=None) -> Candidate:
     return LAYOUTS[adapter].parse_novel(str(scraper.get_soup(url)), url)
 
 
-__all__ = ["LAYOUTS", "discover", "fetch_novel", "quote", "urljoin"]
+__all__ = ["LAYOUTS", "Memo", "discover", "fetch_novel", "quote", "urljoin"]

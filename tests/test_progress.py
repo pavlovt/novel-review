@@ -119,3 +119,34 @@ def test_a_finished_run_does_not_list_books_changed_after_it_ended(tmp_path):
     st.db.commit()
     assert {r["title"] for r in progress.snapshot(st)["rejected"]} == {"During Run", "After Run"}
     st.close()
+
+
+def test_a_book_approved_after_a_run_ended_is_not_its_accept(tmp_path):
+    st = State(tmp_path / "s.db")
+    rid = st.start_run({"fantasy": 3})
+    during, later = novel(st, "During Run"), novel(st, "Approved Later")
+    st.set_state(during, "approved", "AI 8")
+    st.finish_run(rid, "done")
+    st.db.execute("UPDATE runs SET started='2019-01-01T00:00:00+00:00' WHERE id=?", (rid,))
+    st.db.execute("UPDATE novels SET updated='2020-01-01T00:00:00+00:00' WHERE id=?", (during,))
+    st.db.execute("UPDATE novels SET updated='2999-01-01T00:00:00+00:00' WHERE id=?", (later,))
+    st.set_state(later, "approved", "approve by user")
+    st.db.execute("UPDATE novels SET updated='2999-01-01T00:00:00+00:00' WHERE id=?", (later,))
+    st.db.commit()
+    snap = progress.snapshot(st)
+    assert [a["title"] for a in snap["accepted"]] == ["During Run"] and snap["reviewed"] == 1
+    st.close()
+
+
+def test_the_dashboard_uses_the_batch_language_of_a_book(tmp_path):
+    from novel_review import library
+    st = State(tmp_path / "s.db")
+    rid = st.start_run({"fantasy": 3})
+    imported = st.add_novel(url="file:///D:/old/a.epub", site="local", title="Дракон Севера", author="Пётр")
+    st.set_state(imported, "inbox", "imported")
+    english = st.add_novel(url="file:///D:/old/b.epub", site="local", title="Dragon of the North", author="Ann")
+    st.set_state(english, "inbox", "imported")
+    assert library.book_language(st, st.get_novel(imported)) == "ru"
+    titles = [a["title"] for a in progress.snapshot(st, rid)["accepted"]]
+    assert titles == ["Dragon of the North"]        # the English run does not list the Russian import
+    st.close()

@@ -426,6 +426,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     inflight_by_cat: Counter = Counter()
     held: list[tuple[str, Candidate, int]] = []   # skipped for now: their site's download queue is full
     aborted = threading.Event()
+    memos: dict[str, discovery.Memo] = {}   # per site: pages fetched so far and the pacing clock, for the whole run
     ru_manual_mode = getattr(cfg, "language", "en") == "ru"
     manual_by_cat: Counter = Counter()
 
@@ -794,7 +795,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                     try:
                         extra = _accepted(discover_fn, {
                             **({"free_only": True} if site.free_only else {}),
-                            **({"rate_limit": site.rate_limit} if site.rate_limit else {})})
+                            **({"rate_limit": site.rate_limit} if site.rate_limit else {}),
+                            "memo": memos.setdefault(host, discovery.Memo())})
                         new = discover_fn(host, site.adapter, cfg.categories[cat].genres, pages=1,
                                           limit=limit, start_page=page, skip=skip, **extra)
                     except Exception as e:  # noqa: BLE001 - one bad site must not stop the run

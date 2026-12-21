@@ -173,7 +173,7 @@ def test_the_real_discover_gets_free_only_and_rate_limit_from_the_site(world):
                        "freewebnovel.com": Site(adapter="freewebnovel")}
     world.run({"fantasy": 1}, FakeReviewer(), discover=spy)
     by_free = sorted(calls, key=lambda kw: "free_only" in kw)
-    assert by_free[0].keys() == {"pages", "limit", "start_page", "skip"}            # freewebnovel: defaults
+    assert by_free[0].keys() == {"pages", "limit", "start_page", "skip", "memo"}   # freewebnovel: defaults
     assert by_free[1]["free_only"] is True and by_free[1]["rate_limit"] == 0.5
 
 
@@ -202,3 +202,21 @@ def test_a_discover_with_kwargs_gets_both(world):
     world.run({"fantasy": 1}, FakeReviewer(),
               discover=lambda host, adapter, genres, **kw: seen.append(kw) or [])
     assert seen and seen[0]["free_only"] is True and seen[0]["rate_limit"] == 0.5
+
+
+def test_a_run_gives_every_call_for_a_site_the_same_memo(world):
+    memos = []
+
+    @functools.wraps(discovery.discover)
+    def spy(host, adapter, genres, **kw):
+        memos.append((host, kw["memo"]))
+        return []
+
+    world.cfg.sites = {"novelfull.com": Site(adapter="novelfull"),
+                       "freewebnovel.com": Site(adapter="freewebnovel")}
+    world.run({"fantasy": 1, "sci-fi": 1}, FakeReviewer(), discover=spy)
+    by_host = {}
+    for host, memo in memos:
+        by_host.setdefault(host, set()).add(id(memo))
+    assert len(memos) >= 4 and {len(v) for v in by_host.values()} == {1}     # one memo per site...
+    assert len({next(iter(v)) for v in by_host.values()}) == 2               # ...not one for all

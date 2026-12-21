@@ -270,9 +270,11 @@ class Reviewer:
         r, total = self._review_once(rv.screen_model, user, REVIEW_EFFORT["default"])
         results.append((rv.screen_model, r, total))
         # A second opinion only runs when it can change the outcome: a clear exclusion hit
-        # rejects anyway, and an unsure exclusion matters only on a score that could pass.
-        if not r.exclusions_hit and total >= rv.reject_at and (
-                total < rv.accept_at or r.unsure_exclusions):
+        # rejects anyway, and a score under reject_at does too. What is left to settle is an
+        # exclusion the model listed but is unsure about (the prompt has it list the rule and set
+        # unsure_exclusions), or a score in the band with no hit.
+        if total >= rv.reject_at and (
+                r.unsure_exclusions or (not r.exclusions_hit and total < rv.accept_at)):
             if defer:
                 return Verdict("pending", total, rv.screen_model, "borderline: waiting for the "
                                "second-opinion batch", results, prompt=user)

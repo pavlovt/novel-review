@@ -64,7 +64,7 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
     """Everything the live view shows, for one run: the latest by default, or the latest of one
     `language`. Only books of the run's own language are listed (an English and a Russian run can
     be going at once, and each has its own queue)."""
-    from . import runner
+    from . import library, runner
     if run_id is None:
         for (rid,) in state.db.execute("SELECT id FROM runs ORDER BY id DESC"):
             if language is None or runner.run_language(state, rid, cfgs) == language:
@@ -78,15 +78,19 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
     lang = runner.run_language(state, run_id, cfgs)
     # a finished run lists only what changed while it ran, not later hand actions (undo, dismiss);
     # timestamps are fixed-width UTC ISO strings, so they compare correctly as text
-    until = " AND updated <= ?" if run["finished"] else ""
-    novels = state.db.execute(
-        "SELECT * FROM novels WHERE state = 'approved' OR (updated >= ?" + until + " AND state IN "
-        "('downloaded','inbox','rejected')) ORDER BY updated",
-        (run["started"], run["finished"]) if until else (run["started"],))
+    if run["finished"]:
+        novels = state.db.execute(
+            "SELECT * FROM novels WHERE (state = 'approved' AND updated <= ?) OR (updated >= ? AND "
+            "updated <= ? AND state IN ('downloaded','inbox','rejected')) ORDER BY updated",
+            (run["finished"], run["started"], run["finished"]))
+    else:
+        novels = state.db.execute(
+            "SELECT * FROM novels WHERE state = 'approved' OR (updated >= ? AND state IN "
+            "('downloaded','inbox','rejected')) ORDER BY updated", (run["started"],))
     accepted, rejected = [], []
     for r in novels:
         n = dict(r)
-        if runner.novel_language(n, cfgs) != lang:
+        if library.book_language(state, n, cfgs) != lang:   # the one rule: batch first, then the site
             continue
         score, model = _score(state, n["id"])
         item = {"id": n["id"], "title": n["title"], "site": n["site"], "score": score,

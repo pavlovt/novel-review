@@ -255,3 +255,5 @@ def test_candidates_total_counts_matches_after_the_filters(env):
     assert env.client.get("/").context["total"] == 2
     assert env.client.get("/", params={"stage": "stage5"}).context["total"] == 1
     assert env.client.get("/", params={"verdict": "pass"}).context["total"] == 0
+    assert "<h1>Candidates (2)</h1>" in env.client.get("/").text            # and the page shows it
+    assert "<h1>Candidates (1)</h1>" in env.client.get("/", params={"stage": "stage5"}).text
