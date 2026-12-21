@@ -193,7 +193,9 @@ def test_dashboard_without_runner(tmp_path):
 
 def test_new_run_calls_starter(env):
     r = env.client.get("/run")
+    assert 'value="en" selected' in r.text
     assert "fantasy" in r.text and "apocalypse" in r.text
+    assert 'name="n_fantasy"' not in r.text and 'data-run-quotas hidden' in r.text
     r = env.post("/run", cat=["fantasy", "apocalypse"], n_fantasy="4", n_apocalypse="2", site=["x.com"])
     assert env.started[-1][2:] == ({"fantasy": 4, "apocalypse": 2}, ["x.com"])
     assert "run started" in r.text and "Dashboard" in r.text

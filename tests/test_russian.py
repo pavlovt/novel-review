@@ -547,21 +547,93 @@ class WebEnv:
 def test_run_page_has_a_separate_russian_button(tmp_path):
     env = WebEnv(tmp_path)
     page = env.client.get("/run").text
-    assert "Start run" in page and "Start Russian run" in page and "fantasy-ru" in page
-    r = env.post("/run/ru", cat=["fantasy-ru"], **{"n_fantasy-ru": 4})
+    assert 'value="en" selected' in page and "/static/run_form.js" in page
+    assert "data-cat-picker" in page and 'data-run-quotas hidden' in page
+    assert 'name="n_fantasy"' not in page and 'name="n_fantasy-ru"' not in page
+    assert "fantasy-ru" in page and "Start run" in page and "Start Russian run" not in page
+
+    ru_page = env.client.get("/run?lang=ru").text
+    assert 'value="ru" selected' in ru_page
+    assert '<option value="fantasy-ru" data-default-quota="2">fantasy-ru</option>' in ru_page
+    assert '<option value="fantasy" data-default-quota=' not in ru_page
+
+    # Unified POST /run with lang=ru starts a Russian run
+    r = env.post("/run", lang="ru", cat=["fantasy-ru"], **{"n_fantasy-ru": 4})
     assert "Russian run started" in r.text
     _, cfg_path, quotas, sites = env.started[-1]
     assert cfg_path.name == "config.ru.yaml" and quotas == {"fantasy-ru": 4} and sites == []
+
+    # Backward-compatible POST /run/ru still works
+    r = env.post("/run/ru", cat=["fantasy-ru"], **{"n_fantasy-ru": 3})
+    assert "Russian run started" in r.text
+    _, cfg_path, quotas, sites = env.started[-1]
+    assert cfg_path.name == "config.ru.yaml" and quotas == {"fantasy-ru": 3} and sites == []
+
+    # Validation & no cross-language mixing
     assert "tick at least one Russian" in env.post("/run/ru").text
-    assert "whole number" in env.post("/run/ru", cat=["fantasy"], n_fantasy=2).text   # an English category is refused
-    assert len(env.started) == 1
+    assert "tick at least one Russian" in env.post("/run", lang="ru").text
+    assert "does not belong to Russian" in env.post("/run/ru", cat=["fantasy"], n_fantasy=2).text
+    assert "does not belong to Russian" in env.post("/run", lang="ru", cat=["fantasy"], n_fantasy=2).text
+    assert "does not belong to English" in env.post("/run", lang="en", cat=["fantasy-ru"], **{"n_fantasy-ru": 2}).text
+    assert "does not belong to English" in env.post(
+        "/run", lang="en", cat=["fantasy", "fantasy-ru"], n_fantasy=2, **{"n_fantasy-ru": 1}
+    ).text
+    assert "unknown language" in env.post("/run", lang="de", cat=["fantasy"], n_fantasy=2).text
+    assert len(env.started) == 2
+
+
+def test_run_page_filters_and_validates_sites_by_language(tmp_path):
+    import json
+    import re
+
+    db = tmp_path / "t.db"
+    cfgp = tmp_path / "config.yaml"
+    cfgp.write_text(yaml.safe_dump({
+        "categories": {"fantasy": {"genres": ["fantasy"]}},
+        "sites": {"novelfull.com": {"adapter": "novelfull"}},
+        "download": {"library_dir": str(tmp_path / "lib")},
+    }), encoding="utf-8")
+    (tmp_path / "config.ru.yaml").write_text(yaml.safe_dump({
+        "language": "ru",
+        "categories": {"fantasy-ru": {"genres": ["Фэнтези"]}},
+        "sites": {"author.today": {"adapter": "authortoday"}},
+        "download": {"library_dir": str(tmp_path / "lib")},
+    }), encoding="utf-8")
+    started = []
+    client = TestClient(create_app(db, cfgp, run_starter=lambda *a: started.append(a)))
+
+    en_page = client.get("/run").text
+    assert 'value="novelfull.com"' in en_page and 'value="author.today"' not in en_page
+    m = re.search(r'id="run-config-data">(.*?)</script>', en_page, re.DOTALL)
+    assert m is not None
+    data = json.loads(m.group(1))
+    assert data["en"]["sites"] == ["novelfull.com"]
+    assert data["ru"]["sites"] == ["author.today"]
+
+    ru_page = client.get("/run?lang=ru").text
+    assert 'value="author.today"' in ru_page and 'value="novelfull.com"' not in ru_page
+
+    def post(path, **form):
+        return client.post(path, content=urlencode(form, doseq=True), headers=H, follow_redirects=True)
+
+    r = post("/run", lang="ru", cat=["fantasy-ru"], **{"n_fantasy-ru": 2}, site=["author.today"])
+    assert "Russian run started" in r.text
+    assert started[-1][1].name == "config.ru.yaml" and started[-1][3] == ["author.today"]
+
+    r = post("/run", lang="en", cat=["fantasy"], n_fantasy=2, site=["author.today"])
+    assert "site &#39;author.today&#39; does not belong to English" in r.text or "does not belong to English" in r.text
+    r = post("/run", lang="ru", cat=["fantasy-ru"], **{"n_fantasy-ru": 2}, site=["novelfull.com"])
+    assert "does not belong to Russian" in r.text
+    assert len(started) == 1
 
 
 def test_run_page_without_a_russian_config(tmp_path):
     env = WebEnv(tmp_path, with_ru=False)
-    page = env.client.get("/run").text
+    page = env.client.get("/run?lang=ru").text
     assert "config.ru.yaml not found" in page and "Start Russian run" not in page
+    assert "config.ru.yaml not found" in env.client.get("/run").text
     assert "not found" in env.post("/run/ru", cat=["x"]).text and not env.started
+    assert "not found" in env.post("/run", lang="ru", cat=["x"]).text and not env.started
 
 
 def test_topup_of_a_russian_run_uses_the_russian_config(tmp_path):

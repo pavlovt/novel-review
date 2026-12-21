@@ -2,31 +2,44 @@
 {% block title %}New run{% endblock %}
 {% block body %}
 <h1>New run</h1>
-{% if load_error %}<p class="err">{{ load_error }}</p>{% endif %}
-<form method="post" action="/run">
-<h2>Categories</h2>
-{% for cat, n in categories.items() %}
-<p><label><input type="checkbox" name="cat" value="{{ cat }}"> {{ cat }}</label>
-<input type="number" name="n_{{ cat }}" value="{{ n }}" min="1" style="width:5rem"></p>
-{% endfor %}
-<h2>Sites</h2>
-<p>None ticked means all sites.</p>
-{% for s in sites %}<label><input type="checkbox" name="site" value="{{ s }}"> {{ s }}</label><br>{% endfor %}
-<h2>Batch</h2>
-<p>Every run is a batch: its books go into one folder of the inbox. Leave the name empty for the date and the categories.</p>
-<p><input name="batch_name" placeholder="batch name (optional)"></p>
-<p><button type="submit">Start run</button></p>
+<form method="post" action="/run" data-run-form>
+  <h2>Language</h2>
+  <p>Each run covers one language. Changing the language clears selected categories and updates available sites.</p>
+  <p>
+    <select name="lang" id="run-lang" aria-label="Language">
+      {% for item in languages %}
+      <option value="{{ item.code }}"{% if item.code == initial_lang %} selected{% endif %}>{{ item.label }}</option>
+      {% endfor %}
+    </select>
+  </p>
+  <p class="err" data-lang-error{% if not active_lang.error %} hidden{% endif %}>{{ active_lang.error }}</p>
+  <p data-ru-note{% if initial_lang != "ru" or active_lang.error %} hidden{% endif %}>Russian sites (author.today and free Russian sources). Paid books with no free copy go to the <a href="/manual">manual list</a> (up to your quota) without using up your automatic download quota.</p>
+  <div data-run-body{% if active_lang.error %} hidden{% endif %}>
+    <h2>Categories</h2>
+    <p>Choose one or more categories from the dropdown, then set how many books to download for each.</p>
+    <div class="cat-picker" data-cat-picker>
+      <select name="cat" multiple aria-label="Categories" data-cat-native>
+        {% for cat in active_lang.categories %}
+        <option value="{{ cat.name }}" data-default-quota="{{ cat.default }}">{{ cat.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="run-quotas" data-run-quotas hidden>
+      <h3>Books per category</h3>
+      <div class="run-quota-list" data-run-quota-list></div>
+    </div>
+    <h2>Sites</h2>
+    <p>None ticked means all sites.</p>
+    <div class="run-sites" data-run-sites>
+      {% for s in active_lang.sites %}
+      <label><input type="checkbox" name="site" value="{{ s }}"> {{ s }}</label>
+      {% endfor %}
+    </div>
+    <h2>Batch</h2>
+    <p>Every run is a batch: its books go into one folder of the inbox. Leave the name empty for the date and the categories.</p>
+    <p><input name="batch_name" placeholder="batch name (optional)"></p>
+    <p><button type="submit" data-run-submit{% if active_lang.error %} disabled{% endif %}>Start run</button></p>
+  </div>
 </form>
-<h1>Russian books</h1>
-<p>A separate run across Russian sites (author.today and free Russian sources). Paid books with no free copy go to the <a href="/manual">manual list</a> (up to your quota) without using up your automatic download quota.</p>
-{% if ru_error %}<p class="err">{{ ru_error }}</p>{% else %}
-<form method="post" action="/run/ru">
-{% for cat, n in ru_categories.items() %}
-<p><label><input type="checkbox" name="cat" value="{{ cat }}"> {{ cat }}</label>
-<input type="number" name="n_{{ cat }}" value="{{ n }}" min="1" style="width:5rem"></p>
-{% endfor %}
-<p><input name="batch_name" placeholder="batch name (optional)"></p>
-<p><button type="submit">Start Russian run</button></p>
-</form>
-{% endif %}
+<script type="application/json" id="run-config-data">{{ run_config | tojson }}</script>
 {% endblock %}

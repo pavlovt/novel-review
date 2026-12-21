@@ -158,6 +158,13 @@ def _back(path: str, msg: str = "", err: str = "") -> RedirectResponse:
     return RedirectResponse(path + (f"?{q}" if q else ""), status_code=303)
 
 
+def _back_run(lang: str, err: str) -> RedirectResponse:
+    params = {"err": err}
+    if lang == "ru":
+        params = {"lang": "ru", "err": err}
+    return RedirectResponse("/run?" + urlencode(params), status_code=303)
+
+
 def register(app: FastAPI, templates, db_path, config_path, run_starter=None, missing=None,
              opener=None) -> None:
     run_starter = run_starter or default_run_starter
@@ -280,54 +287,90 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     # new run -----------------------------------------------------------------
     @app.get("/run")
     def run_form(request: Request):
-        ru, ru_error = ru_cfg()
-        ru_ctx = {"ru_categories": {k: ru.default_quota.get(k, 3) for k in ru.categories} if ru else {},
-                  "ru_error": ru_error}
+        initial_lang = request.query_params.get("lang", "en")
+        if initial_lang not in ("en", "ru"):
+            initial_lang = "en"
+        en_error = ""
         try:
-            c = cfg()
+            en_cfg = cfg()
         except LibraryError as e:
-            return page(request, "run.html", {"categories": {}, "sites": [], "load_error": str(e), **ru_ctx})
+            en_cfg, en_error = None, str(e)
+        ru, ru_error = ru_cfg()
+        run_config = {
+            "en": {
+                "code": "en",
+                "label": "English",
+                "categories": [{"name": k, "default": en_cfg.default_quota.get(k, 5)}
+                               for k in en_cfg.categories] if en_cfg else [],
+                "sites": sorted(en_cfg.sites) if en_cfg else [],
+                "error": en_error,
+            },
+            "ru": {
+                "code": "ru",
+                "label": "Russian",
+                "categories": [{"name": k, "default": ru.default_quota.get(k, 3)}
+                               for k in ru.categories] if ru else [],
+                "sites": sorted(ru.sites) if ru else [],
+                "error": ru_error,
+            },
+        }
         return page(request, "run.html", {
-            "categories": {k: c.default_quota.get(k, 5) for k in c.categories},
-            "sites": sorted(c.sites), "load_error": "", **ru_ctx})
+            "languages": [run_config["en"], run_config["ru"]],
+            "initial_lang": initial_lang,
+            "active_lang": run_config[initial_lang],
+            "run_config": run_config,
+        })
+
+    def _start_run(form: dict[str, list[str]], forced_lang: str | None = None) -> RedirectResponse:
+        lang = forced_lang or _one(form, "lang") or "en"
+        if lang not in ("en", "ru"):
+            return _back("/run", err=f"unknown language: {lang}")
+        if lang == "ru":
+            c, error = ru_cfg()
+            if c is None:
+                return _back_run(lang, error)
+            target_cfg = ru_path
+            lang_label = "Russian"
+            empty_err = "tick at least one Russian category"
+            msg_prefix = "Russian run started: "
+        else:
+            try:
+                c = cfg()
+            except LibraryError as e:
+                return _back_run(lang, str(e))
+            target_cfg = config_path
+            lang_label = "English"
+            empty_err = "tick at least one category"
+            msg_prefix = "run started: "
+        quotas = {}
+        for cat in dict.fromkeys(form.get("cat", [])):
+            if cat not in c.categories:
+                return _back_run(lang, f"category '{cat}' does not belong to {lang_label}")
+            n = _int(_one(form, f"n_{cat}"))
+            if not n:
+                return _back_run(lang, f"enter a whole number above 0 for {cat}")
+            quotas[cat] = n
+        if not quotas:
+            return _back_run(lang, empty_err)
+        sites = list(dict.fromkeys(form.get("site", [])))
+        if c.sites:
+            for site in sites:
+                if site not in c.sites:
+                    return _back_run(lang, f"site '{site}' does not belong to {lang_label}")
+        try:
+            run_starter(db_path, target_cfg, quotas, sites, *_batch_args(form))
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            return _back_run(lang, f"could not start the run: {e}")
+        return _back("/dashboard", msg=msg_prefix + ", ".join(f"{cat} {n}" for cat, n in quotas.items()))
 
     @app.post("/run/ru")
     async def run_start_ru(request: Request):
         """A run for Russian books: reviewed on author.today, downloaded from a free site."""
-        form = _form(await request.body())
-        ru, error = ru_cfg()
-        if ru is None:
-            return _back("/run", err=error)
-        quotas = {}
-        for cat in form.get("cat", []):
-            n = _int(_one(form, f"n_{cat}"))
-            if cat not in ru.categories or not n:
-                return _back("/run", err=f"enter a whole number above 0 for {cat}")
-            quotas[cat] = n
-        if not quotas:
-            return _back("/run", err="tick at least one Russian category")
-        try:
-            run_starter(db_path, ru_path, quotas, [], *_batch_args(form))
-        except Exception as e:  # noqa: BLE001 - shown to the user
-            return _back("/run", err=f"could not start the run: {e}")
-        return _back("/dashboard", msg="Russian run started: " + ", ".join(f"{c} {n}" for c, n in quotas.items()))
+        return _start_run(_form(await request.body()), forced_lang="ru")
 
     @app.post("/run")
     async def run_start(request: Request):
-        form = _form(await request.body())
-        quotas = {}
-        for cat in form.get("cat", []):
-            n = _int(_one(form, f"n_{cat}"))
-            if not n:
-                return _back("/run", err=f"enter a whole number above 0 for {cat}")
-            quotas[cat] = n
-        if not quotas:
-            return _back("/run", err="tick at least one category")
-        try:
-            run_starter(db_path, config_path, quotas, form.get("site", []), *_batch_args(form))
-        except Exception as e:  # noqa: BLE001 - shown to the user
-            return _back("/run", err=f"could not start the run: {e}")
-        return _back("/dashboard", msg="run started: " + ", ".join(f"{c} {n}" for c, n in quotas.items()))
+        return _start_run(_form(await request.body()))
 
     @app.post("/run/topup")
     async def topup(request: Request):
