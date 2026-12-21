@@ -12,7 +12,9 @@ recognised as a duplicate. The file stays in the <code>_read</code> folder of it
 <td><form method="post" action="/inbox/action" class="actions"><input type="hidden" name="id" value="{{ n.id }}">
 <input type="hidden" name="next" value="/read">
 <button name="action" value="open"{% if not n.file_name %} disabled{% endif %}>Open</button>
-<button name="action" value="unread"{% if not n.file_name %} disabled{% endif %}>Back to inbox</button></form></td></tr>
+<button name="action" value="unread"{% if not n.file_name %} disabled{% endif %}>Back to inbox</button></form>
+{% if not n.file_name %}<form method="post" action="/novel/{{ n.id }}/action" class="actions">
+<button name="action" value="unread" title="This book has no file; it goes back to the candidates and is reviewed again">Not read after all</button></form>{% endif %}</td></tr>
 {% else %}<tr><td>No books yet. Use "Already read" on a book in the inbox or on a shelf.</td></tr>{% endfor %}
 </table>
 {% endblock %}

@@ -12,6 +12,15 @@
   </form>
 {% endfor %}
 </div>
+{% if downloading %}
+<p class="msg" hx-get="/novel/{{ novel.id }}/download-status" hx-trigger="every 2s" hx-swap="outerHTML">Download started &mdash; checking sources&hellip;</p>
+{% endif %}
+{% if not novel.file_path %}
+<form method="post" action="/novel/{{ novel.id }}/import" enctype="multipart/form-data" class="actions">
+  <input type="file" name="file" accept=".epub,.fb2,.zip" required>
+  <button type="submit">Import file</button>
+</form>
+{% endif %}
 {% if novel.state in ("inbox", "shelved", "discarded", "read") and novel.file_path %}
 {# the same buttons the inbox (and shelves, read list) show, here for this one book #}
 <form method="post" action="/inbox/action" class="actions">

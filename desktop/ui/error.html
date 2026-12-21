@@ -16,10 +16,6 @@
 <p>The details are in the log file:</p>
 <pre id="log"></pre>
 <p>Close the window and open the app again to retry.</p>
-<script>
-  const q = new URLSearchParams(location.search);
-  document.getElementById("msg").textContent = q.get("msg") || "(no message)";
-  document.getElementById("log").textContent = q.get("log") || "(unknown)";
-</script>
+<script src="error.js" defer></script>
 </body>
 </html>

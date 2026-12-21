@@ -90,3 +90,74 @@ def test_config_site_list_missing_index(tmp_path):
     assert "lncrawl_index" in c.get("/config").text
     c, _, _ = make(tmp_path, {**CFG, "lncrawl_index": str(tmp_path / "nope.json")})
     assert "Cannot read lncrawl index" in c.get("/config").text
+
+
+RU_CFG = {
+    "language": "ru",
+    "categories": {"fantasy-ru": {"genres": ["Фэнтези"]}},
+    "default_quota": {"fantasy-ru": 3},
+    "sites": {"author.today": {"adapter": "authortoday"}},
+}
+
+
+def test_config_ru_get_absent_and_present(tmp_path):
+    c, _, _ = make(tmp_path)
+    r = c.get("/config?lang=ru")
+    assert r.status_code == 200
+    assert "does not exist yet" in r.text
+    assert "Edit config.ru.yaml" in r.text
+    assert 'name="lang" value="ru"' in r.text
+
+    ru_path = tmp_path / "config.ru.yaml"
+    ru_path.write_text(yaml.safe_dump(RU_CFG, allow_unicode=True), encoding="utf-8")
+    r = c.get("/config?lang=ru")
+    assert r.status_code == 200
+    assert "fantasy-ru" in r.text
+    assert "does not exist yet" not in r.text
+    assert "Edit config.ru.yaml" in r.text
+
+
+def test_config_ru_post_saves_and_writes_bak_without_touching_en(tmp_path):
+    c, cp, _ = make(tmp_path)
+    en_before = cp.read_text(encoding="utf-8")
+    ru_path = tmp_path / "config.ru.yaml"
+
+    first = yaml.safe_dump(RU_CFG, allow_unicode=True)
+    r1 = post(c, "/config", lang="ru", yaml=first)
+    assert "configuration saved" in r1.text
+    assert ru_path.exists()
+    assert not (tmp_path / "config.ru.yaml.bak").exists()
+
+    second = yaml.safe_dump({**RU_CFG, "default_quota": {"fantasy-ru": 5}}, allow_unicode=True)
+    r2 = post(c, "/config", lang="ru", yaml=second)
+    assert "configuration saved" in r2.text
+    assert yaml.safe_load(ru_path.read_text(encoding="utf-8"))["default_quota"] == {"fantasy-ru": 5}
+    assert (tmp_path / "config.ru.yaml.bak").read_text(encoding="utf-8") == first
+    assert not (tmp_path / "config.ru.yaml.tmp").exists()
+    assert cp.read_text(encoding="utf-8") == en_before
+    assert not (tmp_path / "config.yaml.bak").exists()
+
+
+def test_config_ru_rejects_english_language(tmp_path):
+    c, cp, _ = make(tmp_path)
+    en_before = cp.read_text(encoding="utf-8")
+    ru_path = tmp_path / "config.ru.yaml"
+
+    r = post(c, "/config", lang="ru", yaml=yaml.safe_dump(CFG))
+    assert "config.ru.yaml must set language: ru" in r.text
+    assert not ru_path.exists()
+    assert cp.read_text(encoding="utf-8") == en_before
+
+
+def test_config_invalid_lang_falls_back_to_en(tmp_path):
+    c, cp, _ = make(tmp_path)
+    r = c.get("/config?lang=../secret")
+    assert r.status_code == 200
+    assert "Edit config.yaml" in r.text
+    assert 'name="lang" value="en"' in r.text
+
+    new_en = yaml.safe_dump({**CFG, "default_quota": {"fantasy": 9}})
+    r2 = post(c, "/config", lang="fr", yaml=new_en)
+    assert "configuration saved" in r2.text
+    assert yaml.safe_load(cp.read_text(encoding="utf-8"))["default_quota"] == {"fantasy": 9}
+    assert not (tmp_path / "config.ru.yaml").exists()

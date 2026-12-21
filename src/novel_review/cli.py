@@ -59,15 +59,16 @@ def cmd_discover(args, cfg) -> int:
     if cat is None:
         print(f"unknown category {args.category!r}; known: {', '.join(cfg.categories)}")
         return 2
-    sites = [(h, s.adapter) for h, s in cfg.sites.items() if s.adapter]
+    sites = [(h, s) for h, s in cfg.sites.items() if s.adapter]
     if args.site:
         sites = [x for x in sites if x[0] == args.site]
     seen: list[Candidate] = []
     with State(args.db) as state:
-        for host, adapter in sites:
-            print(f"== {host} ({adapter}) genres: {', '.join(cat.genres) or 'most-popular'}")
-            for c in discovery.discover(host, adapter, cat.genres, pages=args.pages,
-                                        limit=args.limit):
+        for host, site in sites:
+            print(f"== {host} ({site.adapter}) genres: {', '.join(cat.genres) or 'most-popular'}")
+            for c in discovery.discover(host, site.adapter, cat.genres, pages=args.pages,
+                                        limit=args.limit, free_only=site.free_only,
+                                        rate_limit=site.rate_limit):
                 _store(state, c)
                 seen.append(c)
                 verdict = stage1(c, cfg)
@@ -99,7 +100,7 @@ def cmd_add(args, cfg) -> int:
 
 def cmd_calibrate(args, cfg) -> int:
 
-    from . import calibrate
+    from . import calibrate, runner
     try:
         entries = calibrate.load_set(args.file, cfg)
     except (OSError, calibrate.CalibrationError) as e:
@@ -110,7 +111,7 @@ def cmd_calibrate(args, cfg) -> int:
         return 2
     with State(args.db) as state:
         results = calibrate.run_calibration(state, cfg, entries, _reviewer(state, cfg),
-                                            force=args.force)
+                                            sample_fn=runner.sample_novel, force=args.force)
     print(calibrate.report(results, cfg))
     return 0
 
@@ -130,6 +131,11 @@ def watch_parent(stream, on_gone) -> None:
 
 
 def cmd_serve(args, cfg) -> int:
+    loopback = args.host in ("127.0.0.1", "localhost", "::1")
+    if not loopback and not getattr(args, "allow_remote", False):
+        print(f"refusing to serve on non-loopback host {args.host!r} without --allow-remote; "
+              "the web UI has no authentication")
+        return 2
     import uvicorn
 
     from . import runner
@@ -141,7 +147,6 @@ def cmd_serve(args, cfg) -> int:
     with State(args.db) as state:
         for c in cfgs:
             runner.recover_interrupted(state, c)
-    loopback = args.host in ("127.0.0.1", "localhost", "::1")
     if not loopback:
         print(f"warning: serving on {args.host} with no password; anyone who can reach this "
               "machine can start runs, change the config and delete files")
@@ -179,6 +184,9 @@ def cmd_review(args, cfg) -> int:
         if row is None:
             print("unknown URL; queue it first with `novel-review add URL`")
             return 2
+        # a fresh review: clear any stale stage rows or pending batch entry first
+        state.clear_stages(row["id"])
+        state.drop_pending(row["id"])
         # the run's sampler: the Russian sites are sampled natively, not through lncrawl
         out = pipeline.review_novel(state, row["id"], args.category, cfg,
                                     _reviewer(state, cfg), sample_fn=runner.sample_novel)
@@ -344,6 +352,8 @@ def main(argv: list[str] | None = None) -> int:
     sv = sub.add_parser("serve", help="start the review web UI")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8000)
+    sv.add_argument("--allow-remote", action="store_true",
+                    help="allow binding to a non-loopback host (unsafe: no authentication)")
     sv.add_argument("--exit-with-parent", action="store_true",
                     help="exit when stdin closes (for the desktop shell)")
     sv.set_defaults(fn=cmd_serve)

@@ -1,13 +1,15 @@
 """FastAPI app: candidates list and novel detail. Plain forms, POST-redirect-GET."""
 from __future__ import annotations
 
+import html
 import logging
+import os
 import threading
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -24,6 +26,8 @@ STATES = ["candidate", "rejected", "approved", "downloaded", "inbox", "shelved",
 # action -> (new state, decision recorded)
 ACTIONS = {"approve": ("approved", "approve"), "reject": ("rejected", "reject"),
            "re-review": ("candidate", None),
+           "read": ("read", "read"),
+           "unread": ("candidate", None),   # a book marked read that has no file: back to review
            # download now counts as your approval; the file arrives in the inbox
            "download": ("approved", "approve")}
 # action -> (button label, states it is offered in). None of them applies once the book has a
@@ -31,6 +35,8 @@ ACTIONS = {"approve": ("approved", "approve"), "reject": ("rejected", "reject"),
 ALLOWED = {"approve": ("Approve", ("candidate", "rejected")),
            "reject": ("Reject", ("candidate", "approved")),
            "re-review": ("Re-review", ("rejected", "approved")),
+           "read": ("Already read", ("candidate", "approved", "rejected")),
+           "unread": ("Not read after all", ("read",)),
            "download": ("Download now", ("candidate", "approved", "rejected"))}
 VERDICTS = ["pass", "reject", "hold"]
 PAGE_SIZE = 200
@@ -55,17 +61,46 @@ def allowed_actions(novel: dict) -> list[tuple[str, str]]:
     return [(act, label) for act, (label, states) in ALLOWED.items() if novel["state"] in states]
 
 
+_DOWNLOADING: set[int] = set()
+_DOWNLOADING_LOCK = threading.Lock()
+_REFUSED: dict[int, str] = {}   # novel id -> why the last 'download now' did not start (a run holds the lock)
+
+
+def _is_downloading(novel_id: int) -> bool:
+    with _DOWNLOADING_LOCK:
+        return novel_id in _DOWNLOADING
+
+
 def default_downloader(db_path, config_path, novel_id: int) -> None:
     """Download one novel to the inbox in a background thread."""
     from .. import runner
     cfg = load_config(config_path or "config.yaml")
+    cfgs = list(configs_by_language(config_path).values()) or [cfg]
+
+    with _DOWNLOADING_LOCK:
+        _DOWNLOADING.add(novel_id)
+        _REFUSED.pop(novel_id, None)
 
     def work() -> None:
         try:
             with State(db_path) as st:
-                runner.download_now(st, cfg, novel_id)
-        except Exception:
+                runner.download_now(st, cfg, novel_id, cfgs=cfgs)
+        except runner.RunLocked as e:
+            # a run holds the lock: nothing is wrong with the book, so no error stage; the status
+            # box says why nothing happened
+            log.warning("download of #%s refused: %s", novel_id, e)
+            with _DOWNLOADING_LOCK:
+                _REFUSED[novel_id] = str(e)
+        except Exception as e:
             log.exception("download of #%s failed", novel_id)
+            try:
+                with State(db_path) as st:
+                    st.set_stage(novel_id, "error", "hold", f"#{novel_id} download: {e}")
+            except Exception:
+                log.exception("could not record download error for #%s", novel_id)
+        finally:
+            with _DOWNLOADING_LOCK:
+                _DOWNLOADING.discard(novel_id)
 
     threading.Thread(target=work, daemon=True).start()
 
@@ -172,7 +207,43 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
                 cfgs = list(configs_by_language(config_path).values())
                 ctx["shelves"] = st.shelves(library.book_language(st, novel, cfgs))
             ctx["batch"] = st.get_batch(novel.get("batch_id"))
+        downloading = _is_downloading(novel_id)
+        ctx["downloading"] = downloading
+        ctx["msg"] = "" if downloading else request.query_params.get("msg", "")
+        ctx["err"] = request.query_params.get("err", "")
         return templates.TemplateResponse(request, "detail.html", ctx)
+
+    @app.get("/novel/{novel_id}/download-status", response_class=HTMLResponse)
+    def download_status(novel_id: int):
+        """HTMX partial polled while a background download is running."""
+        if _is_downloading(novel_id):
+            return HTMLResponse(
+                f'<p class="msg" hx-get="/novel/{novel_id}/download-status" '
+                f'hx-trigger="every 2s" hx-swap="outerHTML">'
+                f'Downloading&hellip; checking sources.</p>'
+            )
+        with State(db_path) as st:
+            novel = st.get_novel(novel_id)
+            if novel is None:
+                raise HTTPException(404, "no such novel")
+            err_stage = st.get_stage(novel_id, "error")
+            manual_stage = st.get_stage(novel_id, "manual")
+        refresh = f' <a href="/novel/{novel_id}">Refresh page</a>'
+        with _DOWNLOADING_LOCK:
+            refused = _REFUSED.get(novel_id)
+        if refused and not novel["file_path"]:
+            return HTMLResponse(f'<p class="err">Download did not start: {html.escape(refused)}'
+                                f'{refresh}</p>')
+        if novel["file_path"]:
+            name = html.escape(os.path.basename(novel["file_path"]))
+            return HTMLResponse(f'<p class="msg">Download succeeded: {name} (moved to inbox).{refresh}</p>')
+        if err_stage and err_stage.get("reason"):
+            reason = html.escape(err_stage["reason"])
+            return HTMLResponse(f'<p class="err">Download failed: {reason}{refresh}</p>')
+        if manual_stage and manual_stage.get("reason"):
+            reason = html.escape(manual_stage["reason"])
+            return HTMLResponse(f'<p class="err">Download did not find a free copy: {reason}{refresh}</p>')
+        return HTMLResponse(f'<p class="msg">Download finished.{refresh}</p>')
 
     @app.post("/novel/{novel_id}/action")
     async def action(request: Request, novel_id: int):
@@ -189,10 +260,12 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
                 raise HTTPException(400, f"'{act}' is not possible for a novel that is "
                                          f"{novel['state']}" + (" and has a file" if novel["file_path"] else ""))
             scores = st.get_scores(novel_id)
-            if act == "re-review":
+            if act in ("re-review", "unread"):
                 # a fresh review: old stage rows (an earlier synopsis pass, a manual or error
                 # note) and a waiting batch entry would short-cut or mislabel it
                 st.clear_stages(novel_id)
+                st.drop_pending(novel_id)
+            elif act == "read":
                 st.drop_pending(novel_id)
             elif decision == "approve":
                 st.clear_stages(novel_id, ["manual", "error"])   # else the fetch skips the book
@@ -205,6 +278,10 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
             except Exception as e:  # noqa: BLE001 - shown to the user
                 with State(db_path) as st:
                     st.set_stage(novel_id, "error", "hold", f"#{novel_id} download: {e}")
+                q = urlencode({"err": f"Download failed to start: {e}"})
+                return RedirectResponse(f"/novel/{novel_id}?{q}", status_code=303)
+            q = urlencode({"msg": "Download started — checking sources..."})
+            return RedirectResponse(f"/novel/{novel_id}?{q}", status_code=303)
         return RedirectResponse(f"/novel/{novel_id}", status_code=303)
 
     from .run_screens import register

@@ -2,6 +2,11 @@
 {% block title %}Configuration{% endblock %}
 {% block body %}
 <h1>Configuration</h1>
+<p>
+  {% if lang == "en" %}<strong>English (config.yaml)</strong>{% else %}<a href="/config?lang=en">English (config.yaml)</a>{% endif %}
+  |
+  {% if lang == "ru" %}<strong>Russian (config.ru.yaml)</strong>{% else %}<a href="/config?lang=ru">Russian (config.ru.yaml)</a>{% endif %}
+</p>
 {% if load_error %}<pre class="err">{{ load_error }}</pre>{% endif %}
 {% if save_error %}<pre class="err">Not saved:
 {{ save_error }}</pre>{% endif %}
@@ -30,9 +35,10 @@
 <td>{{ cfg.dedup.ask_from }} / {{ cfg.dedup.ask_below }} / {{ cfg.dedup.fuzzy_title_min }}</td></tr>
 </table>
 {% endif %}
-<h2>Edit config.yaml</h2>
-<p>Validated before saving; the previous file is kept as config.yaml.bak.</p>
+<h2>Edit {{ filename }}</h2>
+<p>Validated before saving; the previous file is kept as {{ filename }}.bak.</p>
 <form method="post" action="/config">
+<input type="hidden" name="lang" value="{{ lang }}">
 <textarea name="yaml" rows="30" cols="100" style="font-family:monospace">{{ text }}</textarea>
 <p><button type="submit">Save</button></p>
 </form>

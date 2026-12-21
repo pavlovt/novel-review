@@ -206,7 +206,64 @@ def test_serve_starts_without_a_config_file_but_other_commands_do_not(tmp_path, 
 
 def test_default_desktop_config_loads():
     from pathlib import Path
-    seed = Path(__file__).resolve().parent.parent / "desktop" / "default-config.yaml"
-    cfg = load_config(seed)
-    assert cfg.categories and cfg.default_quota
-    assert cfg.download.library_dir  # the desktop shell fills in the placeholder when copying
+    desktop_dir = Path(__file__).resolve().parent.parent / "desktop"
+    for name, expected_lang in [("default-config.yaml", "en"), ("default-config.ru.yaml", "ru")]:
+        seed = desktop_dir / name
+        raw_text = seed.read_text(encoding="utf-8")
+        assert "@LIBRARY_DIR@" in raw_text, f"{name} missing @LIBRARY_DIR@ placeholder"
+        cfg = load_config(seed)
+        assert cfg.language == expected_lang
+        assert cfg.categories and cfg.default_quota
+        assert cfg.download.library_dir  # the desktop shell fills in the placeholder when copying
+
+
+def test_versions_are_in_sync():
+    import json
+    import re
+    from pathlib import Path
+
+    import novel_review
+
+    root = Path(__file__).resolve().parent.parent
+    pyproject_ver = re.search(
+        r'(?m)^version\s*=\s*"([^"]+)"', (root / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    cargo_ver = re.search(
+        r'(?m)^version\s*=\s*"([^"]+)"',
+        (root / "desktop" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8"),
+    )
+    tauri_conf = json.loads(
+        (root / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
+    )
+    readme_ver = re.search(
+        r"\*\*Status:\*\*.*?\((\d+\.\d+\.\d+)\)",
+        (root / "README.md").read_text(encoding="utf-8"),
+    )
+    assert pyproject_ver and cargo_ver and readme_ver
+    versions = {
+        "pyproject.toml": pyproject_ver.group(1),
+        "novel_review.__version__": novel_review.__version__,
+        "tauri.conf.json": tauri_conf["version"],
+        "Cargo.toml": cargo_ver.group(1),
+        "README.md": readme_ver.group(1),
+    }
+    assert len(set(versions.values())) == 1, f"version mismatch: {versions}"
+
+
+def test_tauri_csp_and_error_page_script():
+    import json
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    tauri_conf = json.loads(
+        (root / "desktop" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
+    )
+    csp = tauri_conf.get("app", {}).get("security", {}).get("csp")
+    assert isinstance(csp, str) and "default-src 'self'" in csp
+
+    error_html = (root / "desktop" / "ui" / "error.html").read_text(encoding="utf-8")
+    assert 'src="error.js"' in error_html
+    assert (root / "desktop" / "ui" / "error.js").is_file()
+    for body in re.findall(r"<script\b[^>]*>(.*?)</script>", error_html, flags=re.IGNORECASE | re.DOTALL):
+        assert body.strip() == "", f"inline script found in error.html: {body!r}"

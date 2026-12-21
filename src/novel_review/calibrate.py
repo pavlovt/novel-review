@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import yaml
 
-from . import adding, engine, heuristics
+from . import adding, heuristics, russian_sources
 from .ai_review import AIError, Reviewer
 from .config import Config
 from .dedup import fetch_url, normalize_url
@@ -55,7 +55,7 @@ def load_set(path, cfg: Config) -> list[Entry]:
 
 
 def run_calibration(state: State, cfg: Config, entries: list[Entry], reviewer: Reviewer,
-                    sample_fn: Callable = engine.sample, fetch: Callable | None = None,
+                    sample_fn: Callable = russian_sources.sample_russian, fetch: Callable | None = None,
                     hcfg: heuristics.HeuristicsConfig | None = None, force: bool = False
                     ) -> list[Result]:
     out = []

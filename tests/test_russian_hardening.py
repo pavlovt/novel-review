@@ -231,8 +231,8 @@ class _Session:
     def __init__(self, *responses):
         self.responses, self.calls = list(responses), []
 
-    def get(self, url, headers=None, timeout=None, stream=False):
-        self.calls.append((url, stream))
+    def get(self, url, headers=None, timeout=None, stream=False, allow_redirects=True):
+        self.calls.append((url, stream, allow_redirects))
         r = self.responses.pop(0)
         if isinstance(r, Exception):
             raise r
@@ -580,3 +580,240 @@ def test_a_truncated_lncrawl_copy_of_a_free_book_falls_back_to_the_mirrors(tmp_p
         assert "http://samlib.ru/img/m/menjajlow_a_a/t3.epub" in get.seen
     finally:
         w.state.close()
+
+
+# --- 12. redirect re-checking on direct downloads -----------------------------------------------------------
+
+def test_direct_download_refuses_offsite_and_loopback_redirects(tmp_path):
+    epub = _make_epub("Книга", "Автор")
+    page = "<h1>Книга</h1><a href='/dl/1.epub'>EPUB</a>"
+    page_url = "https://fanfics.me/fic1"
+
+    # off-site redirect refused in _try_direct_file and _sample_direct
+    offsite = _fake_http({
+        "https://fanfics.me/dl/1.epub": (302, {"location": "https://evil.example/steal.epub"}, b""),
+        "https://evil.example/steal.epub": epub,
+    })
+    assert rs._try_direct_file(page, page_url, tmp_path / "a.epub", title="Книга", get=offsite) is None
+    assert "https://evil.example/steal.epub" not in offsite.seen
+    assert rs._sample_direct(page, page_url, 2, 1, offsite) is None
+    assert "https://evil.example/steal.epub" not in offsite.seen
+
+    # loopback redirect refused
+    loopback = _fake_http({
+        "https://fanfics.me/dl/1.epub": (302, {"location": "http://127.0.0.1:8000/secret.epub"}, b""),
+        "http://127.0.0.1:8000/secret.epub": epub,
+    })
+    assert rs._try_direct_file(page, page_url, tmp_path / "b.epub", title="Книга", get=loopback) is None
+    assert "http://127.0.0.1:8000/secret.epub" not in loopback.seen
+
+    # ficbook /fanfic_download/ off-site redirect falls back cleanly to part text
+    fb_url = "https://ficbook.net/readfic/42"
+    fb_get = _fake_http({
+        "https://ficbook.net/fanfic_download/42/epub": (302, {"location": "https://evil.example/x.epub"}, b""),
+        "https://evil.example/x.epub": epub,
+        fb_url: "<h1>Фик</h1><a href='/authors/1'>Автор</a><div id='content'>Текст части.</div>",
+    })
+    saved = rs.download_ficbook(fb_url, tmp_path / "fb", get=fb_get)
+    assert "https://evil.example/x.epub" not in fb_get.seen
+    assert "Текст части." in _chapter_xml(saved).decode()
+    _, chs = rs.sample_russian(fb_url, get=fb_get)
+    assert "Текст части." in chs[0].text
+
+
+def test_direct_download_allows_same_site_and_relative_redirects(tmp_path):
+    epub = _make_epub("Книга", "Автор")
+    page = "<h1>Книга</h1><a href='/dl/1.epub'>EPUB</a>"
+    page_url = "https://fanfics.me/fic1"
+    routes = {
+        "https://fanfics.me/dl/1.epub": (302, {"location": "/files/1.epub"}, b""),
+        "https://fanfics.me/files/1.epub": (301, {"location": "https://cdn.fanfics.me/books/1.epub"}, b""),
+        "https://cdn.fanfics.me/books/1.epub": epub,
+    }
+    get = _fake_http(routes)
+    saved = rs._try_direct_file(page, page_url, tmp_path / "ok.epub", title="Книга", get=get)
+    assert saved == tmp_path / "ok.epub" and saved.is_file()
+    got = rs._sample_direct(page, page_url, 2, 1, _fake_http(routes))
+    assert got is not None and len(got[1]) == 2
+
+
+def test_direct_download_redirect_loop_returns_none():
+    get = _fake_http({
+        "https://fanfics.me/dl/a.epub": (302, {"location": "/dl/b.epub"}, b""),
+        "https://fanfics.me/dl/b.epub": (302, {"location": "/dl/a.epub"}, b""),
+    })
+    assert rs._fetch_direct_checked("https://fanfics.me/dl/a.epub", "https://fanfics.me/fic1",
+                                    get, max_redirects=3) is None
+    assert len(get.seen) == 4
+
+
+def test_http_get_allow_redirects_false_in_session_and_urllib(session, monkeypatch):
+    import http.server
+    import threading
+
+    s = session(_Resp(302, {"Location": "https://evil.example/x"}, chunks=(b"",)))
+    status, hdrs, _ = rs.http_get("https://litnet.com/dl/1.epub", allow_redirects=False)
+    assert status == 302 and hdrs["location"] == "https://evil.example/x"
+    assert s.calls[0][2] is False
+
+    # Test real urllib _NoRedirect handler against a local loopback server (no external network)
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "/target")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.handle_request, daemon=True)
+    t.start()
+    try:
+        monkeypatch.setattr(rs, "_make_session", lambda: None)
+        rs._SESSION_LOCAL.__dict__.pop("session", None)
+        status, hdrs, _ = rs.http_get(f"http://127.0.0.1:{port}/start", allow_redirects=False)
+        assert status == 302 and hdrs["location"] == "/target"
+    finally:
+        t.join(timeout=5)
+        srv.server_close()
+
+
+# --- 13. Windows reserved filenames --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad", ["CON", "nul.txt", "LPT1", "com9.epub", "aux "])
+def test_windows_reserved_filenames_are_escaped(tmp_path, bad):
+    assert not rs._safe_name(bad).split(".")[0].casefold() in rs._RESERVED
+    assert rs._safe_name(bad).startswith("_")
+    out = rs._out_file(tmp_path, "", bad)
+    assert out.stem.split(".")[0].casefold() not in rs._RESERVED and out.stem.startswith("_")
+    assert samlib._safe(bad).split(".")[0].casefold() not in samlib._RESERVED
+    assert samlib._safe(bad).startswith("_")
+
+
+# --- 14. permanent & capped errors stop infinite retries -----------------------------------------------------
+
+def test_samlib_download_copy_raises_no_free_copy_on_invalid_or_oversized_epub(tmp_path, monkeypatch):
+    copy = samlib.Copy("Книга", "Автор", "http://samlib.ru/a/b/c.shtml",
+                       "http://samlib.ru/img/a/b/c.epub", 100, 100.0)
+    with pytest.raises(samlib.NoFreeCopy, match="not an EPUB"):
+        samlib.download_copy(copy, tmp_path, get=lambda url, **kw: b"<html>not an epub</html>")
+    monkeypatch.setattr(samlib, "MAX_EPUB", 10)
+    with pytest.raises(samlib.NoFreeCopy, match="over"):
+        samlib.download_copy(copy, tmp_path, get=lambda url, **kw: b"x" * 20)
+
+
+def test_permanent_sample_error_is_not_retried_on_next_run(tmp_path, monkeypatch):
+    book = Candidate(url="https://fanfics.me/fic99", title="Закрытый фик", author="Автор",
+                     genres=["Фэнтези"], status="completed", votes=500,
+                     synopsis="Длинное описание закрытого произведения для проверки.")
+    w = RuWorld(tmp_path, [book])
+    gated = "<h1>Закрытый фик</h1><p>Доступен только зарегистрированным пользователям старше 18 лет.</p>"
+    get = _fake_http({"https://fanfics.me/fic99": gated})
+    monkeypatch.setattr(rs, "http_get", get)
+    try:
+        with pytest.raises(rs.PermanentSampleError):
+            rs.sample_russian("https://fanfics.me/fic99", get=_fake_http({"https://fanfics.me/fic99": gated}))
+        with pytest.raises(rs.PermanentSampleError):
+            rs.sample_russian("https://fanfics.me/fic99", get=_fake_http({"https://fanfics.me/fic99": (404, {}, b"")}))
+
+        s1 = runner.run(w.state, w.cfg, {"fantasy-ru": 1}, FakeReviewer(), discover_fn=w.discover, hcfg=RU,
+                        download_fn=_no_lncrawl, lock_path=w.lock)
+        assert len(s1.errors) == 1
+        nid = w.state.find_by_url("fanfics.me/fic99")["id"]
+        err_stage = w.state.get_stage(nid, "error")
+        assert err_stage["data"]["permanent"] is True
+        assert err_stage["data"]["attempts"] == runner.MAX_ERROR_ATTEMPTS
+
+        # Second run must skip it completely without re-fetching
+        seen_before = len(get.seen)
+        s2 = runner.run(w.state, w.cfg, {"fantasy-ru": 1}, FakeReviewer(), discover_fn=w.discover, hcfg=RU,
+                        download_fn=_no_lncrawl, lock_path=w.lock)
+        assert not s2.errors and len(get.seen) == seen_before
+    finally:
+        w.state.close()
+
+
+def test_transient_error_retried_up_to_max_attempts_then_skipped(tmp_path, monkeypatch):
+    w = RuWorld(tmp_path, [_litnet_book("Пустой Образец")])
+    get = _fake_http({
+        "https://litnet.com/ru/reader/pustoi-b1": (502, {}, b"bad gateway"),
+    })
+    monkeypatch.setattr(rs, "http_get", get)
+    try:
+        for attempt in range(1, runner.MAX_ERROR_ATTEMPTS + 1):
+            s = runner.run(w.state, w.cfg, {"fantasy-ru": 1}, FakeReviewer(), discover_fn=w.discover, hcfg=RU,
+                           download_fn=_no_lncrawl, lock_path=w.lock)
+            assert len(s.errors) == 1
+            nid = w.state.find_by_url("litnet.com/ru/book/pustoi-b1")["id"]
+            assert w.state.get_stage(nid, "error")["data"]["attempts"] == attempt
+            assert not w.state.get_stage(nid, "error")["data"].get("permanent")
+
+        # Next run after MAX_ERROR_ATTEMPTS must skip it
+        seen_before = len(get.seen)
+        s_after = runner.run(w.state, w.cfg, {"fantasy-ru": 1}, FakeReviewer(), discover_fn=w.discover, hcfg=RU,
+                             download_fn=_no_lncrawl, lock_path=w.lock)
+        assert not s_after.errors and len(get.seen) == seen_before
+    finally:
+        w.state.close()
+
+
+def test_non_epub_download_marked_permanent_and_not_retried(tmp_path):
+    cfg = load_config("config.yaml")
+    cfg.download.library_dir = str(tmp_path / "lib")
+    cfg.search.enabled = False
+    host = next(iter(cfg.sites))
+    cfg.sites = {host: cfg.sites[host]}
+    book = Candidate(url=f"https://{host}/fiction/123/bad-epub", title="Bad Epub", author="Auth",
+                     genres=["fantasy"], status="completed", chapters=200, votes=500, rating=4.5,
+                     rating_scale=5,
+                     synopsis="A sufficiently long synopsis for testing permanent download failures.")
+    lock = tmp_path / "run.lock"
+    calls = []
+
+    def discover(site_host, adapter, genres, **kw):
+        return [book] if not kw.get("skip") or not kw["skip"](book.url) else []
+
+    def bad_download(url, out_dir, rate_limit=None):
+        calls.append(url)
+        raise zipfile.BadZipFile("File is not a zip file")
+
+    def ok_sample(url, first=3, last=1):
+        from tests.test_heuristics import good
+        return None, [SimpleNamespace(serial=1, title="Ch 1", text=good(0)),
+                      SimpleNamespace(serial=2, title="Ch 2", text=good(1))]
+
+    from novel_review.heuristics import HeuristicsConfig
+    hcfg = HeuristicsConfig(min_chars=300, min_total_chars=600)
+
+    with State(tmp_path / "s.db") as st:
+        s1 = runner.run(st, cfg, {"fantasy": 1}, FakeReviewer(), discover_fn=discover,
+                        sample_fn=ok_sample, download_fn=bad_download, hcfg=hcfg, lock_path=lock)
+        assert len(s1.errors) == 1 and len(calls) == 1
+        nid = st.find_by_url(f"{host.removeprefix('www.')}/fiction/123/bad-epub")["id"]
+        err_stage = st.get_stage(nid, "error")
+        assert err_stage["data"]["permanent"] is True
+
+        # Next run must not retry downloading this broken EPUB
+        s2 = runner.run(st, cfg, {"fantasy": 1}, FakeReviewer(), discover_fn=discover,
+                        sample_fn=ok_sample, download_fn=bad_download, hcfg=hcfg, lock_path=lock)
+        assert not s2.errors and len(calls) == 1
+
+    # Also verify library.LibraryError is treated as permanent
+    from novel_review import library
+    calls2 = []
+
+    def lib_err_download(url, out_dir, rate_limit=None):
+        calls2.append(url)
+        raise library.LibraryError("unreadable epub")
+
+    with State(tmp_path / "s2.db") as st:
+        s3 = runner.run(st, cfg, {"fantasy": 1}, FakeReviewer(), discover_fn=discover,
+                        sample_fn=ok_sample, download_fn=lib_err_download, hcfg=hcfg, lock_path=lock)
+        assert len(s3.errors) == 1 and len(calls2) == 1
+        nid2 = st.find_by_url(f"{host.removeprefix('www.')}/fiction/123/bad-epub")["id"]
+        assert st.get_stage(nid2, "error")["data"]["permanent"] is True
+        s4 = runner.run(st, cfg, {"fantasy": 1}, FakeReviewer(), discover_fn=discover,
+                        sample_fn=ok_sample, download_fn=lib_err_download, hcfg=hcfg, lock_path=lock)
+        assert not s4.errors and len(calls2) == 1

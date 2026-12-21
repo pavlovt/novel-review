@@ -127,3 +127,85 @@ def test_import_library(state, cfg, tmp_path):
     assert by_title["The Great Tale"]["url"].startswith("file:///")
     assert by_title["Other Book"]["state"] == "inbox"
     assert lib.import_library(state, cfg, src) == (0, 4)
+
+
+def test_delete_discarded_rejects_outside_and_non_epub(state, cfg, tmp_path):
+    outside = tmp_path / "outside.epub"
+    outside.write_bytes(b"keep me")
+    nid_out = state.add_novel(url="x.com/out", site="x.com", title="Out")
+    state.set_state(nid_out, "discarded", file_path=str(outside))
+    with pytest.raises(LibraryError):
+        lib.delete_discarded(state, cfg)
+    assert outside.exists() and state.get_novel(nid_out)["file_path"] == str(outside)
+
+    state.set_file_path(nid_out, None)
+    bad_ext = lib.discarded_dir(cfg) / "note.txt"
+    bad_ext.write_bytes(b"keep me")
+    nid_txt = state.add_novel(url="x.com/txt", site="x.com", title="Txt")
+    state.set_state(nid_txt, "discarded", file_path=str(bad_ext))
+    with pytest.raises(LibraryError):
+        lib.delete_discarded(state, cfg)
+    assert bad_ext.exists() and state.get_novel(nid_txt)["file_path"] == str(bad_ext)
+
+
+def test_delete_discarded_rejects_symlink(state, cfg, tmp_path):
+    target = tmp_path / "target.epub"
+    target.write_bytes(b"keep me")
+    link = lib.discarded_dir(cfg) / "link.epub"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"symlink creation not permitted: {e}")
+    nid = state.add_novel(url="x.com/sym", site="x.com", title="Sym")
+    state.set_state(nid, "discarded", file_path=str(link))
+    with pytest.raises(LibraryError):
+        lib.delete_discarded(state, cfg)
+    assert target.exists() and link.is_symlink()
+
+
+def test_delete_discarded_clears_missing_in_library_epub(state, cfg):
+    missing = lib.discarded_dir(cfg) / "gone.epub"
+    nid = state.add_novel(url="x.com/gone", site="x.com", title="Gone")
+    state.set_state(nid, "discarded", file_path=str(missing))
+    assert lib.delete_discarded(state, cfg) == 0
+    assert state.get_novel(nid)["file_path"] is None
+
+
+def test_read_epub_meta_and_cover_reject_oversized_entries(tmp_path, monkeypatch):
+    epub = make_epub(tmp_path / "meta.epub")
+    monkeypatch.setattr(lib, "MAX_EPUB_XML_BYTES", 10)
+    with pytest.raises(LibraryError, match="exceeds"):
+        lib.read_epub_meta(epub)
+
+    cover_epub = tmp_path / "cover.epub"
+    with zipfile.ZipFile(cover_epub, "w") as z:
+        z.writestr("OEBPS/cover.jpg", b"0123456789abcdef")
+    monkeypatch.setattr(lib, "MAX_EPUB_COVER_BYTES", 10)
+    assert lib.cover_image(cover_epub) is None
+
+
+def test_read_zip_member_rejects_lying_header(tmp_path):
+    class LyingStream:
+        def __init__(self, data: bytes):
+            self._data = data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, n=-1):
+            return self._data[:n] if n >= 0 else self._data
+
+    class LyingZip:
+        def getinfo(self, name):
+            info = zipfile.ZipInfo(name)
+            info.file_size = 4  # lies about actual uncompressed size
+            return info
+
+        def open(self, info):
+            return LyingStream(b"0123456789abcdef")
+
+    with pytest.raises(LibraryError, match="exceeds"):
+        lib._read_zip_member(LyingZip(), "OEBPS/c.opf", 8)

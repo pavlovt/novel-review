@@ -28,8 +28,48 @@ _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
              *(f"lpt{i}" for i in range(1, 10))}
 
 
+MAX_EPUB_XML_BYTES = 1 * 1024 * 1024     # 1 MiB cap for container.xml / OPF
+MAX_EPUB_COVER_BYTES = 15 * 1024 * 1024  # 15 MiB cap for cover image
+
+
 class LibraryError(Exception):
     pass
+
+
+def check_library_epub(cfg: Config, path: str | Path, *, must_exist: bool = False,
+                       cfgs=()) -> Path:
+    """Validate that `path` is a non-symlink `.epub` contained within a configured `library_dir`."""
+    roots = [Path(c.download.library_dir).resolve() for c in (cfgs or (cfg,)) if c.download.library_dir]
+    if not roots:
+        roots = [_root(cfg).resolve()]
+    raw = str(path) if path is not None else ""
+    if not raw.strip():
+        raise LibraryError("EPUB path is empty")
+    p = Path(raw)
+    if p.is_symlink():
+        raise LibraryError(f"refusing symlink path: {p}")
+    if p.suffix.lower() != ".epub":
+        raise LibraryError(f"not an .epub file: {p}")
+    resolved = p.resolve()
+    if resolved.suffix.lower() != ".epub":
+        raise LibraryError(f"not an .epub file: {resolved}")
+    if not any(resolved.is_relative_to(r) for r in roots):
+        raise LibraryError(f"path is outside the library directory: {p}")
+    if must_exist and not resolved.is_file():
+        raise LibraryError(f"EPUB file not found: {p}")
+    return resolved
+
+
+def _read_zip_member(z: zipfile.ZipFile, name: str, max_bytes: int) -> bytes:
+    """Read a ZIP member enforcing a strict upper bound on both declared and actual bytes."""
+    info = z.getinfo(name)
+    if info.file_size > max_bytes:
+        raise LibraryError(f"ZIP entry {name!r} exceeds {max_bytes} bytes")
+    with z.open(info) as f:
+        data = f.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise LibraryError(f"ZIP entry {name!r} exceeds {max_bytes} bytes")
+    return data
 
 
 # paths --------------------------------------------------------------------
@@ -50,7 +90,7 @@ def inbox_dir(cfg: Config, lang: str | None = None, folder: str | None = None) -
     return _dir(base / folder if folder else base)
 
 
-_TMP = re.compile(r"\.tmp-\d+")   # a download's temp folder: runner writes .tmp-<novel id>
+_TMP = re.compile(r"\.tmp-\d+(?:-\d+)?")   # a download's temp folder: .tmp-<nid> or .tmp-<run_id>-<nid>
 
 
 def sweep_tmp(cfg: Config, lang: str | None = None) -> int:
@@ -175,12 +215,12 @@ def _filename(novel: dict) -> str:
 
 
 # inbox, accept, discard ----------------------------------------------------
-def add_to_inbox(state: State, cfg: Config, nid: int, epub_path: str | Path) -> Path:
+def add_to_inbox(state: State, cfg: Config, nid: int, epub_path: str | Path, *, cfgs=()) -> Path:
     novel = _book(state, nid)
     src = Path(epub_path)
     if not src.is_file():
         raise LibraryError(f"EPUB not found: {src}")
-    lang = book_language(state, novel)
+    lang = book_language(state, novel, cfgs or (cfg,))
     batch = _batch_of(state, novel, lang)
     target = _unique(inbox_dir(cfg, lang, batch["folder"]), _filename(novel))
     shutil.move(str(src), str(target))
@@ -193,11 +233,11 @@ def _latest_total(state: State, nid: int) -> float | None:
     return scores[-1]["total"] if scores else None
 
 
-def _to_shelf(state: State, cfg: Config, novel: dict, shelf_id: int) -> Path:
+def _to_shelf(state: State, cfg: Config, novel: dict, shelf_id: int, *, cfgs=()) -> Path:
     shelf = state.get_shelf(shelf_id)
     if shelf is None:
         raise LibraryError(f"no shelf with id {shelf_id}")
-    lang = book_language(state, novel)
+    lang = book_language(state, novel, cfgs or (cfg,))
     if shelf["language"] != lang:
         raise LibraryError(f"shelf '{shelf['name']}' is for {shelf['language']} books, "
                            f"this book is {lang}")
@@ -206,79 +246,86 @@ def _to_shelf(state: State, cfg: Config, novel: dict, shelf_id: int) -> Path:
     return target
 
 
-def accept(state: State, cfg: Config, nid: int, shelf_id: int) -> Path:
-    target = _to_shelf(state, cfg, _book(state, nid), shelf_id)
+def accept(state: State, cfg: Config, nid: int, shelf_id: int, *, cfgs=()) -> Path:
+    target = _to_shelf(state, cfg, _book(state, nid), shelf_id, cfgs=cfgs)
     state.add_decision(nid, "accept", shelf_id, _latest_total(state, nid))
     return target
 
 
-def discard(state: State, cfg: Config, nid: int) -> Path:
+def discard(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
     novel = _book(state, nid)
-    target = _move(state, novel, discarded_dir(cfg, book_language(state, novel)))
+    target = _move(state, novel, discarded_dir(cfg, book_language(state, novel, cfgs or (cfg,))))
     state.set_state(nid, "discarded", file_path=str(target))
     state.add_decision(nid, "discard", None, _latest_total(state, nid))
     return target
 
 
 def reject(state: State, cfg: Config, nid: int, tags: list[str], note: str,
-           category: str | None = None) -> int:
+           category: str | None = None, *, cfgs=()) -> int:
     """Discard a downloaded book and record why. Returns the id of the rejection (the chat that
     follows hangs on it)."""
-    discard(state, cfg, nid)
+    discard(state, cfg, nid, cfgs=cfgs)
     reason = "; ".join([*tags, note.strip()] if note.strip() else tags) or "rejected by you"
     state.set_state(nid, "discarded", reason=reason)
     return state.add_rejection(nid, category, tags, note.strip())
 
 
-def _own_batch_dir(state: State, cfg: Config, novel: dict) -> Path:
+def _own_batch_dir(state: State, cfg: Config, novel: dict, *, cfgs=()) -> Path:
     """The inbox folder of the batch the book came from (a book taken back lands where it started)."""
-    lang = book_language(state, novel)
+    lang = book_language(state, novel, cfgs or (cfg,))
     return inbox_dir(cfg, lang, _batch_of(state, novel, lang)["folder"])
 
 
-def undo_discard(state: State, cfg: Config, nid: int) -> Path:
+def undo_discard(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
     novel = _book(state, nid)
     if novel["state"] != "discarded":
         raise LibraryError("book is not discarded")
-    target = _move(state, novel, _own_batch_dir(state, cfg, novel))
+    target = _move(state, novel, _own_batch_dir(state, cfg, novel, cfgs=cfgs))
     state.set_state(nid, "inbox", file_path=str(target))
     return target
 
 
-def mark_read(state: State, cfg: Config, nid: int) -> Path:
+def mark_read(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
     """A book from the inbox or a shelf that you have already read: it goes to the read folder and
     is never fetched again. The decision counts as a keep for 'AI vs you'."""
     novel = _book(state, nid)
     if novel["state"] not in ("inbox", "shelved"):
         raise LibraryError("only books in the inbox or on a shelf can be marked as read")
-    target = _move(state, novel, read_dir(cfg, book_language(state, novel)))
+    target = _move(state, novel, read_dir(cfg, book_language(state, novel, cfgs or (cfg,))))
     state.set_state(nid, "read", file_path=str(target))
     state.add_decision(nid, "read", None, _latest_total(state, nid))
     return target
 
 
-def undo_read(state: State, cfg: Config, nid: int) -> Path:
+def undo_read(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
     """Take a book off the read list: back to the inbox."""
     novel = _book(state, nid)
     if novel["state"] != "read":
         raise LibraryError("book is not on the read list")
-    target = _move(state, novel, _own_batch_dir(state, cfg, novel))
+    target = _move(state, novel, _own_batch_dir(state, cfg, novel, cfgs=cfgs))
     state.set_state(nid, "inbox", file_path=str(target))
     return target
 
 
-def delete_discarded(state: State, cfg: Config) -> int:
+def delete_discarded(state: State, cfg: Config, *, cfgs=()) -> int:
     """Delete the EPUB files of discarded books. Rows stay (state 'discarded', no file_path)
     so the book is never fetched again."""
     count = 0
+    refused: list[str] = []
     for novel in state.all_novels("discarded"):
         if not novel["file_path"]:
             continue
-        path = Path(novel["file_path"])
+        try:
+            path = check_library_epub(cfg, novel["file_path"], cfgs=cfgs)
+        except LibraryError as e:   # one odd row must not keep the others from being deleted
+            refused.append(f"#{novel['id']}: {e}")
+            continue
         if path.is_file():
             path.unlink()
             count += 1
         state.set_file_path(novel["id"], None)
+    if refused:
+        raise LibraryError(f"deleted {count}; left {len(refused)} alone: " + "; ".join(refused))
     return count
 
 
@@ -338,11 +385,11 @@ def delete_shelf(state: State, cfg: Config, shelf_id: int) -> None:
         folder.rmdir()
 
 
-def move_book(state: State, cfg: Config, nid: int, shelf_id: int) -> Path:
+def move_book(state: State, cfg: Config, nid: int, shelf_id: int, *, cfgs=()) -> Path:
     novel = _book(state, nid)
     if novel["state"] != "shelved":
         raise LibraryError("only shelved books can be moved; use accept")
-    return _to_shelf(state, cfg, novel, shelf_id)
+    return _to_shelf(state, cfg, novel, shelf_id, cfgs=cfgs)
 
 
 # import -------------------------------------------------------------------
@@ -350,9 +397,13 @@ def read_epub_meta(path: Path) -> tuple[str, str | None]:
     """(title, author) from the EPUB's OPF; raises LibraryError if unreadable."""
     try:
         with zipfile.ZipFile(path) as z:
-            container = ET.fromstring(z.read("META-INF/container.xml"))
+            container = ET.fromstring(
+                _read_zip_member(z, "META-INF/container.xml", MAX_EPUB_XML_BYTES)
+            )
             rootfile = next(e for e in container.iter() if e.tag.endswith("rootfile"))
-            opf = ET.fromstring(z.read(rootfile.attrib["full-path"]))
+            opf = ET.fromstring(
+                _read_zip_member(z, rootfile.attrib["full-path"], MAX_EPUB_XML_BYTES)
+            )
     except (zipfile.BadZipFile, KeyError, StopIteration, ET.ParseError, OSError) as e:
         raise LibraryError(f"cannot read {path}: {e}") from e
 
@@ -426,10 +477,11 @@ def _old_layout(root: Path, path: Path, languages) -> bool:
     return len(parts) == 2 and parts[0] not in languages
 
 
-def plan_legacy_move(state: State, cfg: Config, languages=("en", "ru")) -> list[dict]:
+def plan_legacy_move(state: State, cfg: Config, languages=("en", "ru"), *, cfgs=()) -> list[dict]:
     """What `migrate-library` would move: one entry per book still in the old flat layout, with the
     folder it goes to. Inbox books go to the language's 'legacy' batch. Nothing is changed here.
     A book on a shelf whose books are of two languages is left out with a reason."""
+    effective_cfgs = cfgs or (cfg,)
     root = _root(cfg)
     books = [n for n in state.novels_in_states(("inbox", "shelved", "read", "discarded"))
              if n["file_path"] and Path(n["file_path"]).is_file()
@@ -437,10 +489,10 @@ def plan_legacy_move(state: State, cfg: Config, languages=("en", "ru")) -> list[
     shelf_langs: dict[int, set[str]] = {}
     for n in books:
         if n["state"] == "shelved":
-            shelf_langs.setdefault(n["shelf_id"], set()).add(book_language(state, n))
+            shelf_langs.setdefault(n["shelf_id"], set()).add(book_language(state, n, effective_cfgs))
     plan = []
     for n in books:
-        lang = book_language(state, n)
+        lang = book_language(state, n, effective_cfgs)
         entry = {"id": n["id"], "title": n["title"], "state": n["state"], "lang": lang,
                  "src": Path(n["file_path"]), "skip": ""}
         if n["state"] == "inbox":
@@ -508,6 +560,6 @@ def cover_image(epub_path: str | Path) -> tuple[bytes, str] | None:
             if not images:
                 return None
             name = next((n for n in images if "cover" in Path(n).name.lower()), images[0])
-            return z.read(name), _IMAGE_TYPES[Path(name).suffix.lower()]
-    except (OSError, zipfile.BadZipFile):
+            return _read_zip_member(z, name, MAX_EPUB_COVER_BYTES), _IMAGE_TYPES[Path(name).suffix.lower()]
+    except (OSError, zipfile.BadZipFile, LibraryError):
         return None

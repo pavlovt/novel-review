@@ -8,6 +8,8 @@ import inspect
 import os
 import re
 import shutil
+import threading
+import zipfile
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor
@@ -30,6 +32,16 @@ PAID_HOSTS = russian_sources.PAID_HOSTS   # reviewed there; free works download 
 _TAKEN = ("inbox", "shelved", "downloaded", "discarded", "read")
 _DONE = ("rejected", *_TAKEN)
 UNKNOWN_CHAPTERS = 500   # what a book counts for in a site's queue when its chapter count is unknown
+MAX_ERROR_ATTEMPTS = 3
+
+
+def _error_exhausted(state: State, nid: int) -> bool:
+    """True when `nid` failed permanently or reached `MAX_ERROR_ATTEMPTS` without manual reset."""
+    row = state.get_stage(nid, "error")
+    if not row:
+        return False
+    data = row["data"]
+    return bool(data.get("permanent") or data.get("attempts", 0) >= MAX_ERROR_ATTEMPTS)
 
 
 class RunLocked(RuntimeError):
@@ -240,30 +252,44 @@ def _download_file(cfg: Config, row: dict, download_fn: Callable, tmp: Path) -> 
     return lncrawl(fetch_url(row), tmp, rate_limit=site.rate_limit if site else None)
 
 
-def _download(state: State, cfg: Config, row: dict, download_fn: Callable) -> None:
+def _download_worker(cfg: Config, row: dict, download_fn: Callable, tmp: Path,
+                     aborted: threading.Event) -> Path:
+    """Run `_download_file` in a worker thread and clean up `tmp` if the run aborted."""
+    try:
+        return _download_file(cfg, row, download_fn, tmp)
+    finally:
+        if aborted.is_set():
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _download(state: State, cfg: Config, row: dict, download_fn: Callable, *, cfgs=()) -> None:
     """Download the novel's EPUB and move it to the inbox."""
-    tmp = library.inbox_dir(cfg, library.book_language(state, row)) / f".tmp-{row['id']}"
+    effective_cfgs = cfgs or (cfg,)
+    lang = library.book_language(state, row, effective_cfgs)
+    tmp = library.inbox_dir(cfg, lang) / f".tmp-{row['id']}"
     try:
         path = _download_file(cfg, row, download_fn, tmp)
-        library.add_to_inbox(state, cfg, row["id"], path)
+        library.add_to_inbox(state, cfg, row["id"], path, cfgs=effective_cfgs)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = engine.download,
-                 lock_path: str | Path | None = None) -> None:
+                 lock_path: str | Path | None = None, *, cfgs=()) -> None:
     """'Download now' from the novel detail screen: one book straight to the inbox, without a
     review or a duplicate check. Takes the run lock (RunLocked if a run holds it; nothing is
     recorded for that); a download failure is recorded as an 'error' stage."""
     row = state.get_novel(nid)
     if row is None:
         raise ValueError(f"no novel with id {nid}")
-    # a book of the Russian source family is downloaded by the Russian side, so it takes that lock
-    lock = Path(lock_path) if lock_path else lock_file(
-        cfg, "ru" if host_of(row["url"]) in russian_sources.RU_HOSTS else None)
+    effective_cfgs = cfgs or (cfg,)
+    lang = library.book_language(state, row, effective_cfgs)
+    # a book of the Russian source family or Russian language takes the Russian run lock
+    lock_lang = "ru" if host_of(row["url"]) in russian_sources.RU_HOSTS or lang == "ru" else lang
+    lock = Path(lock_path) if lock_path else lock_file(cfg, lock_lang)
     _acquire(lock)
     try:
-        _download(state, cfg, row, download_fn)
+        _download(state, cfg, row, download_fn, cfgs=effective_cfgs)
         state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
     except Exception as e:
         state.set_stage(nid, "error", "hold", f"#{nid} download: {e}")
@@ -366,6 +392,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     inflight: dict[Future, tuple[int, str, dict, Path]] = {}   # future -> novel id, category, row, tmp dir
     inflight_by_cat: Counter = Counter()
     held: list[tuple[str, Candidate, int]] = []   # skipped for now: their site's download queue is full
+    aborted = threading.Event()
 
     def site_full(row: dict) -> bool:
         """Too many chapters already wait on this book's site. A book is always allowed on an idle
@@ -410,13 +437,13 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     def mine(nid: int) -> bool:
         """A novel of this run's language (batches of the other language are left to its run)."""
         row = state.get_novel(nid)
-        return row is not None and novel_language(row, [cfg]) == getattr(cfg, "language", "en")
+        return row is not None and library.book_language(state, row, [cfg]) == getattr(cfg, "language", "en")
 
     def ours(row: dict) -> bool:
         """A stored book this run may take up: of its language, and of its sites when the run is
         limited to some. (Held books and the approved ones `consider` meets come from these lists or
         from this run's own discovery, so this is the one place stored books are filtered.)"""
-        return (novel_language(row, [cfg]) == getattr(cfg, "language", "en")
+        return (library.book_language(state, row, [cfg]) == getattr(cfg, "language", "en")
                 and (only is None or host_of(row["url"]) in only))
 
     def collect_batches():
@@ -452,10 +479,14 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 return
             state.set_batch(list(chunk), bid)
 
-    def err(nid, stage, e):
+    def err(nid, stage, e, *, permanent: bool = False):
         msg = f"#{nid} {stage}: {e}"
         sm.errors.append(msg)
-        state.set_stage(nid, "error", "hold", msg)
+        prev = state.get_stage(nid, "error")
+        prev_attempts = (prev["data"].get("attempts", 1) if prev else 0)
+        attempts = MAX_ERROR_ATTEMPTS if permanent else prev_attempts + 1
+        data = {"attempts": attempts, "stage": stage, **({"permanent": True} if permanent else {})}
+        state.set_stage(nid, "error", "hold", msg, data)
 
     def finish_download(fut: Future) -> None:
         """A worker is done: file the book in the inbox (or record why not). Main thread only."""
@@ -472,6 +503,9 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             state.set_stage(nid, "manual", "hold", str(e))
             state.add_to_quota(run_id, cat)
             sm.manual.append(row["title"])
+            return
+        except (zipfile.BadZipFile, library.LibraryError) as e:
+            err(nid, "download", e, permanent=True)
             return
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
             err(nid, "download", e)
@@ -496,8 +530,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         """Stage 6 for an approved novel: re-check duplicates, then start its download."""
         if any(v[0] == nid for v in inflight.values()):
             return   # already downloading
-        if state.get_stage(nid, "manual"):
-            return   # no free copy was found: it waits on the manual list, not searched again
+        if state.get_stage(nid, "manual") or _error_exhausted(state, nid):
+            return   # manual list, or permanent/exhausted error: not retried automatically
         state.assign_batch(nid, batch_id)   # a book found by an earlier run keeps that run's batch
         row = state.get_novel(nid)
         cand = Candidate.from_row(row)
@@ -517,11 +551,11 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 sm.held += 1
             return
         try:
-            tmp = library.inbox_dir(cfg) / f".tmp-{nid}"      # this run's language
+            tmp = library.inbox_dir(cfg) / f".tmp-{run_id}-{nid}"      # this run's language
             host = host_of(row["url"])
             if host not in executors:
                 executors[host] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"download-{host}")
-            fut = executors[host].submit(_download_file, cfg, row, download_fn, tmp)
+            fut = executors[host].submit(_download_worker, cfg, row, download_fn, tmp, aborted)
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
             err(nid, "download", e)
             return
@@ -531,7 +565,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     def consider(c: Candidate, cat: str, nid: int | None = None):
         nid = nid or adding.store(state, c)
         row = state.get_novel(nid)
-        if row["state"] in _DONE:
+        if row["state"] in _DONE or _error_exhausted(state, nid):
             return
         if row["state"] == "approved":
             if not row["file_path"]:
@@ -580,9 +614,14 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                                defer=cfg.review.use_batches)
         except AIFatal:
             raise
+        except russian_sources.PermanentSampleError as e:
+            err(nid, "review", e, permanent=True)
+            return
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
             err(nid, "review", e)
             return
+        if out in ("rejected", "approved", "pending"):
+            state.clear_stages(nid, ["error"])
         if out == "rejected":
             sm.rejections.setdefault(cat, Counter())[_reason_key(state.get_novel(nid))] += 1
         elif out == "approved":
@@ -600,7 +639,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         page fetches, so it is also where finished downloads get filed during a long listing."""
         harvest()
         row = state.find_by_url(normalize_url(url))
-        done = row is not None and row["state"] in _DONE
+        done = row is not None and (row["state"] in _DONE or _error_exhausted(state, row["id"]))
         skipped[0] += done
         return done
 
@@ -701,6 +740,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         sm.errors.append(f"run stopped: {e}")
         harvest(wait=True)   # books already on their way are still worth filing
     except BaseException as e:
+        aborted.set()
         for ex in executors.values():
             ex.shutdown(wait=False, cancel_futures=True)
         for _, _, _, tmp in inflight.values():   # downloads never filed leave no half-written folder

@@ -20,7 +20,7 @@
 {% endif %}
 {% for n in inbox %}
 <div class="card">
-  <img class="cover" src="/cover/{{ n.id }}" alt="" loading="lazy" onerror="this.remove()">
+  <a href="/novel/{{ n.id }}"><img class="cover" src="/cover/{{ n.id }}" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>
   <input type="checkbox" name="id" value="{{ n.id }}" form="bulk">
   <a href="/novel/{{ n.id }}">{{ n.title }}</a> &middot; {{ n.site }}
   {% if n.score %}&middot; AI {{ n.score.total }}: {{ n.score.reason }}{% endif %}

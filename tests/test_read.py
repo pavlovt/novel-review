@@ -133,3 +133,71 @@ def test_detail_page_shows_the_cover_of_a_downloaded_book(env):
         cand = st.add_novel(url="https://x.com/9", site="x.com", title="No File")
     assert f'src="/cover/{nid}"' in env.client.get(f"/novel/{nid}").text
     assert "/cover/" not in env.client.get(f"/novel/{cand}").text
+
+
+def test_detail_page_offers_already_read_for_book_without_file(env):
+    with State(env.db) as st:
+        nid = st.add_novel(url="https://author.today/work/42", site="author.today", title="Manual Tale")
+        st.set_state(nid, "approved", "AI 7.5")
+        st.set_stage(nid, "manual", "hold", "no complete work")
+        st.add_score(nid, "haiku", {}, 7.5, "good pacing")
+    page = env.client.get(f"/novel/{nid}").text
+    assert 'value="read"' in page and "Already read" in page
+    r = env.post(f"/novel/{nid}/action", action="read")
+    assert r.url.path == f"/novel/{nid}"
+    with State(env.db) as st:
+        assert st.get_novel(nid)["state"] == "read"
+        assert [d["decision"] for d in st.decisions(nid)] == ["read"]
+        assert st.decisions(nid)[0]["ai_total"] == 7.5
+    assert "Manual Tale" in env.client.get("/read").text
+    assert "Manual Tale" not in env.client.get("/manual").text
+
+
+def test_detail_page_imports_epub_and_fb2_into_inbox(env, tmp_path):
+    from novel_review import fb2
+
+    with State(env.db) as st:
+        nid = st.add_novel(url="https://author.today/work/77", site="author.today",
+                           title="Imported Tale", author="Author One")
+        st.set_state(nid, "approved", "AI 8.0")
+        st.set_stage(nid, "manual", "hold", "no free copy")
+    page = env.client.get(f"/novel/{nid}").text
+    assert f'action="/novel/{nid}/import"' in page and 'type="file"' in page
+
+    # Invalid file is rejected cleanly with an error message shown on the page.
+    bad = env.client.post(f"/novel/{nid}/import", files={"file": ("notes.txt", b"not a book", "text/plain")})
+    assert "choose a valid .epub, .fb2, or .fb2.zip file" in bad.text
+
+    # Valid EPUB moves to inbox, clears manual hold, and hides the import form.
+    epub_path = tmp_path / "sample.epub"
+    fb2.build_epub("Imported Tale", "Author One", [("Ch 1", "Hello world.")], epub_path)
+    r = env.client.post(f"/novel/{nid}/import",
+                        files={"file": ("sample.epub", epub_path.read_bytes(), "application/epub+zip")})
+    assert "imported to inbox" in r.text and f'action="/novel/{nid}/import"' not in r.text
+    with State(env.db) as st:
+        n = st.get_novel(nid)
+        assert n["state"] == "inbox" and n["file_path"] and st.get_stage(nid, "manual") is None
+        assert (env.lib / "ru" / "_inbox" / "added by hand" / "Imported Tale - Author One.epub").is_file()
+
+    # Valid FB2 is converted to EPUB and imported into the inbox.
+    with State(env.db) as st:
+        nid2 = st.add_novel(url="https://author.today/work/78", site="author.today",
+                            title="FB2 Tale", author="Author Two")
+        st.set_state(nid2, "approved", "AI 7.8")
+        st.set_stage(nid2, "manual", "hold", "no free copy")
+    fb2_bytes = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
+        '<description><title-info><book-title>FB2 Tale</book-title><lang>ru</lang>'
+        '<author><first-name>Author</first-name><last-name>Two</last-name></author>'
+        '</title-info></description>'
+        '<body><section><title><p>Глава 1</p></title><p>Текст первой главы.</p></section></body>'
+        '</FictionBook>'
+    ).encode()
+    r2 = env.client.post(f"/novel/{nid2}/import",
+                         files={"file": ("book.fb2", fb2_bytes, "application/octet-stream")})
+    assert "imported to inbox" in r2.text
+    with State(env.db) as st:
+        n2 = st.get_novel(nid2)
+        assert n2["state"] == "inbox" and n2["file_path"] and st.get_stage(nid2, "manual") is None
+        assert n2["file_path"].endswith(".epub")

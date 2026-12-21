@@ -3,8 +3,12 @@ Plain forms, POST-redirect-GET; messages travel in the ?msg= / ?err= query (esca
 from __future__ import annotations
 
 import asyncio
+import email.parser
+import email.policy
 import logging
+import math
 import os
+import tempfile
 import threading
 from collections import Counter
 from pathlib import Path
@@ -21,6 +25,8 @@ from ..state import State
 
 log = logging.getLogger(__name__)
 _NEWER_REJECTABLE = {"candidate", "approved", "downloaded"}
+MIN_POLL_SECONDS = 1.0
+MAX_POLL_SECONDS = 60.0
 
 
 # The fixed pipeline, in order (PLAN §3): (stage key in stage_results, label).
@@ -70,9 +76,21 @@ def pipeline_stages(st: State, novel: dict) -> list[dict]:
 
 def open_file(path: str) -> None:
     """Open an EPUB in the default app (Windows only)."""
+    if not path or not str(path).strip():
+        raise LibraryError("EPUB path is empty")
+    p = Path(path)
+    if p.is_symlink():
+        raise LibraryError(f"refusing symlink path: {p}")
+    if p.suffix.lower() != ".epub":
+        raise LibraryError(f"not an .epub file: {p}")
+    resolved = p.resolve()
+    if resolved.suffix.lower() != ".epub":
+        raise LibraryError(f"not an .epub file: {resolved}")
+    if not resolved.is_file():
+        raise LibraryError(f"EPUB file not found: {p}")
     if not hasattr(os, "startfile"):
         raise LibraryError("opening files is only supported on Windows")
-    os.startfile(path)  # type: ignore[attr-defined]
+    os.startfile(str(resolved))  # type: ignore[attr-defined]
 
 
 def configs_by_language(config_path) -> dict:
@@ -239,11 +257,15 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         """Server-sent events: the live part of the dashboard, re-sent whenever it changes while
         a run is going. With no run going the stream ends after one event and the browser
         reconnects after `retry` ms, so a run started later is picked up too."""
+        if not math.isfinite(poll_seconds):
+            poll_seconds = 2.0
+        poll_seconds = max(MIN_POLL_SECONDS, min(poll_seconds, MAX_POLL_SECONDS))
+
         async def stream():
             last = None
             yield "retry: 5000\n\n"
             while True:
-                ctx = dashboard_ctx()
+                ctx = await asyncio.to_thread(dashboard_ctx)
                 html = templates.get_template("_dashboard_live.html").render(ctx)
                 if html != last:
                     last = html
@@ -351,6 +373,61 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                     done += 1
         return _back("/manual", msg=f"dismissed: {done}")
 
+    def _uploaded_file(content_type: str, body: bytes) -> tuple[str, bytes] | None:
+        """Extract the (filename, bytes) of the 'file' part from a multipart/form-data body."""
+        if not content_type.lower().startswith("multipart/form-data"):
+            return None
+        header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1", "replace")
+        msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(header + body)
+        for part in msg.iter_parts():
+            if part.get_content_disposition() == "form-data" and part.get_param("name", header="content-disposition") == "file":
+                return (part.get_filename() or "").strip(), part.get_payload(decode=True) or b""
+        return None
+
+    @app.post("/novel/{novel_id}/import")
+    async def import_book_file(request: Request, novel_id: int):
+        """Attach a manually downloaded .epub, .fb2, or .fb2.zip file to this book and move it to the inbox."""
+        from .. import fb2
+        back = f"/novel/{novel_id}"
+        length = request.headers.get("content-length")
+        if length and length.isdigit() and int(length) > fb2.MAX_BOOK_BYTES + 1024 * 1024:
+            return _back(back, err="file is too large")
+        body = await request.body()
+        if len(body) > fb2.MAX_BOOK_BYTES + 1024 * 1024:
+            return _back(back, err="file is too large")
+        uploaded = _uploaded_file(request.headers.get("content-type", ""), body)
+        if uploaded is None:
+            return _back(back, err="choose a file to import")
+        filename, data = uploaded
+        if not data:
+            return _back(back, err="uploaded file is empty")
+        if len(data) > fb2.MAX_BOOK_BYTES:
+            return _back(back, err="file is too large")
+        try:
+            c = cfg()
+            cfgs = list(configs_by_language(config_path).values()) or [c]
+            with State(db_path) as st:
+                novel = st.get_novel(novel_id)
+                if novel is None:
+                    return _back("/inbox", err="no such novel")
+                if novel["file_path"]:
+                    return _back(back, err="this book already has a file")
+                with tempfile.TemporaryDirectory(prefix="novel-import-") as tmp:
+                    tmp_epub = Path(tmp) / "book.epub"
+                    if fb2.is_valid_epub(data):
+                        tmp_epub.write_bytes(data)
+                    elif Path(filename).suffix.lower() in (".fb2", ".zip"):
+                        fb2.fb2_to_epub(data, tmp_epub, fallback_title=novel["title"],
+                                        fallback_author=novel["author"] or "")
+                    else:
+                        return _back(back, err="choose a valid .epub, .fb2, or .fb2.zip file")
+                    library.add_to_inbox(st, c, novel_id, tmp_epub, cfgs=cfgs)
+                    st.clear_stages(novel_id, ["manual", "error"])
+                    st.drop_pending(novel_id)
+        except (LibraryError, fb2.Fb2Error, OSError) as e:
+            return _back(back, err=f"could not import file: {e}")
+        return _back(back, msg="imported to inbox")
+
     # inbox -------------------------------------------------------------------
     def _inbox_ctx(st: State) -> dict:
         cfgs = list(configs_by_language(config_path).values())
@@ -393,6 +470,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         done, errors = 0, []
         try:
             c = cfg()
+            cfgs = list(configs_by_language(config_path).values()) or [c]
             shelf_id = _int(_one(form, "shelf"))
             if act == "accept" and shelf_id is None:
                 return _back("/inbox", err="choose a shelf (create one under Shelves first)")
@@ -400,19 +478,38 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                 for nid in ids:
                     try:
                         if act == "accept":
-                            library.accept(st, c, nid, shelf_id)
+                            library.accept(st, c, nid, shelf_id, cfgs=cfgs)
                         elif act == "discard":
-                            library.discard(st, c, nid)
+                            library.discard(st, c, nid, cfgs=cfgs)
                         elif act == "undo":
-                            library.undo_discard(st, c, nid)
+                            library.undo_discard(st, c, nid, cfgs=cfgs)
                         elif act == "read":
-                            library.mark_read(st, c, nid)
+                            library.mark_read(st, c, nid, cfgs=cfgs)
                         elif act == "unread":
-                            library.undo_read(st, c, nid)
+                            library.undo_read(st, c, nid, cfgs=cfgs)
                         else:
                             novel = st.get_novel(nid)
                             if novel is None or not novel["file_path"]:
                                 raise LibraryError("book has no file")
+                            try:
+                                library.check_library_epub(c, novel["file_path"], must_exist=True, cfgs=cfgs)
+                            except LibraryError:
+                                # an imported book may still sit where it was found, outside the
+                                # library: then its recorded file: URL must name exactly this file
+                                if not (novel.get("site") == "local"
+                                        and str(novel.get("url") or "").startswith("file:")):
+                                    raise
+                                p = Path(novel["file_path"])
+                                if p.is_symlink():
+                                    raise LibraryError(f"refusing symlink path: {p}") from None
+                                resolved = p.resolve()
+                                if resolved.suffix.lower() != ".epub":
+                                    raise LibraryError(f"not an .epub file: {resolved}") from None
+                                if not resolved.is_file():
+                                    raise LibraryError(f"EPUB file not found: {p}") from None
+                                if resolved.as_uri() != novel["url"]:
+                                    raise LibraryError(
+                                        f"local EPUB path does not match recorded URL: {p}") from None
                             opener(novel["file_path"])
                         done += 1
                     except (LibraryError, OSError) as e:
@@ -449,8 +546,10 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         if _one(_form(await request.body()), "confirm") != "yes":
             return _back("/inbox", err="deletion not confirmed")
         try:
+            c = cfg()
+            cfgs = list(configs_by_language(config_path).values()) or [c]
             with State(db_path) as st:
-                n = library.delete_discarded(st, cfg())
+                n = library.delete_discarded(st, c, cfgs=cfgs)
         except (LibraryError, OSError) as e:
             return _back("/inbox", err=str(e))
         return _back("/inbox", msg=f"deleted {n} discarded files")
@@ -506,7 +605,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             nid, sid = _int(_one(form, "id")), _int(_one(form, "shelf"))
             if nid is None or sid is None:
                 raise LibraryError("choose a book and a shelf")
-            library.move_book(st, c, nid, sid)
+            cfgs = list(configs_by_language(config_path).values()) or [c]
+            library.move_book(st, c, nid, sid, cfgs=cfgs)
             return "book moved"
         return await shelf_op(request, fn)
 
@@ -536,7 +636,9 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                     newer, older = max(a, b), min(a, b)
                     novel = st.get_novel(newer)
                     if novel["state"] == "inbox":
-                        library.discard(st, cfg(), newer)
+                        c = cfg()
+                        cfgs = list(configs_by_language(config_path).values()) or [c]
+                        library.discard(st, c, newer, cfgs=cfgs)
                     elif novel["state"] in _NEWER_REJECTABLE:
                         st.set_state(newer, "rejected", reason=f"duplicate of #{older}")
         except (LibraryError, OSError) as e:

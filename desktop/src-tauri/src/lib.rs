@@ -28,6 +28,7 @@ const SIDECAR_NAME: &str = "novel-review-server.exe";
 /// Name of the sidecar in `binaries/` (Tauri's `externalBin` naming), used by dev runs.
 const SIDECAR_DEV_NAME: &str = "novel-review-server-x86_64-pc-windows-msvc.exe";
 const SEED_NAME: &str = "default-config.yaml";
+const SEED_RU_NAME: &str = "default-config.ru.yaml";
 const LIBRARY_PLACEHOLDER: &str = "@LIBRARY_DIR@";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -118,6 +119,20 @@ fn nav_decision(url: &Url, port: u16) -> Nav {
         }
         _ => Nav::Deny,
     }
+}
+
+/// Builds the absolute URL for the bundled error page with escaped `msg` and `log` parameters.
+fn error_page_url(message: &str, log_path: &Path) -> Url {
+    let base = if cfg!(windows) {
+        "http://tauri.localhost/error.html"
+    } else {
+        "tauri://localhost/error.html"
+    };
+    let mut url = Url::parse(base).expect("static error page URL is valid");
+    url.query_pairs_mut()
+        .append_pair("msg", message)
+        .append_pair("log", &log_path.display().to_string());
+    url
 }
 
 /// Copies the bundled seed config to `dest` unless `dest` exists. Returns whether it was written.
@@ -403,18 +418,20 @@ fn stop_server(server: &Server) {
 // App wiring
 // ---------------------------------------------------------------------------------------------
 
+fn resolve_seed(app: &tauri::AppHandle, name: &str) -> PathBuf {
+    app.path()
+        .resource_dir()
+        .map(|d| d.join(name))
+        .ok()
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name))
+}
+
 fn show_error_page(app: &tauri::AppHandle, message: &str, log_path: &Path) {
     // The page says the details are in the log, and a release build has no console for eprintln.
     append_log(log_path, &format!("error: {message}"));
     let Some(win) = app.get_webview_window(WINDOW_LABEL) else { return };
-    let url = win.url().ok().and_then(|base| base.join("error.html").ok());
-    let Some(mut url) = url else {
-        eprintln!("cannot build the error page URL: {message}");
-        return;
-    };
-    url.query_pairs_mut()
-        .append_pair("msg", message)
-        .append_pair("log", &log_path.display().to_string());
+    let url = error_page_url(message, log_path);
     if let Err(e) = win.navigate(url) {
         eprintln!("cannot show the error page: {e}");
     }
@@ -485,20 +502,18 @@ pub fn run() {
                 .map(|e| format!("Cannot create the data folder {}: {e}", data_dir.display()));
 
             if problem.is_none() {
-                let seed = app
-                    .path()
-                    .resource_dir()
-                    .map(|d| d.join(SEED_NAME))
-                    .ok()
-                    .filter(|p| p.exists())
-                    .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(SEED_NAME));
                 let library = app
                     .path()
                     .document_dir()
                     .unwrap_or_else(|_| data_dir.clone())
                     .join("novel-review-library");
-                if let Err(e) = seed_config(&data_dir.join("config.yaml"), &seed, &library.display().to_string()) {
-                    problem = Some(format!("Cannot create config.yaml from {}: {e}", seed.display()));
+                let library_str = library.display().to_string();
+                for (dest_name, seed_name) in [("config.yaml", SEED_NAME), ("config.ru.yaml", SEED_RU_NAME)] {
+                    let seed = resolve_seed(&handle, seed_name);
+                    if let Err(e) = seed_config(&data_dir.join(dest_name), &seed, &library_str) {
+                        problem = Some(format!("Cannot create {dest_name} from {}: {e}", seed.display()));
+                        break;
+                    }
                 }
             }
 
@@ -735,6 +750,52 @@ mod tests {
         assert!(seed_config(&dir.join("config.yaml"), &dir.join("absent.yaml"), "x").is_err());
         assert!(!dir.join("config.yaml").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seed_config_seeds_en_and_ru_independently() {
+        let dir = scratch("seed-both");
+        let seed_en = dir.join(SEED_NAME);
+        let seed_ru = dir.join(SEED_RU_NAME);
+        fs::write(&seed_en, "language: en\nlibrary_dir: '@LIBRARY_DIR@'\n").unwrap();
+        fs::write(&seed_ru, "language: ru\nlibrary_dir: '@LIBRARY_DIR@'\n").unwrap();
+
+        let data = dir.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let dest_en = data.join("config.yaml");
+        let dest_ru = data.join("config.ru.yaml");
+
+        // Pre-existing config.yaml must stay untouched while config.ru.yaml gets seeded.
+        fs::write(&dest_en, "existing-en").unwrap();
+        assert!(!seed_config(&dest_en, &seed_en, "C:\\Lib").unwrap());
+        assert!(seed_config(&dest_ru, &seed_ru, "C:\\Lib").unwrap());
+        assert_eq!(fs::read_to_string(&dest_en).unwrap(), "existing-en");
+        assert_eq!(fs::read_to_string(&dest_ru).unwrap(), "language: ru\nlibrary_dir: 'C:\\Lib'\n");
+
+        // Second pass leaves both files untouched.
+        assert!(!seed_config(&dest_en, &seed_en, "C:\\Other").unwrap());
+        assert!(!seed_config(&dest_ru, &seed_ru, "C:\\Other").unwrap());
+        assert_eq!(fs::read_to_string(&dest_ru).unwrap(), "language: ru\nlibrary_dir: 'C:\\Lib'\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn error_page_url_builds_allowed_absolute_url_with_escaped_query() {
+        let msg = "bad & broken = \"quoted\" 100%";
+        let log = Path::new("C:\\Users\\test user\\AppData\\novel-review\\desktop.log");
+        let url = error_page_url(msg, log);
+        if cfg!(windows) {
+            assert_eq!(url.scheme(), "http");
+            assert_eq!(url.host_str(), Some("tauri.localhost"));
+        } else {
+            assert_eq!(url.scheme(), "tauri");
+            assert_eq!(url.host_str(), Some("localhost"));
+        }
+        assert_eq!(url.path(), "/error.html");
+        let pairs: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+        assert_eq!(pairs.get("msg").map(String::as_str), Some(msg));
+        assert_eq!(pairs.get("log").map(String::as_str), Some(log.to_str().unwrap()));
+        assert_eq!(nav_decision(&url, 5555), Nav::Allow);
     }
 
     #[test]

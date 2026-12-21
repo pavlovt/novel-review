@@ -16,4 +16,25 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install -e ".[dev]"
       - run: ruff check .
+      - run: pytest -q --cov=novel_review --cov-report=term-missing
+  windows-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]"
       - run: pytest -q
+  desktop-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Create placeholder sidecar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force desktop/src-tauri/binaries
+          New-Item -ItemType File -Force desktop/src-tauri/binaries/novel-review-server-x86_64-pc-windows-msvc.exe | Out-Null
+      - run: cargo test
+        working-directory: desktop/src-tauri

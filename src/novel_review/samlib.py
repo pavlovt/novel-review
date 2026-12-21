@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
+import tempfile
 import threading
 import time
 import urllib.request
@@ -130,8 +132,23 @@ def author_index(letter: str, cache_dir: Path | None, get: Callable = _get) -> l
             pass
     authors = parse_author_index(_page(f"{BASE}/{letter}/", get))
     if cache and authors:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(authors, ensure_ascii=False), encoding="utf-8")
+        tmp_path: Path | None = None
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=cache.parent,
+                prefix=f".{cache.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = Path(f.name)
+                f.write(json.dumps(authors, ensure_ascii=False))
+            os.replace(tmp_path, cache)
+        except OSError:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
     return authors
 
 
@@ -207,15 +224,23 @@ def find_copy(title: str, author: str, text_length: int | None = None, cache_dir
 
 
 # download ------------------------------------------------------------------------------------
+_RESERVED = {
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+}
+
+
 def _safe(name: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name)).strip(" .")[:80] or "book"
+    cleaned = re.sub(r"\s+", " ", re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name)).strip(" .")[:80].strip(" .") or "book"
+    return f"_{cleaned}" if cleaned.split(".")[0].casefold() in _RESERVED else cleaned
 
 
 def download_copy(copy: Copy, out_dir: str | Path, get: Callable = _get) -> Path:
     """Fetch the EPUB into `out_dir`; a file that is not an EPUB is refused."""
     data = get(copy.epub_url, timeout=300)
     if len(data) > MAX_EPUB:
-        raise SamlibError(f"{copy.epub_url}: file is over {MAX_EPUB // 2**20} MB")
+        raise NoFreeCopy(f"{copy.epub_url}: file is over {MAX_EPUB // 2**20} MB")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{_safe(copy.author)} - {_safe(copy.title)}.epub"
@@ -227,7 +252,7 @@ def download_copy(copy: Copy, out_dir: str | Path, get: Callable = _get) -> Path
         ok = False
     if not ok:
         path.unlink(missing_ok=True)
-        raise SamlibError(f"{copy.epub_url} is not an EPUB file")
+        raise NoFreeCopy(f"{copy.epub_url} is not an EPUB file")
     return path
 
 

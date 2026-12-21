@@ -24,6 +24,7 @@ Every function that fetches takes ``get`` (an ``HttpGet``); left out, it is this
 from __future__ import annotations
 
 import html as html_lib
+import inspect
 import ipaddress
 import json
 import logging
@@ -61,6 +62,11 @@ MAX_RETRY_WAIT = 60.0
 FALLBACK_ORDER = ("samlib", "litmarket", "litnet", "fanfics", "ficbook", "fb2top")
 
 _SKIP_DL_HOSTS = ("rustore.ru", "play.google.com", "apps.apple.com", "t.me", "telegram.me")
+_RESERVED = {
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+}
 _DIRECT_EXT_RE = re.compile(r"\.(epub|fb2\.zip|fb2)(?:[?#]|$)", re.IGNORECASE)
 _HOST_INTERVAL = {"samlib.ru": samlib.MIN_INTERVAL}   # samlib asks for 1.5 s between requests
 _RETRY_STATUS = {408, 425, 429}                       # ... and every 5xx
@@ -75,6 +81,15 @@ HttpGet = Callable[..., tuple[int, dict[str, str], bytes]]
 
 class BlockedError(samlib.NoFreeCopy):
     """A site returned an anti-bot challenge, cookie gate, 403 block, or login wall."""
+
+
+class PermanentSampleError(EngineError):
+    """A sample failed for a permanent reason (403/404/410, challenge, login gate, bad URL)."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _make_session():
@@ -119,10 +134,16 @@ def _capped(chunks, url: str) -> bytes:
     return bytes(buf)
 
 
-def _get_once(url: str, headers: dict, timeout: float) -> tuple[int, dict[str, str], bytes]:
+def _get_once(
+    url: str,
+    headers: dict,
+    timeout: float,
+    *,
+    allow_redirects: bool = True,
+) -> tuple[int, dict[str, str], bytes]:
     sess = _get_session()
     if sess is not None:
-        r = sess.get(url, headers=headers, timeout=timeout, stream=True)
+        r = sess.get(url, headers=headers, timeout=timeout, stream=True, allow_redirects=allow_redirects)
         try:
             hdrs = {str(k).lower(): str(v) for k, v in r.headers.items()}
             declared = hdrs.get("content-length", "")
@@ -132,14 +153,22 @@ def _get_once(url: str, headers: dict, timeout: float) -> tuple[int, dict[str, s
         finally:
             r.close()
     req = urllib.request.Request(url, headers=headers)
+    open_fn = (
+        urllib.request.build_opener(_NoRedirect()).open
+        if not allow_redirects
+        else urllib.request.urlopen
+    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with open_fn(req, timeout=timeout) as r:
             status, hdrs = int(r.status), {str(k).lower(): str(v) for k, v in r.headers.items()}
             body = r.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as e:
-        status = int(e.code)
-        hdrs = {str(k).lower(): str(v) for k, v in e.headers.items()} if e.headers else {}
-        body = e.read(MAX_BYTES + 1) if e.fp else b""
+        try:
+            status = int(e.code)
+            hdrs = {str(k).lower(): str(v) for k, v in e.headers.items()} if e.headers else {}
+            body = e.read(MAX_BYTES + 1) if e.fp else b""
+        finally:
+            e.close()
     if len(body) > MAX_BYTES:
         raise _too_big(url)
     return status, hdrs, body
@@ -153,7 +182,13 @@ def _retry_after(headers: dict[str, str]) -> float:
     return min(max(wait, 0.0), MAX_RETRY_WAIT)
 
 
-def http_get(url: str, headers: dict | None = None, timeout: float = 60) -> tuple[int, dict[str, str], bytes]:
+def http_get(
+    url: str,
+    headers: dict | None = None,
+    timeout: float = 60,
+    *,
+    allow_redirects: bool = True,
+) -> tuple[int, dict[str, str], bytes]:
     """Polite per-host GET returning ``(status_code, lowercased_headers, body_bytes)``.
 
     The body is streamed and refused (``NoFreeCopy``) once it passes ``MAX_BYTES``. A 429 or a
@@ -165,7 +200,7 @@ def http_get(url: str, headers: dict | None = None, timeout: float = 60) -> tupl
     for attempt in (1, 2):
         _pace(host)
         try:
-            status, hdrs, body = _get_once(url, req_headers, timeout)
+            status, hdrs, body = _get_once(url, req_headers, timeout, allow_redirects=allow_redirects)
         except samlib.SamlibError:
             raise
         except Exception as e:  # timeouts, DNS, resets: worth a later retry
@@ -176,13 +211,16 @@ def http_get(url: str, headers: dict | None = None, timeout: float = 60) -> tupl
 
 
 def _safe_name(name: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name)).strip(" .")[:80] or "book"
+    cleaned = re.sub(r"\s+", " ", re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name)).strip(" .")[:80].strip(" .") or "book"
+    return f"_{cleaned}" if cleaned.split(".")[0].casefold() in _RESERVED else cleaned
 
 
 def _out_file(out_dir: str | Path, author: str, title: str) -> Path:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     stem = f"{_safe_name(author)} - {_safe_name(title)}" if author else _safe_name(title)
+    if stem.split(".")[0].casefold() in _RESERVED:
+        stem = "_" + stem
     return out / f"{stem}.epub"
 
 
@@ -348,6 +386,48 @@ def _check_complete(site: str, got: int, listed: int | None, url: str) -> None:
                                 f"at {url} (the rest is locked or empty)")
 
 
+def _accepts_kw(fn: Callable, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
+
+
+def _fetch_direct_checked(
+    dl_url: str,
+    page_url: str,
+    get: HttpGet,
+    *,
+    timeout: float = 60,
+    max_redirects: int = 5,
+) -> tuple[int, dict[str, str], bytes] | None:
+    """Fetch ``dl_url`` following only redirects that stay on the page's own site and avoid
+    private/loopback addresses or skipped hosts. Returns ``None`` if a redirect is refused or
+    the redirect limit is exceeded."""
+    extra = {"allow_redirects": False} if _accepts_kw(get, "allow_redirects") else {}
+    cur_url = dl_url
+    for _ in range(max_redirects + 1):
+        status, hdrs, data = get(cur_url, headers={"Referer": page_url}, timeout=timeout, **extra)
+        loc = (hdrs.get("location") or "").strip() if status in (301, 302, 303, 307, 308) else ""
+        if not loc:
+            return status, hdrs, data
+        nxt = urljoin(cur_url, loc)
+        checked = _download_link(nxt, page_url)
+        low = checked.casefold() if checked else ""
+        if (
+            checked is None
+            or host_of(checked) in _SKIP_DL_HOSTS
+            or "download_litres" in low
+            or "downloadfromlitres" in low
+        ):
+            log.info("refused direct download redirect from %s to %s", cur_url, nxt)
+            return None
+        cur_url = checked
+    log.info("direct download exceeded %d redirects starting from %s", max_redirects, dl_url)
+    return None
+
+
 def _try_direct_file(
     page_html: str,
     page_url: str,
@@ -362,9 +442,12 @@ def _try_direct_file(
     get = get or http_get
     for kind, dl_url in _direct_download_urls(page_html, page_url):
         try:
-            status, hdrs, data = get(dl_url, headers={"Referer": page_url}, timeout=300)
+            res = _fetch_direct_checked(dl_url, page_url, get, timeout=300)
         except samlib.SamlibError:
             continue
+        if res is None:
+            continue
+        status, hdrs, data = res
         if status >= 400 or headers_is_challenge(status, hdrs, data):
             continue
         saved = _save_direct_bytes_or_none(kind, data, out_path, title=title, author=author,
@@ -767,11 +850,13 @@ def download_ficbook(
     num_id = _ficbook_numeric_id("", url)
     out_path = _out_file(out_dir, author, title or "book")
     if num_id:
-        status, hdrs, data = get(_ficbook_epub_url(num_id), headers={"Referer": url}, timeout=300)
-        if status == 200 and (saved := _save_direct_bytes_or_none(
-                "epub", data, out_path, title=title, author=author, text_length=text_length)):
-            return saved
-        _check_access(status, hdrs, data, "ficbook.net")
+        res = _fetch_direct_checked(_ficbook_epub_url(num_id), url, get, timeout=300)
+        if res is not None:
+            status, hdrs, data = res
+            if status == 200 and (saved := _save_direct_bytes_or_none(
+                    "epub", data, out_path, title=title, author=author, text_length=text_length)):
+                return saved
+            _check_access(status, hdrs, data, "ficbook.net")
     work_html = _fetch_text(url, "ficbook.net", get)
     cand = ficbook.parse_novel(work_html, url)
     book_title = title or cand.title
@@ -784,13 +869,15 @@ def download_ficbook(
     if not num_id:
         num_id = _ficbook_numeric_id(work_html, url)
         if num_id:
-            status, hdrs, data = get(_ficbook_epub_url(num_id), headers={"Referer": url}, timeout=300)
-            if status == 200 and (saved := _save_direct_bytes_or_none(
-                    "epub", data, out_path, title=book_title, author=book_author,
-                    text_length=text_length)):
-                return saved
-            if hdrs.get("cf-mitigated", "").lower() == "challenge":
-                raise BlockedError("ficbook.net blocked by Cloudflare security challenge")
+            res = _fetch_direct_checked(_ficbook_epub_url(num_id), url, get, timeout=300)
+            if res is not None:
+                status, hdrs, data = res
+                if status == 200 and (saved := _save_direct_bytes_or_none(
+                        "epub", data, out_path, title=book_title, author=book_author,
+                        text_length=text_length)):
+                    return saved
+                if hdrs.get("cf-mitigated", "").lower() == "challenge":
+                    raise BlockedError("ficbook.net blocked by Cloudflare security challenge")
     parts = _ficbook_part_links(work_html, url)
     got: list[tuple[str, str]] = []
     if parts:
@@ -885,7 +972,12 @@ def download_fb2top(
     bid = _fb2top_book_id(clean_url)
     if bid:
         api_url = f"https://fb2.top/api/download/{bid}"
-        status, hdrs, data = get(api_url, headers={"Referer": dl_page_url}, timeout=300)
+        res = _fetch_direct_checked(api_url, dl_page_url, get, timeout=300)
+        if res is None:
+            raise samlib.NoFreeCopy(
+                f"fb2.top: /api/download/{bid} redirected off-site or could not be fetched"
+            )
+        status, hdrs, data = res
         _check_access(status, hdrs, data, "fb2.top")
         if status == 200 and data:
             try:
@@ -938,9 +1030,12 @@ def _sample_direct(page_html: str, page_url: str, first: int, last: int,
     """A sample from the first direct EPUB/FB2 link of the page that gives text, else None."""
     for kind, dl_url in _direct_download_urls(page_html, page_url):
         try:
-            st, hdrs, data = get(dl_url, headers={"Referer": page_url})
+            res = _fetch_direct_checked(dl_url, page_url, get)
         except samlib.SamlibError:
             continue
+        if res is None:
+            continue
+        st, hdrs, data = res
         if st == 200 and not headers_is_challenge(st, hdrs, data):
             got = _sample_file(kind, data, first, last, page_url)
             if got is not None:
@@ -968,6 +1063,12 @@ def sample_russian(
         return (fallback_sample or engine.sample)(url, first=first, last=last)
     try:
         info, chs = _sample_native(host, url, first, last, get or http_get)
+    except BlockedError as e:
+        # a challenge, cookie gate or 403 is often temporary (an IP or a moment): worth another
+        # try next run, so a plain EngineError; the attempt cap still stops a site that stays shut
+        raise EngineError(str(e)) from e
+    except samlib.NoFreeCopy as e:
+        raise PermanentSampleError(str(e)) from e
     except samlib.SamlibError as e:
         raise EngineError(str(e)) from e
     chs = [c for c in chs if c.text.strip()]
@@ -990,7 +1091,7 @@ def _sample_native(host: str, url: str, first: int, last: int,
     if host == "litnet.com":
         slug = _litnet_slug(url)
         if not slug:
-            raise EngineError(f"litnet.com: cannot parse slug from {url}")
+            raise PermanentSampleError(f"litnet.com: cannot parse slug from {url}")
         reader_url = f"https://litnet.com/ru/reader/{slug}"
         reader_html = _fetch_text(reader_url, host, get)
         ch_opts = _litnet_reader_chapters(reader_html)
@@ -1008,20 +1109,20 @@ def _sample_native(host: str, url: str, first: int, last: int,
     if host == "fanfics.me":
         work_html = _fetch_text(url, host, get)
         if _fanfics_is_gated(work_html):
-            raise EngineError("fanfics.me: work requires an 18+ logged-in account")
+            raise PermanentSampleError("fanfics.me: work requires an 18+ logged-in account")
         got = _sample_direct(work_html, url, first, last, get)
         if got is not None:
             return got
         ch_links = _fanfics_chapter_links(work_html, _fanfics_id(url))
         cand = fanfics.parse_novel(work_html, url)
         if not ch_links:
-            raise EngineError(f"fanfics.me: no chapters found on {url}")
+            raise PermanentSampleError(f"fanfics.me: no chapters found on {url}")
         chs = []
         for idx in _picked(len(ch_links), first, last):
             _, ctitle, ch_url = ch_links[idx]
             ch_html = _fetch_text(ch_url, host, get, headers={"Referer": url})
             if _fanfics_is_gated(ch_html):
-                raise EngineError("fanfics.me: chapter requires an 18+ logged-in account")
+                raise PermanentSampleError("fanfics.me: chapter requires an 18+ logged-in account")
             chs.append(Chapter(idx + 1, ctitle, ch_url, html_lib.escape(_fanfics_chapter_text(ch_html))))
         return NovelInfo(title=cand.title, url=url, authors=cand.author or "",
                          chapter_count=len(ch_links)), chs
@@ -1029,11 +1130,13 @@ def _sample_native(host: str, url: str, first: int, last: int,
     if host == "ficbook.net":
         num_id = _ficbook_numeric_id("", url)
         if num_id:
-            st, hdrs, data = get(_ficbook_epub_url(num_id), headers={"Referer": url})
-            got = _sample_file("epub", data, first, last, url) if st == 200 else None
-            if got is not None:
-                return got
-            _check_access(st, hdrs, data, host)
+            res = _fetch_direct_checked(_ficbook_epub_url(num_id), url, get)
+            if res is not None:
+                st, hdrs, data = res
+                got = _sample_file("epub", data, first, last, url) if st == 200 else None
+                if got is not None:
+                    return got
+                _check_access(st, hdrs, data, host)
         work_html = _fetch_text(url, host, get)
         got = _sample_direct(work_html, url, first, last, get)
         if got is not None:

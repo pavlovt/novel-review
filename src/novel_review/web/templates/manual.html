@@ -8,13 +8,13 @@ from now on. Tick the ones you are done with and dismiss them.</p>
 {% if not books %}<p>Nothing waits for a manual download.</p>{% else %}
 <form method="post" action="/manual/dismiss">
 <table>
-<tr><th></th><th>Book</th><th>Score</th><th>Why no file</th></tr>
+<tr><th></th><th>Book</th><th>Score</th><th>About the book</th></tr>
 {% for b in books %}
 <tr><td><input type="checkbox" name="id" value="{{ b.id }}"></td>
 <td>{% if b.link %}<a href="{{ b.link }}" rel="noreferrer">{{ b.title }}</a>{% else %}{{ b.title }}{% endif %}{% if b.author %}<br><small>{{ b.author }}</small>{% endif %}
 <br><small><a href="/novel/{{ b.id }}">details</a></small></td>
 <td>{% if b.score %}{{ "%.1f"|format(b.score.total) }}{% endif %}</td>
-<td><small>{{ b.reason }}</small></td></tr>
+<td>{% if b.genres or b.status or b.chapters is not none %}<small>{% if b.genres %}{{ b.genres | join(", ") }}{% endif %}{% if b.status %}{% if b.genres %} &middot; {% endif %}{{ b.status }}{% endif %}{% if b.chapters is not none %}{% if b.genres or b.status %} &middot; {% endif %}{{ b.chapters }} ch{% endif %}</small><br>{% endif %}{% if b.synopsis %}{{ b.synopsis | truncate(350) }}{% endif %}{% if b.score and b.score.reason %}{% if b.synopsis %}<br>{% endif %}<small><strong>AI:</strong> {{ b.score.reason }}</small>{% endif %}{% if b.reason %}<details><summary><small>Why no file</small></summary><small>{{ b.reason }}</small></details>{% endif %}</td></tr>
 {% endfor %}
 </table>
 <p><button type="submit">Dismiss ticked</button></p>

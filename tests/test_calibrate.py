@@ -90,3 +90,25 @@ def test_text_checks_use_the_configs_language(tmp_path, monkeypatch, config, lan
         calibrate.run_calibration(s, cfg, [calibrate.Entry("https://x.com/a", "bad", cat)],
                                   Reviewer(FakeClient({}), cfg), sample, fetch)
     assert (seen[0].language if seen[0] else None) == language
+
+
+def test_default_sampler_is_native_russian_and_cli_uses_runner_sampler(tmp_path, monkeypatch):
+    import inspect
+
+    from novel_review import cli, runner, russian_sources
+
+    sig = inspect.signature(calibrate.run_calibration)
+    assert sig.parameters["sample_fn"].default is russian_sources.sample_russian
+
+    captured = {}
+
+    def fake_run_cal(state, cfg, entries, reviewer, **kw):
+        captured["sample_fn"] = kw.get("sample_fn")
+        return []
+
+    cal_file = write(tmp_path, "novels:\n  - {url: https://x.com/a, verdict: good, category: fantasy}\n")
+    monkeypatch.setattr(calibrate, "run_calibration", fake_run_cal)
+    monkeypatch.setattr(cli, "_reviewer", lambda state, cfg: None)
+    args = SimpleNamespace(file=str(cal_file), db=str(tmp_path / "c.db"), force=False)
+    assert cli.cmd_calibrate(args, CFG) == 0
+    assert captured["sample_fn"] is runner.sample_novel

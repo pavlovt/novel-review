@@ -105,7 +105,10 @@ def test_an_imported_book_without_a_batch_goes_by_its_title(tmp_path):
 
 
 def _cards(page):
-    return {c.split("</a>")[0].rsplit(">", 1)[1]: c for c in page.split('<div class="card">')[1:]}
+    """Card html by book title: the first /novel/ link with text (the cover link has none)."""
+    import re
+    return {re.search(r'<a href="/novel/\d+">([^<]+)</a>', c).group(1): c
+            for c in page.split('<div class="card">')[1:]}
 
 
 def test_each_inbox_card_offers_the_shelves_of_its_own_language(tmp_path):

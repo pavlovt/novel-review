@@ -304,13 +304,18 @@ def test_manual_list_page_and_dismiss(tmp_path):
     env = WebEnv(tmp_path)
     with State(env.db) as st:
         nid = st.add_novel(url="https://author.today/work/9", site="author.today", title="Книга <b>Два</b>",
-                           author="Иван Петров")
+                           author="Иван Петров", genres=["ЛитРПГ"], status="completed",
+                           synopsis="О приключениях в новом мире.")
         st.set_state(nid, "approved", "AI 8.0")
         st.set_stage(nid, "manual", "hold", "no complete work on samlib.ru")
+        st.add_score(nid, "haiku", {}, 8.0, "Strong opening and clear goal.")
         other = st.add_novel(url="https://author.today/work/10", site="author.today", title="Обычная")
         st.set_state(other, "approved", "AI 8.0")      # approved, but not waiting for a manual download
     page = env.client.get("/manual").text
-    assert "Книга &lt;b&gt;Два&lt;/b&gt;" in page and "no complete work" in page and "Обычная" not in page
+    assert "Книга &lt;b&gt;Два&lt;/b&gt;" in page and "Обычная" not in page
+    assert "About the book" in page and "ЛитРПГ" in page and "completed" in page
+    assert "О приключениях в новом мире." in page and "Strong opening and clear goal." in page
+    assert "<details><summary><small>Why no file</small></summary><small>no complete work on samlib.ru</small></details>" in page
     assert 'href="/manual"' in env.client.get("/dashboard").text
     assert "dismissed: 1" in env.post("/manual/dismiss", id=[nid, other]).text
     with State(env.db) as st:

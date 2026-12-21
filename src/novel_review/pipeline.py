@@ -11,10 +11,15 @@ from .dedup import fetch_url
 from .filters import Candidate, stage1, stage2_keywords
 from .state import State
 
+_STAGE_ORDER = ("stage1", "stage2_keywords", "stage2_ai", "stage4", "stage5")
+
 
 def _reject(state: State, nid: int, stage: str, reasons: list[str], data: dict | None = None) -> str:
     why = "; ".join(reasons)
     state.set_stage(nid, stage, "reject", why, data)
+    if stage in _STAGE_ORDER:
+        state.clear_stages(nid, list(_STAGE_ORDER[_STAGE_ORDER.index(stage) + 1:]))
+    state.drop_pending(nid)
     state.set_state(nid, "rejected", f"{stage}: {why}")
     return "rejected"
 

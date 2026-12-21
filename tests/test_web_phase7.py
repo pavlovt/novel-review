@@ -74,8 +74,14 @@ def test_dashboard_events_stream_ends_when_no_run_is_going(env):
         assert env.client.get(f"/static/{f}").status_code == 200
 
 
-def test_dashboard_events_resend_on_change_while_running(env):
+def test_dashboard_events_resend_on_change_while_running(env, monkeypatch):
     import asyncio
+    sleeps = []
+
+    async def fake_sleep(secs):
+        sleeps.append(secs)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
     with State(env.db) as st:
         rid = st.start_run({"fantasy": 2})
     route = next(r for r in env.client.app.routes if getattr(r, "path", "") == "/dashboard/events")
@@ -95,6 +101,7 @@ def test_dashboard_events_resend_on_change_while_running(env):
 
     chunks = asyncio.run(collect())
     assert len(chunks) == 4
+    assert sleeps and all(s == 1.0 for s in sleeps)
     assert "fantasy 0 / 2" in chunks[1] and "fantasy 1 / 2" in chunks[2] and "short" in chunks[3]
 
 
@@ -116,6 +123,42 @@ def test_download_now(env):
         assert [(d["decision"], d["ai_total"]) for d in st.decisions(nid)] == [("approve", 6.0)]
     assert env.post(f"/novel/{done}/action", action="download").status_code == 400
     assert env.downloads == [nid]
+
+
+def test_download_now_shows_started_and_result_status(env):
+    from novel_review.web import app as web_app
+
+    with State(env.db) as st:
+        nid = st.add_novel(url="https://x.com/10", site="x.com", title="Status Book")
+    r = env.post(f"/novel/{nid}/action", action="download")
+    assert "Download started" in r.text
+
+    # While in flight, status endpoint keeps polling.
+    with web_app._DOWNLOADING_LOCK:
+        web_app._DOWNLOADING.add(nid)
+    try:
+        assert "hx-get" in env.client.get(f"/novel/{nid}").text
+        assert "Downloading" in env.client.get(f"/novel/{nid}/download-status").text
+    finally:
+        with web_app._DOWNLOADING_LOCK:
+            web_app._DOWNLOADING.discard(nid)
+
+    # Manual hold result.
+    with State(env.db) as st:
+        st.set_stage(nid, "manual", "hold", "no free copy on samlib")
+    assert "no free copy on samlib" in env.client.get(f"/novel/{nid}/download-status").text
+
+    # Error result.
+    with State(env.db) as st:
+        st.set_stage(nid, "error", "hold", "connection timed out")
+    assert "connection timed out" in env.client.get(f"/novel/{nid}/download-status").text
+
+    # Success result.
+    with State(env.db) as st:
+        st.clear_stages(nid, ["error", "manual"])
+        st.set_state(nid, "inbox", file_path="C:/lib/Status Book.epub")
+    ok = env.client.get(f"/novel/{nid}/download-status").text
+    assert "Download succeeded" in ok and "Status Book.epub" in ok
 
 
 def test_runner_download_now_moves_to_inbox_and_respects_lock(env, tmp_path):

@@ -19,7 +19,7 @@ Run the installer from `desktop\src-tauri\target\release\bundle\nsis\` (produced
 
 ## Data folder
 
-Everything lives in `%APPDATA%\novel-review`, or in the folder named by `NOVEL_REVIEW_HOME` if that is set: `config.yaml`, `novel_review.db`, `desktop.log` (shell) and `novel_review.log` (server). On first start, if `config.yaml` is missing, it is created from `desktop/default-config.yaml` with the library set to `<Documents>\novel-review-library`.
+Everything lives in `%APPDATA%\novel-review`, or in the folder named by `NOVEL_REVIEW_HOME` if that is set: `config.yaml`, `config.ru.yaml`, `novel_review.db`, `desktop.log` (shell) and `novel_review.log` (server). On first start, if `config.yaml` or `config.ru.yaml` is missing, each is created from `desktop/default-config.yaml` and `desktop/default-config.ru.yaml` with the library set to `<Documents>\novel-review-library`.
 
 ### Moving existing data
 

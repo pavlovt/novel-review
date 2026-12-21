@@ -16,13 +16,21 @@ from ..state import State
 from .run_screens import configs_by_language
 
 
-def save_config(path: Path, text: str) -> None:
+def _config_target(cpath: Path, raw_lang: str | None) -> tuple[str, Path]:
+    lang = "ru" if raw_lang == "ru" else "en"
+    target = cpath.with_name("config.ru.yaml") if lang == "ru" else cpath
+    return lang, target
+
+
+def save_config(path: Path, text: str, *, expect_language: str | None = None) -> None:
     """Validate `text`, keep the old file as <name>.bak, write atomically. Raises ConfigError."""
     try:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as e:
         raise ConfigError(f"invalid YAML: {e}") from e
-    parse_config(raw)
+    cfg = parse_config(raw)
+    if expect_language is not None and cfg.language != expect_language:
+        raise ConfigError(f"{path.name} must set language: {expect_language}")
     if path.exists():
         shutil.copy2(path, path.with_name(path.name + ".bak"))
     tmp = path.with_name(path.name + ".tmp")
@@ -97,20 +105,33 @@ def register6(app: FastAPI, templates, config_path, db_path, fetch=None) -> None
 
     @app.get("/config")
     def config_get(request: Request):
+        lang, target = _config_target(cpath, request.query_params.get("lang"))
+        base = {"lang": lang, "filename": target.name}
+        if not target.exists():
+            msg = (f"{target.name} does not exist yet. Paste a Russian configuration "
+                   f"(with language: ru) below and click Save to create it.") if lang == "ru" \
+                else f"{target.name} does not exist."
+            return render(request, "config.html", {**base, "text": "", "cfg": None, "sites": [],
+                                                   "sites_msg": "", "load_error": msg})
         try:
-            text = cpath.read_text(encoding="utf-8")
+            text = target.read_text(encoding="utf-8")
         except OSError as e:
-            return render(request, "config.html", {"text": "", "cfg": None, "sites": [],
+            return render(request, "config.html", {**base, "text": "", "cfg": None, "sites": [],
                                                    "sites_msg": "", "load_error": str(e)})
-        return render(request, "config.html", config_ctx(text))
+        return render(request, "config.html", {**base, **config_ctx(text)})
 
     @app.post("/config")
     async def config_post(request: Request):
-        text = ((await form(request)).get("yaml") or [""])[0].replace("\r\n", "\n")
+        data = await form(request)
+        lang, target = _config_target(cpath, (data.get("lang") or [""])[0])
+        base = {"lang": lang, "filename": target.name}
+        text = (data.get("yaml") or [""])[0].replace("\r\n", "\n")
+        expect = "ru" if lang == "ru" else None
         try:
-            save_config(cpath, text)
+            save_config(target, text, expect_language=expect)
         except (ConfigError, OSError) as e:
-            ctx = config_ctx(cpath.read_text(encoding="utf-8") if cpath.exists() else "")
-            ctx.update(text=text, save_error=str(e))
+            ctx = config_ctx(target.read_text(encoding="utf-8")) if target.exists() \
+                else {"text": "", "cfg": None, "sites": [], "sites_msg": ""}
+            ctx.update(**base, text=text, save_error=str(e))
             return render(request, "config.html", ctx)
-        return render(request, "config.html", {**config_ctx(text), "msg": "configuration saved"})
+        return render(request, "config.html", {**base, **config_ctx(text), "msg": "configuration saved"})
