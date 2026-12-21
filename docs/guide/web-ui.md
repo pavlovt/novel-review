@@ -1,8 +1,10 @@
 # Web UI
 
 `novel-review serve` starts it at http://127.0.0.1:8000. The desktop app shows the same screens in its own window.
-The menu at the top of every page: Dashboard, New run, Inbox, Manual list, Shelves, Already read, Duplicates,
-My rules, Candidates, AI vs you, Add URL and Config.
+The menu at the top of every page: Dashboard, New run, Manual list, Shelves, Batches, Already read, Duplicates,
+My rules, Candidates, AI vs you, Add URL and Config. The **Inbox** link is hidden by default; set
+`ui.show_inbox: true` in `config.yaml` (or toggle **Show Inbox link in the header** on the **Config** page) to
+show it again. The `/inbox` URL still works directly.
 
 Every change is a plain form: press a button, and the page comes back with a line saying what was done, or why
 not.
@@ -65,6 +67,24 @@ rule without using it, and **Delete…** asks first. **Add a rule** writes one y
 Your own shelves, each a folder in the library. Create one with a name and a language, rename it (the folder is
 renamed too), or delete it when it is empty. Each book on a shelf has **Move** to another shelf of its language,
 **Remove** (deletes the shelf copy while keeping the book in its batch), and **Already read**.
+
+## Batches
+
+All batches (newest first, including empty ones), with a language filter (`All`, `English`, `Russian`).
+Each batch heading is foldable and **folded by default**; click a batch name to show or hide its books. An
+empty batch shows **No books**.
+
+Each batch lists all books assigned to it **except** manual-list books and **Already read** books:
+
+- **Inbox / downloaded books**: the same cards, stage badges, shelf badges, per-book actions (**Copy to shelf**,
+  **Already read**, **Open**, **Reject…**), and per-batch bulk actions as **Inbox**, plus **Move** to move
+  books to another batch of the same language (moving inbox EPUB files between `_inbox/<batch>/` folders on disk).
+- **Discarded**: discarded books with **Undo** and **Move**.
+- **Rejected & other**: AI-rejected and other non-manual books with their state, AI score, reason, detail-page
+  actions (**Approve**, **Reject**, **Re-review**, **Already read**, **Download now**), and **Move**.
+
+You can also **Create batch**, **Rename** a batch (renaming its inbox folder and updating stored file paths),
+and **Delete** an empty batch (no books assigned, no files in its folder, and no running run using it).
 
 ## Already read
 

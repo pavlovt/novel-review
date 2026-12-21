@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% from "_stages.html" import badges %}
+{% block title %}Batches{% endblock %}
+{% block body %}
+<h1>Batches ({{ batches|length }})</h1>
+{% include "_langbar.html" %}
+<form method="post" action="/batches/create" class="filters">
+  <input name="name" placeholder="new batch name" required>
+  <select name="lang">
+    <option value="en"{% if lang != "ru" %} selected{% endif %}>English</option>
+    <option value="ru"{% if lang == "ru" %} selected{% endif %}>Russian</option>
+  </select>
+  <input type="hidden" name="filter_lang" value="{{ lang }}">
+  <button type="submit">Create batch</button>
+</form>
+
+{% macro shelf_select(shelves, selected_ids=()) %}
+<select name="shelf">
+{% for s in shelves if s.id not in selected_ids %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }})</option>{% endfor %}{% for s in shelves if s.id in selected_ids %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }}) &#x2713;</option>{% endfor %}</select>
+{% endmacro %}
+
+{% macro move_form(novel_id, move_targets, back_url) %}
+{% if move_targets %}
+<form method="post" action="/batches/move" class="actions">
+  <input type="hidden" name="id" value="{{ novel_id }}">
+  <input type="hidden" name="next" value="{{ back_url }}">
+  <select name="target_batch" aria-label="Target batch">{% for t in move_targets %}<option value="{{ t.id }}">{{ t.folder }}</option>{% endfor %}</select>
+  <button type="submit" class="secondary">Move</button>
+</form>
+{% endif %}
+{% endmacro %}
+
+{% for b in batches %}
+<details class="card batch-card" id="batch-{{ b.id }}"{% if open_batch == b.id %} open{% endif %}>
+  <summary class="batch-summary"><span class="batch-title">{{ b.folder }}</span> <small>({{ b.total }} {{ "book" if b.total == 1 else "books" }} &middot; {{ b.language }}{% if b.created %} &middot; {{ b.created[:10] }}{% endif %})</small></summary>
+  <div class="batch-body">
+    <div class="actions">
+      <form method="post" action="/batches/{{ b.id }}/rename" class="actions">
+        <input type="hidden" name="next" value="{{ b.back_url }}">
+        <input name="name" value="{{ b.folder }}" aria-label="Batch name">
+        <button type="submit">Rename</button>
+      </form>
+      <form method="post" action="/batches/{{ b.id }}/delete" class="actions">
+        <input type="hidden" name="next" value="{{ b.back_url }}">
+        <button type="submit" class="secondary">Delete</button>
+      </form>
+    </div>
+
+    {% if b.total == 0 %}
+      <p>No books</p>
+    {% else %}
+      {% if b.inbox_books %}
+        {% if b.has_selectable_inbox %}
+        <form id="bulk-{{ b.id }}" method="post" action="/inbox/action" class="filters">
+          <input type="hidden" name="next" value="{{ b.back_url }}">
+          <strong>Selected:</strong> {{ shelf_select(b.shelves) }}
+          <button name="action" value="accept">Copy to shelf</button>
+          <button name="action" value="read">Already read</button>
+          <button name="action" value="discard">Discard (no reason)</button>
+          {% if b.move_targets %}
+          <select name="target_batch" aria-label="Target batch">{% for t in b.move_targets %}<option value="{{ t.id }}">{{ t.folder }}</option>{% endfor %}</select>
+          <button type="submit" formaction="/batches/move" class="secondary">Move to batch</button>
+          {% endif %}
+        </form>
+        {% endif %}
+        {% for n in b.inbox_books %}
+        <div class="card">
+          <a href="/novel/{{ n.id }}"><img class="cover" src="/cover/{{ n.id }}" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>
+          {% if n.state == "inbox" %}<input type="checkbox" name="id" value="{{ n.id }}" form="bulk-{{ b.id }}">{% endif %}
+          <a href="/novel/{{ n.id }}">{{ n.title }}</a> &middot; {{ n.site }}
+          {% if n.score %}&middot; AI {{ n.score.total }}: {{ n.score.reason }}{% endif %}
+          {% if n.on_shelves %} {% for s in n.on_shelves %}<span class="state state-shelved">{{ s.name }}</span> {% endfor %}{% endif %}
+          <br>{{ badges(n.stages) }}
+          <br><small>{{ n.file_name }}</small>
+          <div class="actions">
+            <form method="post" action="/inbox/action" class="actions">
+              <input type="hidden" name="id" value="{{ n.id }}">
+              <input type="hidden" name="next" value="{{ b.back_url }}">
+              {% if n.state == "inbox" %}
+              {{ shelf_select(b.shelves, n.on_shelf_ids) }}
+              <button name="action" value="accept">Copy to shelf</button>
+              <button name="action" value="read">Already read</button>
+              <button name="action" value="open">Open</button>
+              <a role="button" class="secondary" href="/novel/{{ n.id }}/reject">Reject&hellip;</a>
+              {% else %}
+              {% if b.shelves %}{{ shelf_select(b.shelves, n.on_shelf_ids) }}
+              <button name="action" value="accept">Copy to shelf</button>{% endif %}
+              <button name="action" value="open">Open</button>
+              <button name="action" value="read">Already read</button>
+              {% endif %}
+            </form>
+            {{ move_form(n.id, b.move_targets, b.back_url) }}
+          </div>
+        </div>
+        {% endfor %}
+      {% endif %}
+
+      {% if b.discarded_books %}
+      <h3>Discarded ({{ b.discarded_books|length }})</h3>
+      <table>
+        {% for n in b.discarded_books %}
+        <tr>
+          <td><a href="/novel/{{ n.id }}">{{ n.title }}</a></td>
+          <td>{{ badges(n.stages) }}<br>{{ n.file_name or "file deleted" }}{% if n.reason %}<br><small>{{ n.reason }}</small>{% endif %}{% if n.rejection %} <a href="/rejection/{{ n.rejection.id }}">chat</a>{% endif %}</td>
+          <td>
+            <div class="actions">
+              <form method="post" action="/inbox/action" class="actions">
+                <input type="hidden" name="id" value="{{ n.id }}">
+                <input type="hidden" name="next" value="{{ b.back_url }}">
+                <button name="action" value="undo"{% if not n.file_name %} disabled{% endif %}>Undo</button>
+              </form>
+              {{ move_form(n.id, b.move_targets, b.back_url) }}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </table>
+      {% endif %}
+
+      {% if b.other_books %}
+      <h3>Rejected &amp; other ({{ b.other_books|length }})</h3>
+      <table>
+        <tr><th>Title</th><th>Site</th><th>State</th><th>AI score</th><th>Why</th><th>Actions</th></tr>
+        {% for n in b.other_books %}
+        <tr>
+          <td><a href="/novel/{{ n.id }}">{{ n.title }}</a></td>
+          <td>{{ n.site }}</td>
+          <td><span class="state state-{{ n.state }}">{{ n.state }}</span></td>
+          <td>{% if n.score %}{{ "%.2f"|format(n.score.total) }}{% else %}&ndash;{% endif %}</td>
+          <td>{{ n.stage_reason or n.reason or "" }}</td>
+          <td>
+            <div class="actions">
+              {% for act, label in n.actions %}
+              <form method="post" action="/novel/{{ n.id }}/action" class="actions">
+                <input type="hidden" name="action" value="{{ act }}">
+                <input type="hidden" name="next" value="{{ b.back_url }}">
+                <button type="submit">{{ label }}</button>
+              </form>
+              {% endfor %}
+              {{ move_form(n.id, b.move_targets, b.back_url) }}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </table>
+      {% endif %}
+    {% endif %}
+  </div>
+</details>
+{% else %}
+<p>No batches yet.</p>
+{% endfor %}
+
+<p><a href="/inbox/delete-discarded">Delete discarded files...</a></p>
+{% endblock %}

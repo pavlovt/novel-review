@@ -45,6 +45,12 @@ details.stage-row dl { margin: .3rem 0 .3rem 1.5rem; }
 .batch-picker-option:hover, .batch-picker-option.is-active { background: var(--pico-primary-background); color: var(--pico-primary-inverse); }
 .batch-picker-option.is-selected { font-weight: 600; }
 .batch-picker-empty { padding: .35rem .5rem; color: var(--pico-muted-color); font-size: .9em; }
+/* Foldable batch sections */
+details.batch-card { margin-bottom: .75rem; }
+summary.batch-summary { cursor: pointer; font-weight: 600; margin-bottom: 0; }
+.batch-title { color: var(--pico-primary); }
+summary.batch-summary:hover .batch-title { text-decoration: underline; }
+.batch-body { margin-top: .75rem; }
 /* New run form: language selector, multi-select category dropdown, dynamic quotas, sites */
 #run-lang { width: auto; min-width: 12rem; max-width: 20rem; }
 .cat-picker { position: relative; display: inline-block; min-width: 18rem; max-width: 32rem; width: 100%; margin-bottom: .75rem; }

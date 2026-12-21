@@ -174,6 +174,109 @@ def _batch_of(state: State, novel: dict, lang: str) -> dict:
     return batch
 
 
+def _valid_batch_folder(state: State, lang: str, name: str, ignore_id: int | None = None) -> str:
+    name = name.strip()
+    if not name or name.startswith(("_", ".")):
+        raise LibraryError("batch name must not be empty or start with '_' or '.'")
+    if len(name) > 100:
+        raise LibraryError("batch name is too long (max 100 characters)")
+    if (_ILLEGAL.search(name) or name != name.rstrip(" .")
+            or name.split(".")[0].casefold() in _RESERVED):
+        raise LibraryError(f"'{name}' is not a valid folder name")
+    existing = state.find_batch(lang, name)
+    if existing is not None and existing["id"] != ignore_id:
+        raise LibraryError(f"batch '{name}' already exists for {lang}")
+    return name
+
+
+def create_batch(state: State, cfg: Config, name: str, lang: str | None = None) -> int:
+    """Create an empty batch and its inbox folder for `lang` (defaults to `cfg.language`)."""
+    lang = lang or cfg.language
+    if lang not in ("en", "ru"):
+        raise LibraryError(f"unsupported language: {lang}")
+    folder = _valid_batch_folder(state, lang, name)
+    inbox_dir(cfg, lang, folder)
+    return state.add_batch(lang, folder, folder)
+
+
+def rename_batch(state: State, cfg: Config, batch_id: int, new_name: str) -> None:
+    """Rename a batch and its `<lang>/_inbox/<folder>` directory, updating stored inbox paths."""
+    batch = state.get_batch(batch_id)
+    if batch is None:
+        raise LibraryError(f"no batch with id {batch_id}")
+    new_folder = _valid_batch_folder(state, batch["language"], new_name, ignore_id=batch_id)
+    if new_folder == batch["folder"]:
+        state.rename_batch(batch_id, new_folder, new_folder)
+        return
+    base = _root(cfg) / batch["language"] / INBOX
+    old, new = base / batch["folder"], base / new_folder
+    old_resolved = old.resolve()
+    if new.exists() and old_resolved != new.resolve():
+        raise LibraryError(f"folder '{new}' already exists")
+    if old.is_dir():
+        old.rename(new)
+    else:
+        new.mkdir(parents=True, exist_ok=True)
+    for novel in state.novels_in_batch(batch_id):
+        fp = novel.get("file_path")
+        if fp and Path(fp).parent.resolve() == old_resolved:
+            state.set_file_path(novel["id"], str(new / Path(fp).name))
+    state.rename_batch(batch_id, new_folder, new_folder)
+
+
+def delete_batch(state: State, cfg: Config, batch_id: int) -> None:
+    """Delete an empty batch (no books in DB, no files in its folder, no running run)."""
+    batch = state.get_batch(batch_id)
+    if batch is None:
+        raise LibraryError(f"no batch with id {batch_id}")
+    n_books = len(state.novels_in_batch(batch_id))
+    if n_books:
+        raise LibraryError(f"batch '{batch['folder']}' is not empty ({n_books} books)")
+    folder = _root(cfg) / batch["language"] / INBOX / batch["folder"]
+    if folder.is_dir() and any(folder.iterdir()):
+        raise LibraryError(f"batch folder '{batch['folder']}' is not empty")
+    try:
+        state.delete_batch(batch_id)
+    except ValueError as e:
+        raise LibraryError(str(e)) from e
+    if folder.is_dir():
+        folder.rmdir()
+
+
+def move_book_to_batch(state: State, cfg: Config, nid: int, target_batch_id: int, *,
+                       cfgs=()) -> Path | None:
+    """Reassign a book to another batch of the same language. Moves its EPUB file on disk when
+    the book is in `inbox` inside the library; leaves files in place for other states or external
+    `file:` imports."""
+    novel = _book(state, nid)
+    target_batch = state.get_batch(target_batch_id)
+    if target_batch is None:
+        raise LibraryError(f"no batch with id {target_batch_id}")
+    lang = book_language(state, novel, cfgs or (cfg,))
+    if target_batch["language"] != lang:
+        raise LibraryError(f"batch '{target_batch['folder']}' is for {target_batch['language']} books, "
+                           f"this book is {lang}")
+    if novel.get("batch_id") == target_batch_id:
+        return Path(novel["file_path"]) if novel.get("file_path") else None
+    result_path: Path | None = Path(novel["file_path"]) if novel.get("file_path") else None
+    if novel["state"] == "inbox" and novel.get("file_path"):
+        is_external = False
+        try:
+            check_library_epub(cfg, novel["file_path"], must_exist=True, cfgs=cfgs)
+        except LibraryError:
+            if (novel.get("site") == "local"
+                    and str(novel.get("url") or "").startswith("file:")):
+                is_external = True
+            else:
+                raise
+        if not is_external:
+            moved = _move(state, novel, inbox_dir(cfg, lang, target_batch["folder"]))
+            state.set_file_path(nid, str(moved))
+            result_path = moved
+    state.set_novel_batch(nid, target_batch_id)
+    return result_path
+
+
 def _safe_name(text: str, limit: int = 100) -> str:
     text = " ".join(_ILLEGAL.sub(" ", text).split()).strip(" .")
     text = text[:limit].strip(" .")

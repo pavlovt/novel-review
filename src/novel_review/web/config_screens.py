@@ -10,10 +10,10 @@ import yaml
 from fastapi import FastAPI, Request
 
 from ..adding import adapter_for, queue_url
-from ..config import ConfigError, parse_config
+from ..config import ConfigError, parse_config, update_ui_yaml
 from ..sources_index import SourceIndex
 from ..state import State
-from .run_screens import configs_by_language
+from .run_screens import _back, configs_by_language
 
 
 def _config_target(cpath: Path, raw_lang: str | None) -> tuple[str, Path]:
@@ -135,3 +135,20 @@ def register6(app: FastAPI, templates, config_path, db_path, fetch=None) -> None
             ctx.update(**base, text=text, save_error=str(e))
             return render(request, "config.html", ctx)
         return render(request, "config.html", {**base, **config_ctx(text), "msg": "configuration saved"})
+
+    @app.post("/config/ui")
+    async def config_ui_post(request: Request):
+        data = await form(request)
+        lang, _ = _config_target(cpath, (data.get("lang") or [""])[0])
+        show_raw = (data.get("show_inbox") or [""])[0].strip().lower()
+        show_inbox = show_raw in ("1", "true", "on", "yes")
+        back = f"/config?lang={lang}"
+        if not cpath.exists():
+            return _back(back, err=f"{cpath.name} does not exist.")
+        try:
+            text = cpath.read_text(encoding="utf-8")
+            updated = update_ui_yaml(text, show_inbox)
+            save_config(cpath, updated)
+        except (ConfigError, OSError, yaml.YAMLError) as e:
+            return _back(back, err=f"could not save UI settings: {e}")
+        return _back(back, msg="UI settings saved")

@@ -34,6 +34,14 @@
 <tr><th>dedup.ask_from / ask_below / fuzzy_title_min</th>
 <td>{{ cfg.dedup.ask_from }} / {{ cfg.dedup.ask_below }} / {{ cfg.dedup.fuzzy_title_min }}</td></tr>
 </table>
+{% if lang == "en" %}
+<h2>Web UI</h2>
+<form method="post" action="/config/ui" class="filters">
+  <input type="hidden" name="lang" value="{{ lang }}">
+  <label><input type="checkbox" name="show_inbox" value="1"{% if cfg.ui.show_inbox %} checked{% endif %}> Show Inbox link in the header</label>
+  <button type="submit">Save</button>
+</form>
+{% endif %}
 {% endif %}
 <h2>Edit {{ filename }}</h2>
 <p>Validated before saving; the previous file is kept as {{ filename }}.bak.</p>

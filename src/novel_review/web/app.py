@@ -18,7 +18,7 @@ from .. import library
 from ..config import load_config
 from ..filters import Candidate, matching_categories
 from ..state import State
-from .run_screens import configs_by_language, pipeline_stages
+from .run_screens import _back, configs_by_language, pipeline_stages, safe_next
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -134,6 +134,14 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
     app.state.config_path = config_path
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")  # autoescape on for .html
+
+    def _show_inbox_link() -> bool:
+        try:
+            return bool(load_config(config_path or "config.yaml").ui.show_inbox)
+        except Exception:  # noqa: BLE001 - missing/broken config defaults to hidden
+            return False
+
+    templates.env.globals["show_inbox_link"] = _show_inbox_link
 
     @app.get("/run-active")
     def run_active():
@@ -292,17 +300,16 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
             st.set_state(novel_id, new_state, reason=f"{act} by user")
             if decision:
                 st.add_decision(novel_id, decision, ai_total=scores[-1]["total"] if scores else None)
+        back = safe_next((form.get("next") or [""])[0], default=f"/novel/{novel_id}")
         if act == "download":
             try:
                 downloader(db_path, config_path, novel_id)
             except Exception as e:  # noqa: BLE001 - shown to the user
                 with State(db_path) as st:
                     st.set_stage(novel_id, "error", "hold", f"#{novel_id} download: {e}")
-                q = urlencode({"err": f"Download failed to start: {e}"})
-                return RedirectResponse(f"/novel/{novel_id}?{q}", status_code=303)
-            q = urlencode({"msg": "Download started — checking sources..."})
-            return RedirectResponse(f"/novel/{novel_id}?{q}", status_code=303)
-        return RedirectResponse(f"/novel/{novel_id}", status_code=303)
+                return _back(back, err=f"Download failed to start: {e}")
+            return _back(back, msg="Download started — checking sources...")
+        return RedirectResponse(back, status_code=303)
 
     from .run_screens import register
     register(app, templates, db_path, config_path, run_starter, missing, opener)

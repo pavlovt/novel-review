@@ -99,6 +99,11 @@ class Search:
 
 
 @dataclass
+class UI:
+    show_inbox: bool = False
+
+
+@dataclass
 class Config:
     categories: dict[str, Category]
     exclude: Exclude
@@ -109,6 +114,7 @@ class Config:
     dedup: Dedup
     download: Download
     search: Search = field(default_factory=Search)
+    ui: UI = field(default_factory=UI)
     lncrawl_index: str = ""  # optional path to lncrawl's sources/_index.json
     language: str = "en"     # language of the books this config looks for (config.ru.yaml: ru)
 
@@ -298,6 +304,12 @@ def parse_config(raw: Any) -> Config:
         if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 25:
             errors.append(f"search.{k}: must be an integer between 1 and 25")
 
+    ui_raw = _section(errors, raw, "ui")
+    _unknown(errors, "ui", ui_raw, set(UI.__dataclass_fields__))
+    ui = _build(UI, ui_raw)
+    if not isinstance(ui.show_inbox, bool):
+        errors.append("ui.show_inbox: must be true or false")
+
     lncrawl_index = raw.get("lncrawl_index") or ""
     if not isinstance(lncrawl_index, str):
         errors.append("lncrawl_index: must be a path string")
@@ -311,7 +323,7 @@ def parse_config(raw: Any) -> Config:
     if errors:
         raise ConfigError("\n".join(errors))
     return Config(categories, exclude, filters, review, sites, dict(quota), dedup, download,
-                  search=search, lncrawl_index=lncrawl_index, language=language)
+                  search=search, ui=ui, lncrawl_index=lncrawl_index, language=language)
 
 
 def load_config(path: str | Path = "config.yaml") -> Config:
@@ -365,4 +377,48 @@ def add_categories(path: str | Path, labels: list[str]) -> list[str]:
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(out)
     return list(new)
+
+
+def update_ui_yaml(text: str, show_inbox: bool) -> str:
+    """Update or insert `ui.show_inbox` in a YAML config text while preserving comments and line endings."""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    val = "true" if show_inbox else "false"
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, ln in enumerate(lines) if re.match(r"^ui\s*:", ln)), None)
+    if start is None:
+        out = text
+        if out and not out.endswith(("\n", "\r\n")):
+            out += nl
+        return out + f"{nl}ui:{nl}  show_inbox: {val}{nl}"
+
+    header = lines[start].rstrip("\r\n")
+    rest = header.split(":", 1)[1].strip()
+    if rest and not rest.startswith("#"):
+        # Inline mapping (e.g. `ui: {show_inbox: false}` or `ui: {}`)
+        comment = ""
+        m_comment = re.search(r"(\s+#.*)$", header)
+        if m_comment:
+            comment = m_comment.group(1)
+        parsed = yaml.safe_load(text)
+        ui_map = parsed.get("ui") if isinstance(parsed, dict) and isinstance(parsed.get("ui"), dict) else {}
+        updated = dict(ui_map)
+        updated["show_inbox"] = bool(show_inbox)
+        block = [f"ui:{comment}{nl}"] + [
+            f"  {k}: {json.dumps(v) if not isinstance(v, bool) else ('true' if v else 'false')}{nl}"
+            for k, v in updated.items()
+        ]
+        lines[start:start + 1] = block
+        return "".join(lines)
+
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"\S", lines[i])), len(lines))
+    for i in range(start + 1, end):
+        m = re.match(r"^(\s+show_inbox\s*:\s*)([^#\r\n]*?)(\s*(?:#.*)?)(?:\r?\n)?$", lines[i])
+        if m:
+            line_nl = "\r\n" if lines[i].endswith("\r\n") else ("\n" if lines[i].endswith("\n") else "")
+            lines[i] = f"{m.group(1)}{val}{m.group(3)}{line_nl}"
+            return "".join(lines)
+
+    lines[start] = header + nl
+    lines.insert(start + 1, f"  show_inbox: {val}{nl}")
+    return "".join(lines)
 

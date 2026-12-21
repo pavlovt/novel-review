@@ -173,3 +173,6 @@ download:
   format: epub
   # The app fills in <Documents>\novel-review-library here when it copies this file.
   library_dir: '@LIBRARY_DIR@'
+
+ui:
+  show_inbox: false                              # set true to show the Inbox link in the top menu

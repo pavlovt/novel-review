@@ -155,7 +155,28 @@ def _int(text: str) -> int | None:
 
 def _back(path: str, msg: str = "", err: str = "") -> RedirectResponse:
     q = urlencode({k: v for k, v in (("msg", msg), ("err", err)) if v})
-    return RedirectResponse(path + (f"?{q}" if q else ""), status_code=303)
+    sep = "&" if "?" in path else "?"
+    return RedirectResponse(path + (f"{sep}{q}" if q else ""), status_code=303)
+
+
+def safe_next(raw: str, default: str = "/inbox") -> str:
+    """Allow only known local return targets (prevents open redirects and query injection)."""
+    if raw in ("/inbox", "/shelves", "/read", "/batches"):
+        return raw
+    if raw.startswith("/novel/") and raw[len("/novel/"):].isascii() and raw[len("/novel/"):].isdigit():
+        return raw
+    parts = urlsplit(raw)
+    if not parts.scheme and not parts.netloc and parts.path == "/batches" and not parts.fragment:
+        qs = parse_qs(parts.query)
+        params: dict[str, str] = {}
+        lang = (qs.get("lang") or [""])[0]
+        if lang in ("en", "ru"):
+            params["lang"] = lang
+        open_id = (qs.get("open") or [""])[0]
+        if open_id.isascii() and open_id.isdigit():
+            params["open"] = open_id
+        return "/batches" + (f"?{urlencode(params)}" if params else "")
+    return default
 
 
 def _back_run(lang: str, err: str) -> RedirectResponse:
@@ -584,10 +605,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                         errors.append(str(e))
         except LibraryError as e:
             errors.append(str(e))
-        back = _one(form, "next")
-        if not (back in ("/inbox", "/shelves", "/read")
-                or (back.startswith("/novel/") and back[len("/novel/"):].isascii() and back[len("/novel/"):].isdigit())):
-            back = "/inbox"
+        back = safe_next(_one(form, "next"), default="/inbox")
         label = {"read": "marked as read", "unread": "taken off the read list"}.get(act, act)
         return _back(back, msg=f"{label}: {done} done" if done else "", err="; ".join(errors))
 
@@ -698,6 +716,187 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             library.remove_from_shelf(st, c, nid, sid, cfgs=cfgs)
             return "removed from shelf"
         return await shelf_op(request, fn)
+
+    # batches -----------------------------------------------------------------
+    def _batches_url(lang: str = "", open_id: int = 0) -> str:
+        params: dict[str, str] = {}
+        if lang in ("en", "ru"):
+            params["lang"] = lang
+        if open_id:
+            params["open"] = str(open_id)
+        return "/batches" + (f"?{urlencode(params)}" if params else "")
+
+    @app.get("/batches")
+    def batches_page(request: Request):
+        from .app import allowed_actions
+
+        raw_lang = request.query_params.get("lang", "")
+        lang = raw_lang if raw_lang in ("en", "ru") else ""
+        open_batch = _int(request.query_params.get("open", "")) or 0
+
+        with State(db_path) as st:
+            all_batches = st.batches()
+            shown_batches = [b for b in all_batches if not lang or b["language"] == lang]
+            shown_ids = {b["id"] for b in shown_batches}
+            all_shelves = st.shelves()
+            shelves_by_lang = {
+                "en": [s for s in all_shelves if s["language"] == "en"],
+                "ru": [s for s in all_shelves if s["language"] == "ru"],
+            }
+            batches_by_lang = {
+                "en": [b for b in all_batches if b["language"] == "en"],
+                "ru": [b for b in all_batches if b["language"] == "ru"],
+            }
+            on_shelves_map = st.novel_shelves_by_novel()
+            stages_by_novel = st.stage_rows_by_novel()
+            latest_scores: dict[int, dict] = {}
+            for r in st.db.execute("SELECT novel_id, model, total, reason FROM scores ORDER BY id"):
+                latest_scores[r["novel_id"]] = dict(r)
+            latest_rejections: dict[int, dict] = {}
+            for r in st.db.execute("SELECT id, novel_id FROM rejections ORDER BY id"):
+                latest_rejections[r["novel_id"]] = {"id": r["id"]}
+
+            grouped: dict[int, dict[str, list[dict]]] = {
+                bid: {"inbox": [], "discarded": [], "other": []} for bid in shown_ids
+            }
+            if shown_ids:
+                placeholders = ",".join("?" * len(shown_ids))
+                rows = st.db.execute(
+                    f"SELECT * FROM novels WHERE batch_id IN ({placeholders}) ORDER BY id",
+                    tuple(shown_ids),
+                )
+                import json
+                for row in rows:
+                    n = dict(row)
+                    for col in ("alt_names", "genres", "tags"):
+                        n[col] = json.loads(n[col])
+                    n["has_mtl"] = bool(n["has_mtl"])
+                    if n["state"] == "read":
+                        continue
+                    novel_stages = stages_by_novel.get(n["id"], [])
+                    if (n["state"] == "approved" and not n["file_path"]
+                            and any(s["stage"] == "manual" for s in novel_stages)):
+                        continue
+                    bucket = grouped[n["batch_id"]]
+                    score = latest_scores.get(n["id"])
+                    if n["state"] in ("inbox", "shelved"):
+                        ns = on_shelves_map.get(n["id"], [])
+                        bucket["inbox"].append({
+                            **n,
+                            "score": score,
+                            "stages": pipeline_stages(st, n),
+                            "file_name": os.path.basename(n["file_path"] or ""),
+                            "on_shelves": ns,
+                            "on_shelf_ids": {s["shelf_id"] for s in ns},
+                        })
+                    elif n["state"] == "discarded":
+                        bucket["discarded"].append({
+                            **n,
+                            "score": score,
+                            "stages": pipeline_stages(st, n),
+                            "file_name": os.path.basename(n["file_path"] or ""),
+                            "rejection": latest_rejections.get(n["id"]),
+                        })
+                    else:
+                        stage_reason = "; ".join(
+                            f"{s['stage']}: {s['verdict']}" + (f" ({s['reason']})" if s["reason"] else "")
+                            for s in novel_stages
+                        )
+                        bucket["other"].append({
+                            **n,
+                            "score": score,
+                            "stage_reason": stage_reason,
+                            "actions": allowed_actions(n),
+                        })
+
+            batch_views = []
+            for b in shown_batches:
+                g = grouped[b["id"]]
+                total = len(g["inbox"]) + len(g["discarded"]) + len(g["other"])
+                batch_views.append({
+                    **b,
+                    "inbox_books": g["inbox"],
+                    "has_selectable_inbox": any(n["state"] == "inbox" for n in g["inbox"]),
+                    "discarded_books": g["discarded"],
+                    "other_books": g["other"],
+                    "total": total,
+                    "shelves": shelves_by_lang.get(b["language"], []),
+                    "move_targets": [t for t in batches_by_lang.get(b["language"], []) if t["id"] != b["id"]],
+                    "back_url": _batches_url(lang, b["id"]),
+                })
+
+        return page(request, "batches.html", {
+            "batches": batch_views,
+            "lang": lang,
+            "open_batch": open_batch,
+        })
+
+    @app.post("/batches/create")
+    async def batch_create(request: Request):
+        form = _form(await request.body())
+        filter_lang = _one(form, "filter_lang")
+        if filter_lang not in ("en", "ru"):
+            filter_lang = ""
+        target_lang = _one(form, "lang")
+        if target_lang not in ("en", "ru"):
+            target_lang = "en"
+        try:
+            with State(db_path) as st:
+                bid = library.create_batch(st, cfg(), _one(form, "name"), target_lang)
+        except (LibraryError, OSError) as e:
+            return _back(_batches_url(filter_lang), err=str(e))
+        open_id = bid if (not filter_lang or filter_lang == target_lang) else 0
+        return _back(_batches_url(filter_lang, open_id), msg="batch created")
+
+    @app.post("/batches/{batch_id}/rename")
+    async def batch_rename(request: Request, batch_id: int):
+        form = _form(await request.body())
+        back = safe_next(_one(form, "next"), default="/batches")
+        try:
+            with State(db_path) as st:
+                library.rename_batch(st, cfg(), batch_id, _one(form, "name"))
+        except (LibraryError, OSError) as e:
+            return _back(back, err=str(e))
+        return _back(back, msg="batch renamed")
+
+    @app.post("/batches/{batch_id}/delete")
+    async def batch_delete(request: Request, batch_id: int):
+        form = _form(await request.body())
+        back = safe_next(_one(form, "next"), default="/batches")
+        try:
+            with State(db_path) as st:
+                library.delete_batch(st, cfg(), batch_id)
+        except (LibraryError, OSError) as e:
+            return _back(back, err=str(e))
+        parts = urlsplit(back)
+        qs = parse_qs(parts.query)
+        lang = (qs.get("lang") or [""])[0]
+        open_id = _int((qs.get("open") or [""])[0]) or 0
+        clean_back = _batches_url(lang, 0 if open_id == batch_id else open_id)
+        return _back(clean_back, msg="batch deleted")
+
+    @app.post("/batches/move")
+    async def batch_move_books(request: Request):
+        form = _form(await request.body())
+        back = safe_next(_one(form, "next"), default="/batches")
+        ids = [i for i in (_int(x) for x in form.get("id", [])) if i is not None]
+        target_batch_id = _int(_one(form, "target_batch"))
+        if not ids or target_batch_id is None:
+            return _back(back, err="choose a book and a target batch")
+        done, errors = 0, []
+        try:
+            c = cfg()
+            cfgs = list(configs_by_language(config_path).values()) or [c]
+            with State(db_path) as st:
+                for nid in ids:
+                    try:
+                        library.move_book_to_batch(st, c, nid, target_batch_id, cfgs=cfgs)
+                        done += 1
+                    except (LibraryError, OSError) as e:
+                        errors.append(str(e))
+        except LibraryError as e:
+            errors.append(str(e))
+        return _back(back, msg=f"moved to batch: {done} done" if done else "", err="; ".join(errors))
 
     # possible duplicates -------------------------------------------------------
     @app.get("/duplicates")

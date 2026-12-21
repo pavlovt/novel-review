@@ -441,6 +441,31 @@ class State:
         with self.db:
             self.db.execute("UPDATE novels SET batch_id=? WHERE id=?", (batch_id, novel_id))
 
+    def rename_batch(self, batch_id: int, name: str, folder: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE batches SET name=?, folder=? WHERE id=?",
+                            (name, folder, batch_id))
+
+    def delete_batch(self, batch_id: int) -> None:
+        """Delete an empty batch (no novels assigned, no active run using it).
+        Finished runs that referenced it are unlinked (batch_id=NULL)."""
+        n = self.db.execute("SELECT COUNT(*) FROM novels WHERE batch_id=?",
+                            (batch_id,)).fetchone()[0]
+        if n:
+            raise ValueError(f"batch is not empty ({n} books)")
+        running = self.db.execute(
+            "SELECT COUNT(*) FROM runs WHERE batch_id=? AND status='running'",
+            (batch_id,)).fetchone()[0]
+        if running:
+            raise ValueError("a run is currently using this batch")
+        with self.db:
+            self.db.execute("UPDATE runs SET batch_id=NULL WHERE batch_id=?", (batch_id,))
+            self.db.execute("DELETE FROM batches WHERE id=?", (batch_id,))
+
+    def novels_in_batch(self, batch_id: int) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM novels WHERE batch_id=? ORDER BY id", (batch_id,))
+        return [_novel(r) for r in rows]
+
     # shelves -------------------------------------------------------------
     def add_shelf(self, name: str, language: str = "en") -> int:
         with self.db:
