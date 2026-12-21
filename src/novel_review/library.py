@@ -423,6 +423,11 @@ def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int
     base = Path(dir)
     root = (_root(cfg) / cfg.language).resolve() if cfg.download.library_dir else None
     known = [SimpleNamespace(**n) for n in state.all_novels()]
+    # books on the manual list wait for exactly this file: the file fills the row instead of being
+    # skipped as a duplicate of it
+    waiting = [k for k in known if k.state == "approved" and not k.file_path
+               and state.get_stage(k.id, "manual")]
+    known = [k for k in known if k not in waiting]
     decided = state.decided_pairs()
     imported = skipped = 0
     batch = None
@@ -438,6 +443,17 @@ def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int
             continue
         cand = SimpleNamespace(url=_url(path), title=title, author=author, alt_names=[],
                                synopsis=None, site="local", chapters=None)
+        held = check_duplicate(cand, waiting, cfg.dedup, decided)
+        if held.kind == "duplicate":
+            nid = held.match.id
+            state.set_state(nid, "inbox" if INBOX in (*parts, base.name) else "shelved",
+                            file_path=str(path.resolve()), shelf_id=_shelf_for(state, root, path))
+            state.clear_stages(nid, ["manual", "error"])
+            state.drop_pending(nid)
+            waiting.remove(held.match)
+            known.append(SimpleNamespace(**state.get_novel(nid)))
+            imported += 1
+            continue
         if check_duplicate(cand, known, cfg.dedup, decided).kind == "duplicate":
             skipped += 1
             continue

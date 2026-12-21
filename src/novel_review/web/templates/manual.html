@@ -2,9 +2,10 @@
 {% block title %}Manual list{% endblock %}
 {% block body %}
 <h1>Manual list</h1>
-<p>Books the AI liked, with no free copy to download automatically. Get the file yourself, then put it
-in your library folder and run <code>novel-review import-library DIR</code> so it counts as a duplicate
-from now on. Tick the ones you are done with and dismiss them.</p>
+<p>Books the AI liked, with no free copy to download automatically. Get the file yourself, then open the
+book's <em>details</em> and upload it with <strong>Import file</strong> (or put it in your library folder and
+run <code>novel-review import-library DIR</code>: a file whose title and author match fills the book's row).
+Tick the ones you are done with and dismiss them.</p>
 {% if not books %}<p>Nothing waits for a manual download.</p>{% else %}
 <form method="post" action="/manual/dismiss">
 <table>

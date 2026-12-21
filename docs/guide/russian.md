@@ -71,6 +71,10 @@ To finish a book on the list:
 3. Choose the file under **Import file**. Files up to 200 MB are accepted. An FB2 is converted to EPUB, and the
    book moves to the inbox, into its batch.
 
+Instead of uploading, you can put the file in your library folder and run `novel-review --config config.ru.yaml
+import-library DIR`: a file whose title and author match a book on the list fills that book's row and takes it off the
+list. A file that does not match is registered as a new book, and the list entry stays.
+
 If you will not get a book, tick it and press **Dismiss ticked**.
 
 The same **Import file** is on the detail page of any book that has no file yet, so it also works for a book whose

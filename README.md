@@ -4,7 +4,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.21.1). All build phases from the plan are coded and tested
+**Status:** early development (0.21.2). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -22,7 +22,8 @@ The downloads are checked against lncrawl 4.14.0. It needs Python 3.13 or older 
 
 Before a real run:
 
-- `lightnovel-crawler` (the download engine) must be on PATH.
+- The `lncrawl` command of `lightnovel-crawler` (the download engine) must be on PATH, or in
+  `~/.local/bin`, where pipx puts it.
 - Set `ANTHROPIC_API_KEY` as a user environment variable; the AI review uses it.
 - Set `download.library_dir` in `config.yaml`. It holds one folder per language (`en/`, `ru/`);
   see [Batches](#batches-and-the-library-layout).
@@ -124,10 +125,12 @@ A separate run with its own button (**New run → Start Russian run**) and its o
   `fb2.top`. FB2/FB2.ZIP files (including from `fb2.top`) are converted to EPUB automatically, and
   LitRes preview excerpts are rejected. Anti-bot challenges, Cloudflare gates, 18+ login walls, and
   HTTP 403 blocks are detected and skipped cleanly without bypassing them.
-- **No free copy: the manual list.** A book the AI accepts when no free copy is available counts
-  toward the quota and shows up under **Manual list** with its link. You get the file yourself, put
-  it in the library folder and run `novel-review import-library DIR`, then dismiss it. It is not
-  searched for again.
+- **No free copy: the manual list.** A book the AI accepts when no free copy is available shows up
+  under **Manual list** with its link. In an English run it counts toward the quota; in a Russian run
+  it counts toward a separate cap of the same size per category, so it does not use up the quota for
+  downloaded books. You get the file yourself and either upload it with **Import file** on the book's
+  details page, or put it in the library folder and run `novel-review import-library DIR` (the file
+  then fills the book's row, as long as its title and author match). It is not searched for again.
 
 ## Desktop app
 

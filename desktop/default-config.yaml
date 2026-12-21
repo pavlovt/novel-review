@@ -135,7 +135,7 @@ filters:
   status: [completed, ongoing]
   max_months_since_update: null                  # off: old novels are fine if the quality is good (ongoing only)
   min_bayesian_rating: 7.0                       # 0-10 scale
-  min_rating_by_genre: {Comedy: 6.0}             # replaces min_bayesian_rating for that genre; the AI review still decides
+  min_rating_by_genre: {Comedy: 6.0}             # replaces min_bayesian_rating for that genre; a book below it (or with no rating) is rejected at stage 1
   vote_prior: 50                                 # m in the Bayesian average
   default_site_mean: 7.0                         # C when a site's mean is unknown
   reject_mtl: true
@@ -166,7 +166,7 @@ default_quota:                                   # used by scheduled runs; the U
 
 dedup:
   fuzzy_title_min: 92                            # 0-100, rapidfuzz
-  ask_below: 92                                  # similar but not certain -> "possible duplicate"
+  ask_below: 92                                  # not used yet: only ask_from and fuzzy_title_min decide (kept so existing configs stay valid)
   ask_from: 80
 
 download:

@@ -7,6 +7,11 @@ the ones that pass, as EPUB.
 Researched 2026-12-16 against lightnovel-crawler 4.14.0 (`dev` branch), lncrawl-scraper 1.9.0,
 WebToEpub (`ExperimentalTabMode` branch), novelfull.com and freewebnovel.com.
 
+> This is the original design, and parts of it are older than the code. Where they differ, the code,
+> `config.yaml` and the pages at https://pavlovt.github.io/novel-review/ are right. Known differences:
+> the borderline model is `claude-sonnet-5-5` in the shipped configs (the code default, when the key
+> is missing, is still `claude-opus-5-5`), and the stage 4 thresholds are in code, not in config.
+
 ## Decisions made
 
 | Topic | Decision |
@@ -150,8 +155,8 @@ range options allow it. This needs checking in phase 0.
 ### Stage 4: text checks on the sample (local, free)
 Reject on: empty, locked or very short chapters; wrong language; ads, watermarks or site junk; duplicate
 or repeated paragraphs; machine-translation signs (untranslated CJK characters, a high rate of
-unknown words, pronoun/gender flips). Thresholds live in config, and the measured values are logged
-for tuning.
+unknown words, pronoun/gender flips). The thresholds are fixed in code (`HeuristicsConfig` in `heuristics.py`), not in config, and the
+measured values are logged for tuning.
 
 ### Stage 5: AI quality review (Haiku first, Opus for borderline)
 1. **Haiku 5.5** (`claude-haiku-5-5`) reviews the sample with the fixed rubric. The call returns

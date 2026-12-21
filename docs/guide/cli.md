@@ -121,7 +121,8 @@ novel-review --config config.ru.yaml import-library D:/Books/russian
 ```
 
 It reads every `*.epub` under the folder, including subfolders, and takes the title and author from the file. It
-skips files in a `_discarded` folder, files already known, files it cannot read, and duplicates of known books.
+skips files in a `_discarded` folder, files already known, files it cannot read, and duplicates of known books. A
+file that matches a book waiting on the manual list by title and author fills that book's row instead.
 The books join the "added by hand" batch of the config's language, so use `config.ru.yaml` for Russian books. A
 file in an `_inbox` folder goes to the inbox; any other is counted as shelved. It prints
 `imported N, skipped M`.

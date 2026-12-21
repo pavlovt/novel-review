@@ -81,7 +81,8 @@ The files stay where they are. Title and author are read from each file. A file 
 already known, one that cannot be read, or a duplicate of a known book is skipped. The others join the
 "added by hand" batch of the config's language, so import Russian books with `config.ru.yaml`. A file in an
 `_inbox` folder is registered as in the inbox, any other as shelved, on its shelf if it sits in a shelf folder of
-the library.
+the library. A file that matches a book waiting on the [manual list](russian.md#the-manual-list) by title and author
+fills that book's row instead, and the book leaves the list.
 
 ## Moving a library made before 0.19
 

@@ -129,6 +129,20 @@ def test_import_library(state, cfg, tmp_path):
     assert lib.import_library(state, cfg, src) == (0, 4)
 
 
+def test_import_library_fills_a_manual_list_book_instead_of_skipping_it(state, cfg, tmp_path):
+    nid = state.add_novel(url="ficbook.net/1", site="ficbook.net", title="The Great Tale", author="Ann")
+    state.set_state(nid, "approved")
+    state.set_stage(nid, "manual", "hold", "no free copy")
+    src = tmp_path / "old"
+    make_epub(src / "_inbox" / "a.epub", "The Great Tale", "Ann")
+    make_epub(src / "b.epub", "Unrelated", "Zed")
+    assert lib.import_library(state, cfg, src) == (2, 0)
+    n = state.get_novel(nid)
+    assert n["state"] == "inbox" and n["file_path"].endswith("a.epub") and n["site"] == "ficbook.net"
+    assert state.get_stage(nid, "manual") is None
+    assert len([x for x in state.all_novels() if x["title"] == "The Great Tale"]) == 1
+
+
 def test_delete_discarded_rejects_outside_and_non_epub(state, cfg, tmp_path):
     outside = tmp_path / "outside.epub"
     outside.write_bytes(b"keep me")

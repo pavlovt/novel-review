@@ -74,7 +74,8 @@ Stage 1 limits. See [Pipeline](pipeline.md#stage-1-metadata-filter).
 | `reject_mtl` | `true` | `true` |
 
 `max_months_since_update` applies to ongoing novels only. `min_rating_by_genre` replaces `min_bayesian_rating`
-for a book with that genre or tag; with several, the strictest applies.
+for a book with that genre or tag; with several, the strictest applies. A book below that minimum, or with no
+rating at all, is rejected at stage 1: the AI review never sees it.
 
 ## review
 
@@ -144,7 +145,7 @@ How alike two titles must be, from 0 to 100, for the [duplicate check](pipeline.
 | --- | --- |
 | `fuzzy_title_min` | 92: a title this similar, with the same author, is a duplicate |
 | `ask_from` | 80: a title this similar is a possible duplicate, which you decide |
-| `ask_below` | 92 |
+| `ask_below` | 92: accepted and checked, but not used yet; only `ask_from` and `fuzzy_title_min` decide |
 
 They must keep `ask_from <= ask_below <= fuzzy_title_min`.
 

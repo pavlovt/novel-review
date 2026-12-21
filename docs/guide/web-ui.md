@@ -118,7 +118,7 @@ A book with a file has the inbox, shelf, read or discarded buttons for its state
 How often the AI agrees with you. Each of your decisions on a book with an AI score counts: accepting, approving
 or marking as read is a keep; discarding or rejecting is a drop. The page shows how many decisions the current
 `review.accept_at` gets right, a plot of the scores, and the agreement for every threshold from 4.0 to 9.0, so you
-can see where to move it.
+can see where to move it. It always uses `review.accept_at` from `config.yaml`, also for Russian books.
 
 ## Add URL
 
