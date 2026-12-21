@@ -18,8 +18,7 @@
 <p><button type="submit">Start run</button></p>
 </form>
 <h1>Russian books</h1>
-<p>A separate run. Books are found and reviewed on author.today (its free opening chapters), and
-downloaded from a free site (samlib.ru). Books with no free copy go to the <a href="/manual">manual list</a>.</p>
+<p>A separate run across Russian sites (author.today and free Russian sources). Paid books with no free copy go to the <a href="/manual">manual list</a> (up to your quota) without using up your automatic download quota.</p>
 {% if ru_error %}<p class="err">{{ ru_error }}</p>{% else %}
 <form method="post" action="/run/ru">
 {% for cat, n in ru_categories.items() %}

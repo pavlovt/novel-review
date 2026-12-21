@@ -321,6 +321,39 @@ def spread_copies(items, cfg, decided, load: dict[str, int]):
     return kept
 
 
+def interleave_russian(items: list[tuple[Candidate, int | None]],
+                       paid_hosts: set[str]) -> list[tuple[Candidate, int | None]]:
+    """Order Russian candidates so paid-host books (e.g. author.today) alternate 1:1 with books
+    from the other (free) Russian sites, and the free sites round-robin among themselves.
+    Per-site order (most-liked / best first) is preserved."""
+    paid: list[tuple[Candidate, int | None]] = []
+    by_free_host: dict[str, list[tuple[Candidate, int | None]]] = {}
+    for item in items:
+        host = host_of(item[0].url)
+        if host in paid_hosts:
+            paid.append(item)
+        else:
+            by_free_host.setdefault(host, []).append(item)
+    free: list[tuple[Candidate, int | None]] = []
+    queues = list(by_free_host.values())
+    idx = 0
+    while queues:
+        next_queues = []
+        for q in queues:
+            free.append(q[idx])
+            if idx + 1 < len(q):
+                next_queues.append(q)
+        queues = next_queues
+        idx += 1
+    out: list[tuple[Candidate, int | None]] = []
+    for i in range(max(len(paid), len(free))):
+        if i < len(paid):
+            out.append(paid[i])
+        if i < len(free):
+            out.append(free[i])
+    return out
+
+
 def _accepted(fn: Callable, kwargs: dict) -> dict:
     """The keywords of `kwargs` that `fn` takes (all of them if it has **kwargs)."""
     try:
@@ -393,6 +426,30 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     inflight_by_cat: Counter = Counter()
     held: list[tuple[str, Candidate, int]] = []   # skipped for now: their site's download queue is full
     aborted = threading.Event()
+    ru_manual_mode = getattr(cfg, "language", "en") == "ru"
+    manual_by_cat: Counter = Counter()
+
+    def is_paid_host(host: str) -> bool:
+        if not ru_manual_mode or host not in PAID_HOSTS:
+            return False
+        site = cfg.sites.get(host)
+        return not (site and site.free_only)
+
+    paid_hosts_set = {host_of(h) for h in PAID_HOSTS if is_paid_host(host_of(h))}
+
+    def manual_slots_full(cat: str) -> bool:
+        if not ru_manual_mode:
+            return False
+        harvest()
+        _, wanted = state.quota_status(run_id)[cat]
+        inflight_paid = sum(1 for v in inflight.values()
+                            if v[1] == cat and is_paid_host(host_of(v[2]["url"])))
+        waiting_paid = sum(1 for hcat, _, hid in held
+                           if hcat == cat
+                           and (r := state.get_novel(hid)) is not None
+                           and r["state"] == "approved"
+                           and is_paid_host(host_of(r["url"])))
+        return manual_by_cat[cat] + inflight_paid + waiting_paid >= wanted
 
     def site_full(row: dict) -> bool:
         """Too many chapters already wait on this book's site. A book is always allowed on an idle
@@ -498,10 +555,13 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
         except samlib.NoFreeCopy as e:
-            # good enough to keep, but there is no free file: it waits on the manual list, and
-            # it counts toward the quota (it is a book the run found for you)
             state.set_stage(nid, "manual", "hold", str(e))
-            state.add_to_quota(run_id, cat)
+            if ru_manual_mode:
+                # Russian runs match manual books with automatically downloaded books: a manual
+                # book counts toward this category's manual cap, not toward the download quota.
+                manual_by_cat[cat] += 1
+            else:
+                state.add_to_quota(run_id, cat)
             sm.manual.append(row["title"])
             return
         except (zipfile.BadZipFile, library.LibraryError) as e:
@@ -568,7 +628,9 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         if row["state"] in _DONE or _error_exhausted(state, nid):
             return
         if row["state"] == "approved":
-            if not row["file_path"]:
+            if not row["file_path"] and not state.get_stage(nid, "manual") and not _error_exhausted(state, nid):
+                if is_paid_host(host_of(row["url"])) and manual_slots_full(cat):
+                    return
                 if site_full(row):
                     hold(row, cat, c)
                 else:
@@ -583,6 +645,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         cands = matching_categories(Candidate.from_row(row), cfg)
         if cands and cat not in cands:
             return  # belongs to another category; considered when that one is processed
+        if is_paid_host(host_of(row["url"])) and manual_slots_full(cat):
+            return
         if site_full(row):
             hold(row, cat, c)   # not reviewed yet: a slow site must not fill the whole quota
             return
@@ -631,6 +695,48 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         else:
             sm.held += 1
 
+    def wait_for_capacity(cat: str) -> bool:
+        """True when `cat` can take another candidate. In Russian mode, in-flight downloads may
+        land on the manual list instead of filling the download quota, so while
+        `got + pending < wanted` we drain freed `held` items for `cat` and wait for an in-flight
+        download of `cat` rather than ending the category early."""
+        if wants_more(cat):
+            return True
+        if not ru_manual_mode:
+            return False
+        while not wants_more(cat):
+            got, wanted = state.quota_status(run_id)[cat]
+            if got + sm.pending.get(cat, 0) >= wanted:
+                return False
+            progressed = False
+            for item in list(held):
+                hcat, hc, hid = item
+                if hcat != cat:
+                    continue
+                r = state.get_novel(hid)
+                if (r is None or not needs(hcat)
+                        or (is_paid_host(host_of(r["url"])) and manual_slots_full(hcat))):
+                    held.remove(item)
+                    progressed = True
+                    continue
+                if not site_full(r):
+                    held.remove(item)
+                    progressed = True
+                    try:
+                        consider(hc, hcat, hid)
+                    except AIFatal:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+                        sm.errors.append(f"{hc.url}: {e}")
+            if progressed:
+                continue
+            cat_inflight = [f for f, v in inflight.items() if v[1] == cat]
+            if not cat_inflight:
+                return wants_more(cat)
+            wait_futures(cat_inflight, return_when=FIRST_COMPLETED)
+            harvest()
+        return True
+
     skipped = [0]
     means = state.site_means()   # each site's own mean rating, for ordering candidates
 
@@ -649,13 +755,19 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         for cat in order:
             # approved earlier but never downloaded: no new review
             for r in state.all_novels("approved"):
-                if (needs(cat) and not r["file_path"] and ours(r)
+                if (not r["file_path"] and ours(r)
+                        and not state.get_stage(r["id"], "manual")
+                        and not _error_exhausted(state, r["id"])
                         and cat in matching_categories(Candidate.from_row(r), cfg)):
+                    if not wait_for_capacity(cat):
+                        break
+                    if is_paid_host(host_of(r["url"])) and manual_slots_full(cat):
+                        continue
                     if site_full(r):
                         hold(r, cat)
                     else:
                         fetch(r["id"], cat)
-            if not wants_more(cat):
+            if not wait_for_capacity(cat):
                 continue
             def best(c: Candidate) -> float:
                 if c.rating is None or c.votes is None:
@@ -676,6 +788,8 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 listed, skipped_before = 0, skipped[0]
                 for host, site in cfg.sites.items():
                     if not site.adapter or (only is not None and host_of(host) not in only):
+                        continue
+                    if is_paid_host(host_of(host)) and manual_slots_full(cat):
                         continue
                     try:
                         extra = _accepted(discover_fn, {
@@ -703,24 +817,30 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
                 load = Counter(host_of(r["url"]) for r in state.novels_in_states(_TAKEN))
                 ordered = spread_copies(sorted(found.values(), key=lambda x: best(x[0]), reverse=True),
                                         cfg, state.decided_pairs(), load)
+                if ru_manual_mode:
+                    ordered = interleave_russian(ordered, paid_hosts_set)
                 for c, nid in ordered:
-                    if not wants_more(cat):
+                    if not wait_for_capacity(cat):
                         break
+                    if is_paid_host(host_of(c.url)) and manual_slots_full(cat):
+                        continue
                     try:
                         consider(c, cat, nid)
                     except AIFatal:
                         raise
                     except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
                         sm.errors.append(f"{c.url}: {e}")
-                if not wants_more(cat) or (not listed and skipped[0] == skipped_before):
+                if not wait_for_capacity(cat) or (not listed and skipped[0] == skipped_before):
                     break  # quota filled, or every listing has run out of novels
         while held:   # books skipped because their site was busy: take them as room frees up
             progress = False
             for item in list(held):
                 hcat, hc, hid = item
-                if not needs(hcat):
+                r = state.get_novel(hid)
+                if (r is None or not needs(hcat)
+                        or (is_paid_host(host_of(r["url"])) and manual_slots_full(hcat))):
                     held.remove(item)
-                elif not site_full(state.get_novel(hid)):
+                elif not site_full(r):
                     held.remove(item)
                     progress = True
                     try:

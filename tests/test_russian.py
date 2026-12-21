@@ -235,10 +235,11 @@ def test_run_downloads_free_copies_and_lists_the_rest(ru_world, monkeypatch):
     monkeypatch.setattr(russian_sources, "download_russian", download_russian)
     rv = FakeReviewer()
     s = ru_world.run({"fantasy-ru": 2}, rv)
-    assert s.quotas == {"fantasy-ru": (2, 2)}                 # a manual book counts: the run found it
+    assert s.quotas == {"fantasy-ru": (2, 2)}                 # manual book does not consume download quota
     assert s.manual == ["Хроники Пустоши"] and "manual list" in s.text()
     inbox = ru_world.state.all_novels("inbox")
-    assert [n["title"] for n in inbox] == ["Дракон Севера"] and inbox[0]["file_path"]
+    assert sorted(n["title"] for n in inbox) == sorted(["Дракон Севера", "Ночной Дозор Империи"])
+    assert all(n["file_path"] for n in inbox)
     manual = runner.manual_books(ru_world.state)
     assert [n["title"] for n in manual] == ["Хроники Пустоши"] and manual[0]["state"] == "approved"
     # the next run neither searches samlib for it again nor reviews it again
@@ -246,6 +247,277 @@ def test_run_downloads_free_copies_and_lists_the_rest(ru_world, monkeypatch):
     monkeypatch.setattr(russian_sources, "download_russian", lambda *a, **k: calls.append(a))
     ru_world.run({"fantasy-ru": 3}, rv)
     assert all(a[1]["title"] != "Хроники Пустоши" for a in calls) and rv.reviewed.count("Хроники Пустоши") == 1
+
+
+_DISTINCT_TITLES = [
+    "Багряный компас", "Северный бастион", "Осколки зеркала", "Тихий прилив",
+    "Хрустальный маяк", "Пепел рассвета", "Железный узел", "Лунная гавань",
+    "Чёрный парус", "Бронзовая башня", "Забытый перевал", "Стеклянный сад",
+    "Каменная арка", "Медный фонарь", "Янтарная роща", "Звёздный тракт",
+    "Ветер пустыни", "Глубокий колодец", "Стальной клинок", "Серебряный мост",
+    "Тёплый очаг", "Горный хребет", "Пыльный архив", "Ночной поезд",
+]
+_DISTINCT_AUTHORS = [
+    "Антон Воронов", "Елена Соколова", "Дмитрий Орлов", "Мария Волкова",
+    "Сергей Козлов", "Ольга Лебедева", "Никита Морозов", "Ирина Новикова",
+    "Павел Зайцев", "Наталья Белова", "Виктор Тарасов", "Дарья Егорова",
+    "Кирилл Павлов", "Юлия Семёнова", "Артём Голубев", "Светлана Виноградова",
+    "Роман Богданов", "Татьяна Фёдорова", "Максим Михайлов", "Алина Крылова",
+    "Глеб Соловьёв", "Вера Васильева", "Егор Захаров", "Ксения Борисова",
+]
+
+
+def _host_book(host, num, title, author, votes=500):
+    path = f"/work/{num}" if host == "author.today" else f"/books/{num}"
+    idx = (abs(hash((host, num, title))) % len(_DISTINCT_TITLES))
+    syn_words = [
+        _DISTINCT_TITLES[idx],
+        _DISTINCT_AUTHORS[(idx * 5 + num) % len(_DISTINCT_AUTHORS)],
+        f"эпизод-{num}-{host.replace('.', '-')}",
+    ]
+    return Candidate(url=f"https://{host}{path}", title=title, author=author,
+                     genres=["Фэнтези"], status="completed", votes=votes,
+                     synopsis=f"{syn_words[0]} рассказывает про {syn_words[1]} ({syn_words[2]}): {title}.")
+
+
+def _save_epub(tmp, name="b.epub"):
+    tmp.mkdir(parents=True, exist_ok=True)
+    f = tmp / name
+    f.write_bytes(_epub())
+    return f
+
+
+def test_interleave_russian_alternates_paid_and_round_robins_free_sites():
+    items = [
+        (_host_book("author.today", 1, "AT 1", "Автор А1"), None),
+        (_host_book("author.today", 2, "AT 2", "Автор А2"), None),
+        (_host_book("author.today", 3, "AT 3", "Автор А3"), None),
+        (_host_book("litmarket.ru", 1, "LM 1", "Автор Л1"), None),
+        (_host_book("litmarket.ru", 2, "LM 2", "Автор Л2"), None),
+        (_host_book("litnet.com", 1, "LN 1", "Автор Н1"), None),
+        (_host_book("litnet.com", 2, "LN 2", "Автор Н2"), None),
+        (_host_book("fanfics.me", 1, "FF 1", "Автор Ф1"), None),
+    ]
+    got = [c.title for c, _ in runner.interleave_russian(items, {"author.today"})]
+    assert got == ["AT 1", "LM 1", "AT 2", "LN 1", "AT 3", "FF 1", "LM 2", "LN 2"]
+
+
+def test_russian_run_matches_manual_books_with_downloads_from_other_sites(tmp_path, monkeypatch):
+    pages = {
+        "author.today": [
+            _host_book("author.today", i, _DISTINCT_TITLES[i - 1], _DISTINCT_AUTHORS[i - 1])
+            for i in range(1, 7)
+        ],
+        "litmarket.ru": [
+            _host_book("litmarket.ru", i, _DISTINCT_TITLES[5 + i], _DISTINCT_AUTHORS[5 + i])
+            for i in range(1, 3)
+        ],
+        "litnet.com": [
+            _host_book("litnet.com", i, _DISTINCT_TITLES[7 + i], _DISTINCT_AUTHORS[7 + i])
+            for i in range(1, 3)
+        ],
+        "fanfics.me": [
+            _host_book("fanfics.me", i, _DISTINCT_TITLES[9 + i], _DISTINCT_AUTHORS[9 + i])
+            for i in range(1, 3)
+        ],
+    }
+    at_titles = {b.title for b in pages["author.today"]}
+
+    def discover(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None, **_kw):
+        return pages_data.get(host, []) if start_page == 1 else []
+
+    pages_data = pages
+
+    def download_russian(cfg, row, download_fn, tmp, cache_dir=None, get=None):
+        if row["site"] == "author.today":
+            raise samlib.NoFreeCopy("no free copy")
+        return _save_epub(tmp)
+
+    monkeypatch.setattr(russian_sources, "download_russian", download_russian)
+    w = RuWorld(tmp_path, [])
+    try:
+        rv = FakeReviewer()
+        s = runner.run(w.state, w.cfg, {"fantasy-ru": 3}, rv, discover_fn=discover,
+                       sample_fn=w.sample, hcfg=RU, lock_path=w.lock)
+        assert s.quotas == {"fantasy-ru": (3, 3)}
+        assert len(s.downloaded) == 3
+        assert len(s.manual) == 3
+        at_reviewed = [t for t in rv.reviewed if t in at_titles]
+        assert len(at_reviewed) <= 3
+        dl_sites = {w.state.get_novel(n["id"])["site"] for n in w.state.all_novels("inbox")}
+        assert dl_sites == {"litmarket.ru", "litnet.com", "fanfics.me"}
+    finally:
+        w.state.close()
+
+
+def test_russian_run_counts_by_outcome_and_skips_paid_discovery_on_later_pages(tmp_path, monkeypatch):
+    # Part A: outcome-based counting (free AT book counts as downloaded; failed litnet counts as manual)
+    by_host_a = {
+        "author.today": [
+            _host_book("author.today", 1, "Багряный компас", "Антон Воронов"),
+            _host_book("author.today", 2, "Северный бастион", "Елена Соколова"),
+            _host_book("author.today", 3, "Осколки зеркала", "Дмитрий Орлов"),
+        ],
+        "litnet.com": [
+            _host_book("litnet.com", 1, "Тихий прилив", "Мария Волкова"),
+            _host_book("litnet.com", 2, "Хрустальный маяк", "Сергей Козлов"),
+        ],
+    }
+
+    def discover_a(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None, **_kw):
+        return by_host_a.get(host, []) if start_page == 1 else []
+
+    def dl_a(cfg, row, download_fn, tmp, cache_dir=None, get=None):
+        if row["title"] in ("Северный бастион", "Осколки зеркала", "Тихий прилив"):
+            raise samlib.NoFreeCopy("no free copy")
+        return _save_epub(tmp)
+
+    monkeypatch.setattr(russian_sources, "download_russian", dl_a)
+    dir_a = tmp_path / "a"
+    dir_a.mkdir()
+    wa = RuWorld(dir_a, [])
+    try:
+        rv = FakeReviewer()
+        s = runner.run(wa.state, wa.cfg, {"fantasy-ru": 2}, rv, discover_fn=discover_a,
+                       sample_fn=wa.sample, hcfg=RU, lock_path=wa.lock)
+        assert s.quotas == {"fantasy-ru": (2, 2)}
+        assert sorted(s.downloaded) == sorted(["Багряный компас", "Хрустальный маяк"])
+        assert len(s.manual) == 2
+        assert "Тихий прилив" in s.manual
+    finally:
+        wa.state.close()
+
+    # Part B: page 1 fills manual cap (manual == wanted) while got < wanted; page 2 skips author.today
+    seen_calls: list[tuple[str, int]] = []
+    by_host_page = {
+        ("author.today", 1): [
+            _host_book("author.today", 10, "Пепел рассвета", "Ольга Лебедева"),
+            _host_book("author.today", 11, "Железный узел", "Никита Морозов"),
+        ],
+        ("author.today", 2): [
+            _host_book("author.today", 12, "Лунная гавань", "Ирина Новикова"),
+        ],
+        ("litmarket.ru", 2): [
+            _host_book("litmarket.ru", 20, "Чёрный парус", "Павел Зайцев"),
+            _host_book("litmarket.ru", 21, "Бронзовая башня", "Наталья Белова"),
+        ],
+    }
+
+    def discover_b(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None, **_kw):
+        seen_calls.append((host, start_page))
+        return by_host_page.get((host, start_page), [])
+
+    def dl_b(cfg, row, download_fn, tmp, cache_dir=None, get=None):
+        if row["site"] == "author.today":
+            raise samlib.NoFreeCopy("no free copy")
+        return _save_epub(tmp)
+
+    monkeypatch.setattr(russian_sources, "download_russian", dl_b)
+    dir_b = tmp_path / "b"
+    dir_b.mkdir()
+    wb = RuWorld(dir_b, [])
+    try:
+        s = runner.run(wb.state, wb.cfg, {"fantasy-ru": 2}, FakeReviewer(), discover_fn=discover_b,
+                       sample_fn=wb.sample, hcfg=RU, lock_path=wb.lock, pages=2)
+        assert s.quotas == {"fantasy-ru": (2, 2)}
+        assert len(s.manual) == 2
+        assert ("author.today", 1) in seen_calls
+        assert ("author.today", 2) not in seen_calls
+        assert sorted(s.downloaded) == sorted(["Чёрный парус", "Бронзовая башня"])
+    finally:
+        wb.state.close()
+
+
+def test_russian_run_stops_at_manual_cap_when_only_paid_books_exist(tmp_path, monkeypatch):
+    books = [
+        _host_book("author.today", i, _DISTINCT_TITLES[i - 1], _DISTINCT_AUTHORS[i - 1])
+        for i in range(1, 6)
+    ]
+    monkeypatch.setattr(
+        russian_sources,
+        "download_russian",
+        lambda *a, **k: (_ for _ in ()).throw(samlib.NoFreeCopy("paid only")),
+    )
+    w = RuWorld(tmp_path, books)
+    try:
+        rv = FakeReviewer()
+        s = w.run({"fantasy-ru": 2}, rv)
+        assert s.quotas == {"fantasy-ru": (0, 2)}
+        assert len(s.manual) == 2
+        assert len(rv.reviewed) == 2
+    finally:
+        w.state.close()
+
+
+@pytest.mark.parametrize("paid_delay,free_delay", [(0.05, 0.005), (0.005, 0.05)])
+def test_russian_run_async_slow_paid_does_not_starve_or_overdownload(tmp_path, monkeypatch, paid_delay, free_delay):
+    import time
+
+    by_host = {
+        "author.today": [
+            _host_book("author.today", i, _DISTINCT_TITLES[i - 1], _DISTINCT_AUTHORS[i - 1])
+            for i in range(1, 7)
+        ],
+        "litmarket.ru": [
+            _host_book("litmarket.ru", i, _DISTINCT_TITLES[5 + i], _DISTINCT_AUTHORS[5 + i])
+            for i in range(1, 5)
+        ],
+        "litnet.com": [
+            _host_book("litnet.com", i, _DISTINCT_TITLES[9 + i], _DISTINCT_AUTHORS[9 + i])
+            for i in range(1, 5)
+        ],
+    }
+
+    def discover(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None, **_kw):
+        return by_host.get(host, []) if start_page == 1 else []
+
+    def dl(cfg, row, download_fn, tmp, cache_dir=None, get=None):
+        if row["site"] == "author.today":
+            time.sleep(paid_delay)
+            raise samlib.NoFreeCopy("no free copy")
+        time.sleep(free_delay)
+        return _save_epub(tmp)
+
+    monkeypatch.setattr(russian_sources, "download_russian", dl)
+    w = RuWorld(tmp_path, [])
+    try:
+        s = runner.run(w.state, w.cfg, {"fantasy-ru": 3}, FakeReviewer(), discover_fn=discover,
+                       sample_fn=w.sample, hcfg=RU, lock_path=w.lock)
+        assert s.quotas == {"fantasy-ru": (3, 3)}
+        assert len(s.downloaded) == 3
+        assert len(s.manual) <= 3
+    finally:
+        w.state.close()
+
+
+def test_russian_free_only_authortoday_is_not_treated_as_paid_host(tmp_path, monkeypatch):
+    by_host = {
+        "author.today": [
+            _host_book("author.today", i, _DISTINCT_TITLES[i - 1], _DISTINCT_AUTHORS[i - 1])
+            for i in range(1, 5)
+        ],
+        "litmarket.ru": [
+            _host_book("litmarket.ru", i, _DISTINCT_TITLES[3 + i], _DISTINCT_AUTHORS[3 + i])
+            for i in range(1, 3)
+        ],
+    }
+    at_titles = {b.title for b in by_host["author.today"]}
+
+    def discover(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None, **_kw):
+        return by_host.get(host, []) if start_page == 1 else []
+
+    monkeypatch.setattr(russian_sources, "download_russian",
+                        lambda cfg, row, download_fn, tmp, cache_dir=None, get=None: _save_epub(tmp))
+    w = RuWorld(tmp_path, [])
+    w.cfg.sites["author.today"].free_only = True
+    try:
+        s = runner.run(w.state, w.cfg, {"fantasy-ru": 3}, FakeReviewer(), discover_fn=discover,
+                       sample_fn=w.sample, hcfg=RU, lock_path=w.lock)
+        assert s.quotas == {"fantasy-ru": (3, 3)}
+        assert len(s.downloaded) == 3 and not s.manual
+        assert any(t in at_titles for t in s.downloaded)
+    finally:
+        w.state.close()
 
 
 # --- the web button and the manual list --------------------------------------------------------
