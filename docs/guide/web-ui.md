@@ -32,13 +32,13 @@ can go at the same time; two of one language cannot.
 Every downloaded book waits here, with its cover, site, AI score and reason, and a badge per stage. A language
 selector and a batch selector narrow the list. For each book:
 
-- **Accept** moves it onto the shelf you chose. Shelves of the book's own language are offered.
-- **Already read** moves it to the read folder. It is never fetched again.
+- **Copy to shelf** copies it onto the shelf you chose while keeping the book in its batch folder on disk and in the inbox. The same book can be copied onto multiple shelves; shelf badges appear on its card. Shelves of the book's own language are offered.
+- **Already read** moves it to the read folder and removes any shelf copies. It is never fetched again.
 - **Open** opens the EPUB in your default EPUB app (Windows).
-- **Reject…** asks what was wrong, moves the book to Discarded, and can turn your answer into a rule. See
+- **Reject…** asks what was wrong, moves the book to Discarded (removing any shelf copies), and can turn your answer into a rule. See
   [Rejecting a book](#rejecting-a-book).
 
-Tick several books to accept them, mark them read, or **Discard (no reason)** them at once.
+Tick several books to copy them to a shelf, mark them read, or **Discard (no reason)** them at once.
 
 **Discarded** lists the discarded books. **Undo** puts one back in the inbox, in its own batch's folder.
 **Delete discarded files...** asks for a confirmation and then deletes their EPUB files. The books stay in the
@@ -63,8 +63,8 @@ rule without using it, and **Delete…** asks first. **Add a rule** writes one y
 ## Shelves
 
 Your own shelves, each a folder in the library. Create one with a name and a language, rename it (the folder is
-renamed too), or delete it when it is empty. Each book on a shelf has **Move** to another shelf of its language and
-**Already read**.
+renamed too), or delete it when it is empty. Each book on a shelf has **Move** to another shelf of its language,
+**Remove** (deletes the shelf copy while keeping the book in its batch), and **Already read**.
 
 ## Already read
 
@@ -109,7 +109,8 @@ The buttons depend on the state. Before a book has a file:
 shows its progress and then the result.
 
 A book with no file also has **Import file**: upload an `.epub`, `.fb2` or `.fb2.zip` you got yourself, up to
-200 MB. An FB2 is converted to EPUB, and the book goes to the inbox.
+200 MB, and pick the target batch from the searchable **Batch** dropdown (defaults to the book's own batch, or
+`added by hand`). An FB2 is converted to EPUB, and the book goes to that batch's folder in the inbox.
 
 A book with a file has the inbox, shelf, read or discarded buttons for its state, and its cover.
 

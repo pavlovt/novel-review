@@ -68,8 +68,9 @@ To finish a book on the list:
 
 1. Get the file yourself: an `.epub`, `.fb2` or `.fb2.zip`.
 2. Open the book's **details** from the list.
-3. Choose the file under **Import file**. Files up to 200 MB are accepted. An FB2 is converted to EPUB, and the
-   book moves to the inbox, into its batch.
+3. Choose the file under **Import file** and pick the target batch from the searchable **Batch** dropdown (defaults
+   to the book's own batch, or `added by hand`). Files up to 200 MB are accepted. An FB2 is converted to EPUB, and the
+   book moves to the inbox, into the chosen batch.
 
 Instead of uploading, you can put the file in your library folder and run `novel-review --config config.ru.yaml
 import-library DIR`: a file whose title and author match a book on the list fills that book's row and takes it off the

@@ -16,9 +16,11 @@
 <form method="post" action="/shelves/{{ s.id }}/delete" class="actions"><button type="submit">Delete</button></form>
 <table>
 {% for b in s.books %}<tr><td><a href="/novel/{{ b.id }}">{{ b.title }}</a></td><td>{{ b.author or "" }}</td>
-<td><form method="post" action="/shelves/move" class="actions"><input type="hidden" name="id" value="{{ b.id }}">
-<select name="shelf">{% for t in shelves if t.id != s.id and t.language == s.language %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select>
-<button type="submit">Move</button></form>
+<td>{% set move_targets = [] %}{% for t in shelves if t.id != s.id and t.language == s.language and t.id not in book_shelf_ids.get(b.id, ()) %}{% set _ = move_targets.append(t) %}{% endfor %}{% if move_targets %}<form method="post" action="/shelves/move" class="actions"><input type="hidden" name="id" value="{{ b.id }}"><input type="hidden" name="from_shelf" value="{{ s.id }}">
+<select name="shelf">{% for t in move_targets %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}</select>
+<button type="submit">Move</button></form>{% endif %}
+<form method="post" action="/shelves/remove" class="actions"><input type="hidden" name="id" value="{{ b.id }}"><input type="hidden" name="shelf" value="{{ s.id }}">
+<button type="submit" class="secondary">Remove</button></form>
 <form method="post" action="/inbox/action" class="actions"><input type="hidden" name="id" value="{{ b.id }}">
 <input type="hidden" name="next" value="/shelves"><button name="action" value="read">Already read</button></form></td></tr>
 {% else %}<tr><td>Empty.</td></tr>{% endfor %}

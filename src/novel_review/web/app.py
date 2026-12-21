@@ -197,15 +197,35 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
             novel = st.get_novel(novel_id)
             if novel is None:
                 raise HTTPException(404, "no such novel")
+            cfgs = list(configs_by_language(config_path).values())
+            lang = library.book_language(st, novel, cfgs)
             ctx = {"novel": novel, "actions": allowed_actions(novel),
                    "stages": pipeline_stages(st, novel),
                    "other_stages": _other_stages(st, novel_id),
                    "scores": st.get_scores(novel_id), "decisions": st.decisions(novel_id),
-                   "samples": st.samples(novel_id), "shelves": [], "batch": None}
+                   "samples": st.samples(novel_id), "shelves": [], "batch": None,
+                   "on_shelves": st.novel_shelves(novel_id=novel_id),
+                   "import_batches": [], "default_batch_id": ""}
             if novel["state"] in ("inbox", "shelved"):
                 # a book goes onto a shelf of its own language
-                cfgs = list(configs_by_language(config_path).values())
-                ctx["shelves"] = st.shelves(library.book_language(st, novel, cfgs))
+                ctx["shelves"] = st.shelves(lang)
+            if not novel["file_path"]:
+                lang_batches = st.batches(lang)
+                import_batches = [{"id": str(b["id"]), "label": b["folder"]} for b in lang_batches]
+                hand_entry = next(
+                    (b for b in import_batches if b["label"].casefold() == library.HAND_BATCH.casefold()),
+                    None,
+                )
+                if hand_entry is None:
+                    hand_entry = {"id": "hand", "label": library.HAND_BATCH}
+                    import_batches.append(hand_entry)
+                cur_bid = str(novel["batch_id"]) if novel.get("batch_id") is not None else ""
+                if any(b["id"] == cur_bid for b in import_batches):
+                    default_batch_id = cur_bid
+                else:
+                    default_batch_id = hand_entry["id"]
+                ctx["import_batches"] = import_batches
+                ctx["default_batch_id"] = default_batch_id
             ctx["batch"] = st.get_batch(novel.get("batch_id"))
         downloading = _is_downloading(novel_id)
         ctx["downloading"] = downloading

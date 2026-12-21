@@ -108,6 +108,18 @@ MIGRATIONS = [
      " ALTER TABLE novels ADD COLUMN batch_id INTEGER REFERENCES batches(id);"
      " ALTER TABLE shelves ADD COLUMN language TEXT NOT NULL DEFAULT 'en';"
      " CREATE INDEX idx_novels_batch ON novels(batch_id);"),
+    # 8: many-to-many novel_shelves so shelving copies a book from its batch folder instead of
+    # moving it, allowing the same book on multiple shelves while keeping it in its batch.
+    ("CREATE TABLE novel_shelves ("
+     " novel_id INTEGER NOT NULL REFERENCES novels(id),"
+     " shelf_id INTEGER NOT NULL REFERENCES shelves(id),"
+     " file_path TEXT NOT NULL,"
+     " ts TEXT NOT NULL,"
+     " PRIMARY KEY (novel_id, shelf_id));"
+     " CREATE INDEX idx_novel_shelves_shelf ON novel_shelves(shelf_id);"
+     " INSERT OR IGNORE INTO novel_shelves (novel_id, shelf_id, file_path, ts)"
+     " SELECT id, shelf_id, file_path, updated FROM novels"
+     " WHERE state = 'shelved' AND shelf_id IS NOT NULL AND file_path IS NOT NULL;"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -254,6 +266,12 @@ class State:
         with self.db:
             self.db.execute("UPDATE novels SET file_path=?, updated=? WHERE id=?",
                             (file_path, _now(), novel_id))
+
+    def clear_shelf_id(self, novel_id: int) -> None:
+        """Clear the legacy novels.shelf_id column."""
+        with self.db:
+            self.db.execute("UPDATE novels SET shelf_id=NULL, updated=? WHERE id=?",
+                            (_now(), novel_id))
 
     def get_shelf(self, shelf_id: int) -> dict | None:
         row = self.db.execute("SELECT * FROM shelves WHERE id=?", (shelf_id,)).fetchone()
@@ -435,13 +453,96 @@ class State:
 
     def delete_shelf(self, shelf_id: int) -> None:
         """Only empty shelves can be deleted."""
-        n = self.db.execute("SELECT COUNT(*) FROM novels WHERE shelf_id=? AND state='shelved'",
-                            (shelf_id,)).fetchone()[0]
+        n_ns = self.db.execute("SELECT COUNT(*) FROM novel_shelves WHERE shelf_id=?",
+                               (shelf_id,)).fetchone()[0]
+        n_legacy = self.db.execute("SELECT COUNT(*) FROM novels WHERE shelf_id=? AND state='shelved'",
+                                   (shelf_id,)).fetchone()[0]
+        n = max(n_ns, n_legacy)
         if n:
             raise ValueError(f"shelf is not empty ({n} books)")
         with self.db:
             self.db.execute("UPDATE novels SET shelf_id=NULL WHERE shelf_id=?", (shelf_id,))
             self.db.execute("DELETE FROM shelves WHERE id=?", (shelf_id,))
+
+    def add_novel_shelf(self, novel_id: int, shelf_id: int, file_path: str) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO novel_shelves (novel_id, shelf_id, file_path, ts) "
+                "VALUES (?,?,?,?)",
+                (novel_id, shelf_id, file_path, _now()),
+            )
+
+    def get_novel_shelf(self, novel_id: int, shelf_id: int) -> dict | None:
+        row = self.db.execute(
+            "SELECT ns.*, s.name AS shelf_name, s.language AS shelf_language "
+            "FROM novel_shelves ns JOIN shelves s ON s.id = ns.shelf_id "
+            "WHERE ns.novel_id=? AND ns.shelf_id=?",
+            (novel_id, shelf_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def novel_shelves(self, novel_id: int | None = None, shelf_id: int | None = None) -> list[dict]:
+        clauses, params = [], []
+        if novel_id is not None:
+            clauses.append("ns.novel_id=?")
+            params.append(novel_id)
+        if shelf_id is not None:
+            clauses.append("ns.shelf_id=?")
+            params.append(shelf_id)
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        rows = self.db.execute(
+            "SELECT ns.*, s.name AS shelf_name, s.language AS shelf_language "
+            f"FROM novel_shelves ns JOIN shelves s ON s.id = ns.shelf_id {where}"
+            "ORDER BY s.name, ns.novel_id",
+            params,
+        )
+        return [dict(r) for r in rows]
+
+    def novel_shelves_by_novel(self) -> dict[int, list[dict]]:
+        out: dict[int, list[dict]] = {}
+        rows = self.db.execute(
+            "SELECT ns.novel_id, ns.shelf_id, s.name, s.language, ns.file_path "
+            "FROM novel_shelves ns JOIN shelves s ON s.id = ns.shelf_id "
+            "ORDER BY s.name"
+        )
+        for r in rows:
+            out.setdefault(r["novel_id"], []).append({
+                "shelf_id": r["shelf_id"],
+                "name": r["name"],
+                "language": r["language"],
+                "file_path": r["file_path"],
+            })
+        return out
+
+    def remove_novel_shelf(self, novel_id: int, shelf_id: int) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM novel_shelves WHERE novel_id=? AND shelf_id=?",
+                            (novel_id, shelf_id))
+
+    def clear_novel_shelves(self, novel_id: int) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM novel_shelves WHERE novel_id=?", (novel_id,))
+
+    def set_novel_shelf_path(self, novel_id: int, shelf_id: int, file_path: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE novel_shelves SET file_path=? WHERE novel_id=? AND shelf_id=?",
+                            (file_path, novel_id, shelf_id))
+
+    def shelf_books(self, shelf_id: int | None = None) -> list[dict]:
+        if shelf_id is not None:
+            rows = self.db.execute(
+                "SELECT n.*, ns.shelf_id AS on_shelf_id, ns.file_path AS shelf_file_path "
+                "FROM novel_shelves ns JOIN novels n ON n.id = ns.novel_id "
+                "WHERE ns.shelf_id=? ORDER BY n.id",
+                (shelf_id,),
+            )
+        else:
+            rows = self.db.execute(
+                "SELECT n.*, ns.shelf_id AS on_shelf_id, ns.file_path AS shelf_file_path "
+                "FROM novel_shelves ns JOIN novels n ON n.id = ns.novel_id "
+                "ORDER BY n.id"
+            )
+        return [_novel(r) for r in rows]
 
     def shelves(self, language: str | None = None) -> list[dict]:
         if language:

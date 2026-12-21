@@ -102,7 +102,7 @@ def test_detail_page_has_the_inbox_buttons_and_returns_to_itself(env):
     with State(env.db) as st:
         sid = st.shelves()[0]["id"]
     r = env.post("/inbox/action", action="accept", id=nid, shelf=sid, next=f"/novel/{nid}")
-    assert r.url.path == f"/novel/{nid}" and "shelved" in r.text
+    assert r.url.path == f"/novel/{nid}" and "On shelves:" in r.text and "Fav" in r.text
     r = env.post("/inbox/action", action="read", id=nid, next=f"/novel/{nid}")
     assert r.url.path == f"/novel/{nid}" and 'value="unread"' in r.text
     r = env.client.post("/inbox/action", content=f"action=read&id={nid}&next=/novel/x",
@@ -201,3 +201,84 @@ def test_detail_page_imports_epub_and_fb2_into_inbox(env, tmp_path):
         n2 = st.get_novel(nid2)
         assert n2["state"] == "inbox" and n2["file_path"] and st.get_stage(nid2, "manual") is None
         assert n2["file_path"].endswith(".epub")
+
+
+def test_detail_page_import_batch_dropdown_and_validation(env, tmp_path):
+    from novel_review import fb2
+
+    with State(env.db) as st:
+        b_ru_1 = st.add_batch("ru", "Batch One", "2026-12-20 RU batch one")
+        b_ru_2 = st.add_batch("ru", "Batch Two", "2026-12-21 RU batch two")
+        b_en = st.add_batch("en", "EN Only", "2026-12-21 EN batch")
+        nid = st.add_novel(url="https://author.today/work/101", site="author.today",
+                           title="Manual Choice", author="Writer")
+        st.set_state(nid, "approved", "AI 8.2")
+        st.set_stage(nid, "manual", "hold", "paid")
+        st.set_novel_batch(nid, b_ru_1)
+
+    page = env.client.get(f"/novel/{nid}").text
+    assert "/static/batch_picker.js" in page
+    assert "data-batch-picker" in page and 'name="batch_id"' in page
+    assert "2026-12-20 RU batch one" in page and "2026-12-21 RU batch two" in page
+    assert "added by hand" in page
+    assert "2026-12-21 EN batch" not in page
+    assert f'<option value="{b_ru_1}" selected>' in page
+
+    # Invalid file does NOT mutate the book's batch_id or create 'added by hand'.
+    bad_file = env.client.post(
+        f"/novel/{nid}/import",
+        data={"batch_id": "hand"},
+        files={"file": ("notes.txt", b"not a book", "text/plain")},
+    )
+    assert "choose a valid .epub, .fb2, or .fb2.zip file" in bad_file.text
+    with State(env.db) as st:
+        assert st.get_novel(nid)["batch_id"] == b_ru_1
+        assert st.find_batch("ru", "added by hand") is None
+
+    # Wrong-language or unknown batch is rejected.
+    epub_path = tmp_path / "choice.epub"
+    fb2.build_epub("Manual Choice", "Writer", [("Ch 1", "Body")], epub_path)
+    wrong = env.client.post(
+        f"/novel/{nid}/import",
+        data={"batch_id": str(b_en)},
+        files={"file": ("choice.epub", epub_path.read_bytes(), "application/epub+zip")},
+    )
+    assert "choose a valid batch for this book" in wrong.text
+    missing = env.client.post(
+        f"/novel/{nid}/import",
+        data={"batch_id": "99999"},
+        files={"file": ("choice.epub", epub_path.read_bytes(), "application/epub+zip")},
+    )
+    assert "choose a valid batch for this book" in missing.text
+    with State(env.db) as st:
+        assert st.get_novel(nid)["file_path"] is None and st.get_novel(nid)["batch_id"] == b_ru_1
+
+    # Selecting b_ru_2 saves the file into b_ru_2's folder and updates batch_id.
+    ok = env.client.post(
+        f"/novel/{nid}/import",
+        data={"batch_id": str(b_ru_2)},
+        files={"file": ("choice.epub", epub_path.read_bytes(), "application/epub+zip")},
+    )
+    assert "imported to inbox (2026-12-21 RU batch two)" in ok.text
+    with State(env.db) as st:
+        n = st.get_novel(nid)
+        assert n["batch_id"] == b_ru_2 and n["state"] == "inbox"
+        assert (env.lib / "ru" / "_inbox" / "2026-12-21 RU batch two" / "Manual Choice - Writer.epub").is_file()
+
+    # Selecting 'hand' saves into 'added by hand' even if the book previously had another batch.
+    with State(env.db) as st:
+        nid2 = st.add_novel(url="https://author.today/work/102", site="author.today",
+                            title="Hand Choice", author="Writer")
+        st.set_state(nid2, "approved", "AI 8.0")
+        st.set_novel_batch(nid2, b_ru_1)
+    ok_hand = env.client.post(
+        f"/novel/{nid2}/import",
+        data={"batch_id": "hand"},
+        files={"file": ("choice.epub", epub_path.read_bytes(), "application/epub+zip")},
+    )
+    assert "imported to inbox (added by hand)" in ok_hand.text
+    with State(env.db) as st:
+        n2 = st.get_novel(nid2)
+        hand = st.find_batch("ru", "added by hand")
+        assert hand is not None and n2["batch_id"] == hand["id"]
+        assert (env.lib / "ru" / "_inbox" / "added by hand" / "Hand Choice - Writer.epub").is_file()

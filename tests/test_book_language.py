@@ -137,7 +137,9 @@ def test_a_bulk_accept_onto_a_shelf_of_the_other_language_says_why(tmp_path):
     assert r.status_code == 200 and "accept: 1 done" in r.text
     assert "is for ru books, this book is en" in r.text
     with State(env.db) as st:
-        assert st.get_novel(ru)["state"] == "shelved" and st.get_novel(en)["state"] == "inbox"
+        assert st.get_novel(ru)["state"] == "inbox" and st.get_novel(en)["state"] == "inbox"
+        assert [e["shelf_id"] for e in st.novel_shelves(novel_id=ru)] == [shelf]
+        assert st.novel_shelves(novel_id=en) == []
 
 
 def test_the_detail_page_offers_the_shelves_of_the_book_language(tmp_path):

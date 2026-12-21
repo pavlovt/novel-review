@@ -141,7 +141,8 @@ def test_a_shelf_belongs_to_a_language(tmp_path):
         assert library.accept(st, cfg, nid, en_shelf).parent == tmp_path / "lib" / "en" / "Favourites"
         library.rename_shelf(st, cfg, en_shelf, "Best")
         assert len(list((tmp_path / "lib/en/Best").glob("*.epub"))) == 1 and not (tmp_path / "lib/en/Favourites").exists()
-        assert Path(st.get_novel(nid)["file_path"]).parent.name == "Best"
+        assert Path(st.novel_shelves(novel_id=nid)[0]["file_path"]).parent.name == "Best"
+        assert Path(st.get_novel(nid)["file_path"]).parent == tmp_path / "lib" / "en" / "_inbox" / library.HAND_BATCH
 
 
 def test_a_database_from_before_batches_gets_the_new_columns(tmp_path):
@@ -156,6 +157,28 @@ def test_a_database_from_before_batches_gets_the_new_columns(tmp_path):
         assert st.db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
         assert [(s["name"], s["language"]) for s in st.shelves()] == [("Old", "en")]
         assert st.batches() == []
+
+
+def test_migration_8_backfills_novel_shelves_from_shelved_rows(tmp_path):
+    db = sqlite3.connect(tmp_path / "v7.db")
+    db.executescript(SCHEMA)
+    for i, step in enumerate(MIGRATIONS[:7], 1):
+        db.executescript(step + f"PRAGMA user_version={i};")
+    db.execute("INSERT INTO shelves (name, language) VALUES ('Fav', 'en')")
+    sid = db.execute("SELECT id FROM shelves WHERE name='Fav'").fetchone()[0]
+    db.execute(
+        "INSERT INTO novels (url, site, title, state, shelf_id, file_path, created, updated) "
+        "VALUES ('https://x.com/1', 'x.com', 'Old Shelved', 'shelved', ?, 'D:/lib/en/Fav/a.epub', '2026-01-01', '2026-01-02')",
+        (sid,),
+    )
+    nid = db.execute("SELECT id FROM novels WHERE url='https://x.com/1'").fetchone()[0]
+    db.commit()
+    db.close()
+    with State(tmp_path / "v7.db") as st:
+        assert st.db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
+        ns = st.novel_shelves(novel_id=nid)
+        assert len(ns) == 1 and ns[0]["shelf_id"] == sid and ns[0]["file_path"] == "D:/lib/en/Fav/a.epub"
+        assert [b["id"] for b in st.shelf_books(sid)] == [nid]
 
 
 # the move from the old flat library -----------------------------------------------------------

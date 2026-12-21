@@ -373,16 +373,24 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                     done += 1
         return _back("/manual", msg=f"dismissed: {done}")
 
-    def _uploaded_file(content_type: str, body: bytes) -> tuple[str, bytes] | None:
-        """Extract the (filename, bytes) of the 'file' part from a multipart/form-data body."""
+    def _multipart_fields(content_type: str, body: bytes) -> tuple[tuple[str, bytes] | None, dict[str, str]]:
+        """Extract the (filename, bytes) of the 'file' part and text form fields from multipart/form-data."""
         if not content_type.lower().startswith("multipart/form-data"):
-            return None
+            return None, {}
         header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1", "replace")
         msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(header + body)
+        uploaded: tuple[str, bytes] | None = None
+        fields: dict[str, str] = {}
         for part in msg.iter_parts():
-            if part.get_content_disposition() == "form-data" and part.get_param("name", header="content-disposition") == "file":
-                return (part.get_filename() or "").strip(), part.get_payload(decode=True) or b""
-        return None
+            if part.get_content_disposition() != "form-data":
+                continue
+            name = part.get_param("name", header="content-disposition")
+            if name == "file":
+                uploaded = ((part.get_filename() or "").strip(), part.get_payload(decode=True) or b"")
+            elif isinstance(name, str) and name:
+                payload = part.get_payload(decode=True) or b""
+                fields[name] = payload.decode("utf-8", "replace").strip()
+        return uploaded, fields
 
     @app.post("/novel/{novel_id}/import")
     async def import_book_file(request: Request, novel_id: int):
@@ -395,7 +403,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
         body = await request.body()
         if len(body) > fb2.MAX_BOOK_BYTES + 1024 * 1024:
             return _back(back, err="file is too large")
-        uploaded = _uploaded_file(request.headers.get("content-type", ""), body)
+        uploaded, fields = _multipart_fields(request.headers.get("content-type", ""), body)
         if uploaded is None:
             return _back(back, err="choose a file to import")
         filename, data = uploaded
@@ -403,6 +411,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             return _back(back, err="uploaded file is empty")
         if len(data) > fb2.MAX_BOOK_BYTES:
             return _back(back, err="file is too large")
+        raw_batch = fields.get("batch_id", "")
         try:
             c = cfg()
             cfgs = list(configs_by_language(config_path).values()) or [c]
@@ -412,6 +421,13 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                     return _back("/inbox", err="no such novel")
                 if novel["file_path"]:
                     return _back(back, err="this book already has a file")
+                lang = library.book_language(st, novel, cfgs)
+                bid: int | None = None
+                if raw_batch and raw_batch != "hand":
+                    bid = _int(raw_batch)
+                    chosen = st.get_batch(bid) if bid is not None else None
+                    if chosen is None or chosen["language"] != lang:
+                        return _back(back, err="choose a valid batch for this book's language")
                 with tempfile.TemporaryDirectory(prefix="novel-import-") as tmp:
                     tmp_epub = Path(tmp) / "book.epub"
                     if fb2.is_valid_epub(data):
@@ -421,24 +437,33 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                                         fallback_author=novel["author"] or "")
                     else:
                         return _back(back, err="choose a valid .epub, .fb2, or .fb2.zip file")
-                    library.add_to_inbox(st, c, novel_id, tmp_epub, cfgs=cfgs)
+                    if raw_batch == "hand":
+                        target_batch_id = library.named_batch(st, lang, library.HAND_BATCH)["id"]
+                    else:
+                        target_batch_id = bid
+                    target = library.add_to_inbox(st, c, novel_id, tmp_epub, cfgs=cfgs,
+                                                  batch_id=target_batch_id)
                     st.clear_stages(novel_id, ["manual", "error"])
                     st.drop_pending(novel_id)
         except (LibraryError, fb2.Fb2Error, OSError) as e:
             return _back(back, err=f"could not import file: {e}")
-        return _back(back, msg="imported to inbox")
+        return _back(back, msg=f"imported to inbox ({target.parent.name})")
 
     # inbox -------------------------------------------------------------------
     def _inbox_ctx(st: State) -> dict:
         cfgs = list(configs_by_language(config_path).values())
+        on_shelves = st.novel_shelves_by_novel()
 
         def card(n):
             scores = st.get_scores(n["id"])
+            ns = on_shelves.get(n["id"], [])
             return {**n, "score": scores[-1] if scores else None,
                     "stages": pipeline_stages(st, n),
                     "file_name": os.path.basename(n["file_path"] or ""),
                     # its card offers only the shelves of its own language
                     "language": library.book_language(st, n, cfgs),
+                    "on_shelves": ns,
+                    "on_shelf_ids": {s["shelf_id"] for s in ns},
                     "rejection": st.rejection_of(n["id"]) if n["state"] == "discarded" else None}
         return {"inbox": [card(n) for n in st.all_novels("inbox")],
                 "discarded": [card(n) for n in st.all_novels("discarded")],
@@ -558,15 +583,24 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     @app.get("/shelves")
     def shelves(request: Request):
         with State(db_path) as st:
-            books = st.all_novels("shelved")
+            books = st.shelf_books()
             lang, books = only_lang(request, st, books)
             shelf_list = st.shelves(lang or None)     # a language's shelves hold its books only
-            chosen, bar, books = only_batch(request, st, books, lang)
+            seen: dict[int, dict] = {}
+            for b in books:
+                seen.setdefault(b["id"], b)
+            chosen, bar, _ = only_batch(request, st, list(seen.values()), lang)
+            if chosen:
+                books = [b for b in books if b.get("batch_id") == chosen]
             for s in shelf_list:
-                s["books"] = [b for b in books if b["shelf_id"] == s["id"]]
+                s["books"] = [b for b in books if b["on_shelf_id"] == s["id"]]
             names = batch_names(st)
+            on_shelves = st.novel_shelves_by_novel()
+            book_shelf_ids = {nid: {e["shelf_id"] for e in entries}
+                              for nid, entries in on_shelves.items()}
         return page(request, "shelves.html", {"shelves": shelf_list, "lang": lang, "batches": bar,
-                                              "batch": chosen, "batch_names": names})
+                                              "batch": chosen, "batch_names": names,
+                                              "book_shelf_ids": book_shelf_ids})
 
     async def shelf_op(request: Request, fn) -> RedirectResponse:
         form = _form(await request.body())
@@ -603,11 +637,23 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
     async def shelf_move(request: Request):
         def fn(st, c, form):
             nid, sid = _int(_one(form, "id")), _int(_one(form, "shelf"))
+            from_sid = _int(_one(form, "from_shelf"))
             if nid is None or sid is None:
                 raise LibraryError("choose a book and a shelf")
             cfgs = list(configs_by_language(config_path).values()) or [c]
-            library.move_book(st, c, nid, sid, cfgs=cfgs)
+            library.move_book(st, c, nid, sid, from_shelf_id=from_sid, cfgs=cfgs)
             return "book moved"
+        return await shelf_op(request, fn)
+
+    @app.post("/shelves/remove")
+    async def shelf_remove(request: Request):
+        def fn(st, c, form):
+            nid, sid = _int(_one(form, "id")), _int(_one(form, "shelf"))
+            if nid is None or sid is None:
+                raise LibraryError("choose a book and a shelf")
+            cfgs = list(configs_by_language(config_path).values()) or [c]
+            library.remove_from_shelf(st, c, nid, sid, cfgs=cfgs)
+            return "removed from shelf"
         return await shelf_op(request, fn)
 
     # possible duplicates -------------------------------------------------------

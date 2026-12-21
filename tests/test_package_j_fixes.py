@@ -113,8 +113,10 @@ def test_m1_non_ru_host_russian_site_accepted_onto_ru_shelf_via_web(tmp_path):
     assert "accept: 1 done" in resp.text
     with State(db) as st:
         novel = st.get_novel(nid)
-        assert novel["state"] == "shelved"
-        assert Path(novel["file_path"]).parent == lib / "ru" / "Любимые"
+        assert novel["state"] == "inbox"
+        assert epub.is_file()
+        ns = st.novel_shelves(novel_id=nid)
+        assert len(ns) == 1 and Path(ns[0]["file_path"]).parent == lib / "ru" / "Любимые"
 
 
 def test_m1_english_run_does_not_hijack_batched_ru_book_from_custom_site(tmp_path):

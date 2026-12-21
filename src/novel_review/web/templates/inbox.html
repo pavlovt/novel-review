@@ -6,14 +6,14 @@
 {% include "_langbar.html" %}
 {% include "_batchbar.html" %}
 {# a book goes onto a shelf of its own language: a card offers only those (language=none: all) #}
-{% macro shelf_select(form_id, language=none) %}
+{% macro shelf_select(form_id, language=none, selected_ids=()) %}
 <select name="shelf"{% if form_id %} form="{{ form_id }}"{% endif %}>
-{% for s in shelves if not language or s.language == language %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }})</option>{% endfor %}</select>
+{% for s in shelves if (not language or s.language == language) and s.id not in selected_ids %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }})</option>{% endfor %}{% for s in shelves if (not language or s.language == language) and s.id in selected_ids %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }}) &#x2713;</option>{% endfor %}</select>
 {% endmacro %}
 {% if inbox %}
 <form id="bulk" method="post" action="/inbox/action" class="filters">
   <strong>Selected:</strong> {{ shelf_select(none) }}
-  <button name="action" value="accept">Accept onto shelf</button>
+  <button name="action" value="accept">Copy to shelf</button>
   <button name="action" value="read">Already read</button>
   <button name="action" value="discard">Discard (no reason)</button>
 </form>
@@ -24,12 +24,13 @@
   <input type="checkbox" name="id" value="{{ n.id }}" form="bulk">
   <a href="/novel/{{ n.id }}">{{ n.title }}</a> &middot; {{ n.site }}
   {% if n.score %}&middot; AI {{ n.score.total }}: {{ n.score.reason }}{% endif %}
+  {% if n.on_shelves %} {% for s in n.on_shelves %}<span class="state state-shelved">{{ s.name }}</span> {% endfor %}{% endif %}
   <br>{{ badges(n.stages) }}
   <br><small>{{ n.file_name }}{% if batch_names.get(n.batch_id) %} &middot; batch: {{ batch_names[n.batch_id] }}{% if not lang and batch_langs.get(n.batch_id) %} ({{ batch_langs[n.batch_id] }}){% endif %}{% endif %}</small>
   <form method="post" action="/inbox/action" class="actions">
     <input type="hidden" name="id" value="{{ n.id }}">
-    {{ shelf_select(none, n.language) }}
-    <button name="action" value="accept">Accept</button>
+    {{ shelf_select(none, n.language, n.on_shelf_ids) }}
+    <button name="action" value="accept">Copy to shelf</button>
     <button name="action" value="read">Already read</button>
     <button name="action" value="open">Open</button>
     <a role="button" class="secondary" href="/novel/{{ n.id }}/reject">Reject&hellip;</a>

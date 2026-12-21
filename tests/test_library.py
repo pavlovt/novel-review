@@ -55,12 +55,14 @@ def test_inbox_name_sanitised_unique(state, cfg, tmp_path):
 def test_accept_records_decision(state, cfg, tmp_path):
     nid, f = novel(state, tmp_path)
     state.add_score(nid, "haiku", {}, 7.5)
-    lib.add_to_inbox(state, cfg, nid, f)
+    inbox_path = lib.add_to_inbox(state, cfg, nid, f)
     sid = lib.create_shelf(state, cfg, "Favourites")
     p = lib.accept(state, cfg, nid, sid)
     assert p.parent.name == "Favourites" and p.exists()
+    assert inbox_path.exists()                                  # original stays in the batch folder
     n = state.get_novel(nid)
-    assert (n["state"], n["shelf_id"], n["file_path"]) == ("shelved", sid, str(p))
+    assert (n["state"], n["file_path"]) == ("inbox", str(inbox_path))
+    assert [(e["shelf_id"], e["file_path"]) for e in state.novel_shelves(novel_id=nid)] == [(sid, str(p))]
     d = state.decisions(nid)[0]
     assert (d["decision"], d["shelf_id"], d["ai_total"]) == ("accept", sid, 7.5)
 
@@ -99,20 +101,88 @@ def test_shelf_rules(state, cfg, tmp_path):
         with pytest.raises(LibraryError):
             lib.create_shelf(state, cfg, bad)
     nid, f = novel(state, tmp_path)
-    lib.add_to_inbox(state, cfg, nid, f)
+    inbox_path = lib.add_to_inbox(state, cfg, nid, f)
     lib.accept(state, cfg, nid, sid)
     with pytest.raises(LibraryError):
         lib.delete_shelf(state, cfg, sid)
     lib.rename_shelf(state, cfg, sid, "Two")
-    n = state.get_novel(nid)
-    assert Path(n["file_path"]).parent.name == "Two" and Path(n["file_path"]).exists()
-    assert not (Path(cfg.download.library_dir) / "One").exists()
+    ns = state.novel_shelves(novel_id=nid)
+    assert len(ns) == 1 and Path(ns[0]["file_path"]).parent.name == "Two" and Path(ns[0]["file_path"]).exists()
+    assert inbox_path.exists()
+    assert not (Path(cfg.download.library_dir) / "en" / "One").exists()
     sid2 = lib.create_shelf(state, cfg, "Three")
     lib.move_book(state, cfg, nid, sid2)
-    assert Path(state.get_novel(nid)["file_path"]).parent.name == "Three"
+    ns2 = state.novel_shelves(novel_id=nid)
+    assert len(ns2) == 1 and Path(ns2[0]["file_path"]).parent.name == "Three" and Path(ns2[0]["file_path"]).exists()
+    assert inbox_path.exists()
     lib.delete_shelf(state, cfg, sid)
-    assert not (Path(cfg.download.library_dir) / "Two").exists()
+    assert not (Path(cfg.download.library_dir) / "en" / "Two").exists()
     assert [s["name"] for s in state.shelves()] == ["Three"]
+
+
+def test_accept_multiple_shelves_move_remove_and_cleanup(state, cfg, tmp_path):
+    nid, f = novel(state, tmp_path)
+    inbox_path = lib.add_to_inbox(state, cfg, nid, f)
+    s_a = lib.create_shelf(state, cfg, "Alpha")
+    s_b = lib.create_shelf(state, cfg, "Beta")
+    s_c = lib.create_shelf(state, cfg, "Gamma")
+
+    p_a = lib.accept(state, cfg, nid, s_a)
+    p_b = lib.accept(state, cfg, nid, s_b)
+    assert inbox_path.is_file() and p_a.is_file() and p_b.is_file()
+    assert state.get_novel(nid)["state"] == "inbox"
+    assert {e["shelf_id"] for e in state.novel_shelves(novel_id=nid)} == {s_a, s_b}
+
+    # Copying to the same shelf twice is refused.
+    with pytest.raises(LibraryError, match="already on shelf"):
+        lib.accept(state, cfg, nid, s_a)
+
+    # Moving without specifying source shelf is refused when on multiple shelves.
+    with pytest.raises(LibraryError, match="choose which shelf"):
+        lib.move_book(state, cfg, nid, s_c)
+
+    # Moving from Alpha to Gamma leaves Beta and inbox untouched.
+    p_c = lib.move_book(state, cfg, nid, s_c, from_shelf_id=s_a)
+    assert not p_a.exists() and p_c.is_file() and p_b.is_file() and inbox_path.is_file()
+    assert {e["shelf_id"] for e in state.novel_shelves(novel_id=nid)} == {s_b, s_c}
+
+    # Removing from Beta deletes only Beta's copy.
+    lib.remove_from_shelf(state, cfg, nid, s_b)
+    assert not p_b.exists() and p_c.is_file() and inbox_path.is_file()
+    assert {e["shelf_id"] for e in state.novel_shelves(novel_id=nid)} == {s_c}
+
+    # Marking read moves the batch copy to _read and cleans up remaining shelf copies.
+    read_path = lib.mark_read(state, cfg, nid)
+    assert read_path.is_file() and not inbox_path.exists() and not p_c.exists()
+    assert state.novel_shelves(novel_id=nid) == []
+    lib.delete_shelf(state, cfg, s_c)
+
+    # Discard also cleans up shelf copies.
+    nid2, f2 = novel(state, tmp_path, n=2)
+    inbox2 = lib.add_to_inbox(state, cfg, nid2, f2)
+    s_d = lib.create_shelf(state, cfg, "Delta")
+    p_d = lib.accept(state, cfg, nid2, s_d)
+    disc_path = lib.discard(state, cfg, nid2)
+    assert disc_path.is_file() and not inbox2.exists() and not p_d.exists()
+    assert state.novel_shelves(novel_id=nid2) == []
+    lib.delete_shelf(state, cfg, s_d)
+
+
+def test_remove_legacy_single_copy_shelved_book_returns_to_inbox(state, cfg, tmp_path):
+    nid, f = novel(state, tmp_path)
+    sid = lib.create_shelf(state, cfg, "LegacyShelf")
+    dest = lib.shelf_dir(cfg, "LegacyShelf") / "only.epub"
+    f.rename(dest)
+    state.set_state(nid, "shelved", file_path=str(dest), shelf_id=sid)
+    state.add_novel_shelf(nid, sid, str(dest))
+
+    lib.remove_from_shelf(state, cfg, nid, sid)
+    assert not dest.exists()
+    n = state.get_novel(nid)
+    assert n["state"] == "inbox" and n["shelf_id"] is None
+    assert Path(n["file_path"]).is_file()
+    assert Path(n["file_path"]).parent == lib.inbox_dir(cfg, "en", lib.HAND_BATCH)
+    assert state.novel_shelves(novel_id=nid) == []
 
 
 def test_import_library(state, cfg, tmp_path):
