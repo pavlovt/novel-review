@@ -27,7 +27,7 @@ class Env:
         }), encoding="utf-8")
         self.downloads = []
         self.client = TestClient(create_app(
-            self.db, self.cfgp, run_starter=lambda *a: None, missing=lambda st, rid: None,
+            self.db, self.cfgp, run_starter=lambda *a: None,
             downloader=lambda db, cfg, nid: self.downloads.append(nid)))
 
     def post(self, path, **data):

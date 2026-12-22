@@ -536,9 +536,8 @@ class WebEnv:
                 "language": "ru", "categories": {"fantasy-ru": {"genres": ["Фэнтези"]}},
                 "download": {"library_dir": str(tmp_path / "lib")}, "default_quota": {"fantasy-ru": 2}}),
                 encoding="utf-8")
-        self.cfgp, self.started, self.short = cfgp, [], {"fantasy-ru": 1}
-        self.client = TestClient(create_app(self.db, cfgp, run_starter=lambda *a: self.started.append(a),
-                                            missing=lambda st, rid: self.short))
+        self.cfgp, self.started = cfgp, []
+        self.client = TestClient(create_app(self.db, cfgp, run_starter=lambda *a: self.started.append(a)))
 
     def post(self, path, **data):
         return self.client.post(path, content=urlencode(data, doseq=True), headers=H, follow_redirects=True)

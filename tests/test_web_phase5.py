@@ -21,10 +21,9 @@ class Env:
             "default_quota": {"fantasy": 3},
         }), encoding="utf-8")
         self.started, self.opened = [], []
-        self.short = {"fantasy": 1}
         self.client = TestClient(create_app(
             self.db, cfgp, run_starter=lambda *a: self.started.append(a),
-            missing=lambda st, rid: self.short, opener=self.opened.append))
+            opener=self.opened.append))
 
     def post(self, path, **data):
         body = urlencode(data, doseq=True)
@@ -184,7 +183,7 @@ def test_dashboard_without_runner(tmp_path):
     db = tmp_path / "t.db"
     with State(db) as st:
         st.start_run({"fantasy": 3})
-    c = TestClient(create_app(db, tmp_path / "config.yaml", missing=lambda st, rid: None))
+    c = TestClient(create_app(db, tmp_path / "config.yaml"))
     r = c.get("/dashboard")
     assert r.status_code == 200 and "Top up" not in r.text
 
@@ -276,3 +275,19 @@ def test_detail_without_samples_says_so(env):
         nid = st.add_novel(url="https://x.com/8", site="x.com", title="Never Sampled")
         st.set_state(nid, "rejected", "stage1: only 19 chapters")
     assert "None kept" in env.client.get(f"/novel/{nid}").text
+
+
+def test_dashboard_snapshots_only_active_runs(env, monkeypatch):
+    from novel_review.web import run_screens as screens
+    calls = []
+    real = screens.progress.snapshot
+    monkeypatch.setattr(screens.progress, "snapshot",
+                        lambda st, rid, **kw: calls.append(rid) or real(st, rid, **kw))
+    with State(env.db) as st:
+        st.finish_run(st.start_run({"fantasy": 1}), "done")
+    assert env.client.get("/dashboard").status_code == 200
+    assert calls == []
+    with State(env.db) as st:
+        rid = st.start_run({"fantasy": 1})
+    assert env.client.get("/dashboard").status_code == 200
+    assert calls == [rid]

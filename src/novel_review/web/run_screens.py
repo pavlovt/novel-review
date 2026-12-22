@@ -105,7 +105,7 @@ def configs_by_language(config_path) -> dict:
 def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: list[str],
                         batch_name: str = "", batch_id: int | None = None) -> None:
     """Start a run in a background thread (a batch of its own, named `batch_name` if you gave a
-    name, or the old `batch_id` for a top-up). runner/anthropic are imported lazily."""
+    name, or the existing batch `batch_id`). runner/anthropic are imported lazily."""
     import anthropic
 
     from .. import runner
@@ -125,14 +125,6 @@ def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: lis
             log.exception("background run failed")
 
     threading.Thread(target=work, daemon=True).start()
-
-
-def default_missing(state: State, run_id: int) -> dict[str, int] | None:
-    try:
-        from .. import runner
-        return runner.missing(state, run_id)
-    except Exception:  # noqa: BLE001 - runner may be unavailable
-        return None
 
 
 def _form(body: bytes) -> dict[str, list[str]]:
@@ -186,10 +178,9 @@ def _back_run(lang: str, err: str) -> RedirectResponse:
     return RedirectResponse("/run?" + urlencode(params), status_code=303)
 
 
-def register(app: FastAPI, templates, db_path, config_path, run_starter=None, missing=None,
+def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
              opener=None) -> None:
     run_starter = run_starter or default_run_starter
-    missing = missing or default_missing
     opener = opener or open_file
 
     def cfg():
@@ -210,12 +201,6 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             return load_config(ru_path), ""
         except Exception as e:  # noqa: BLE001 - shown to the user
             return None, f"cannot load {ru_path.name}: {e}"
-
-    def config_for(quotas: dict) -> Path | None:
-        """The config file whose categories these quotas are for: the Russian one when every
-        category is its own, else the normal one (None = the default config)."""
-        ru, _ = ru_cfg()
-        return ru_path if ru and quotas and all(c in ru.categories for c in quotas) else config_path
 
     def page(request: Request, name: str, ctx: dict):
         q = request.query_params
@@ -287,16 +272,13 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
                     "language": lang,
                     "label": {"en": "English", "ru": "Russian"}[lang],
                     "latest": r,
-                    "live": progress.snapshot(st, r["id"], cfgs=cfgs),
                 })
             latest = runs[0] if runs else None
-            first = groups[0] if groups else {}
         return {
             "latest": latest,
             "runs": runs,
             "counts": sorted(counts.items()),
             "inbox": counts.get("inbox", 0),
-            "live": first.get("live"),
             "groups": groups,
             "active_runs": active_runs,
         }
@@ -804,18 +786,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None, mi
             grouped: dict[int, dict[str, list[dict]]] = {
                 bid: {"inbox": [], "discarded": [], "other": []} for bid in shown_ids
             }
-            if shown_ids:
-                placeholders = ",".join("?" * len(shown_ids))
-                rows = st.db.execute(
-                    f"SELECT * FROM novels WHERE batch_id IN ({placeholders}) ORDER BY id",
-                    tuple(shown_ids),
-                )
-                import json
-                for row in rows:
-                    n = dict(row)
-                    for col in ("alt_names", "genres", "tags"):
-                        n[col] = json.loads(n[col])
-                    n["has_mtl"] = bool(n["has_mtl"])
+            for bid in shown_ids:
+                for n in st.novels_in_batch(bid):
                     if n["state"] == "read":
                         continue
                     novel_stages = stages_by_novel.get(n["id"], [])

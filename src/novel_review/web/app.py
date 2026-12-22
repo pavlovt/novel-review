@@ -6,7 +6,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
@@ -114,7 +114,7 @@ def is_cross_site(request: Request) -> bool:
     return origin is not None and urlsplit(origin).netloc != request.headers.get("host")
 
 
-def create_app(db_path, config_path=None, run_starter=None, missing=None, opener=None,
+def create_app(db_path, config_path=None, run_starter=None, opener=None,
                fetch=None, downloader=None, allowed_hosts=None, chatter=None) -> FastAPI:
     """`allowed_hosts` (Host header values, port ignored) turns on a host check that stops DNS
     rebinding; None leaves it off."""
@@ -135,10 +135,27 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")  # autoescape on for .html
 
+    # base.html asks on every page: parse the config only when the file has changed
+    inbox_link: tuple = (None, False)  # ((path, mtime_ns, size), shown)
+
     def _show_inbox_link() -> bool:
+        nonlocal inbox_link
+        path = Path(config_path or "config.yaml")
         try:
-            return bool(load_config(config_path or "config.yaml").ui.show_inbox)
-        except Exception:  # noqa: BLE001 - missing/broken config defaults to hidden
+            info = path.stat()
+            key = (path, info.st_mtime_ns, info.st_size)
+            cached_key, shown = inbox_link
+            if key == cached_key:
+                return shown
+            try:
+                shown = bool(load_config(path).ui.show_inbox)
+            except OSError:
+                raise  # may pass without the file changing, so do not remember it
+            except Exception:  # noqa: BLE001 - a broken config stays broken until it changes
+                shown = False
+            inbox_link = (key, shown)
+            return shown
+        except OSError:  # missing/unreadable config defaults to hidden
             return False
 
     templates.env.globals["show_inbox_link"] = _show_inbox_link
@@ -312,7 +329,7 @@ def create_app(db_path, config_path=None, run_starter=None, missing=None, opener
         return RedirectResponse(back, status_code=303)
 
     from .run_screens import register
-    register(app, templates, db_path, config_path, run_starter, missing, opener)
+    register(app, templates, db_path, config_path, run_starter, opener)
     from .config_screens import register6
     register6(app, templates, config_path, db_path, fetch)
     from .insight_screens import register7

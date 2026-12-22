@@ -357,3 +357,29 @@ def test_batch_management_create_rename_delete_move(tmp_path):
         (env.lib / "en" / "_inbox" / "Stray File Batch" / "stray.txt").write_text("hi")
         with pytest.raises(library.LibraryError, match="not empty"):
             library.delete_batch(st, cfg, b_stray)
+
+
+def test_inbox_link_reparses_the_config_only_when_the_file_changes(tmp_path, monkeypatch):
+    from novel_review.web import app as web_app
+    cfgp = tmp_path / "config.yaml"
+
+    def write(show: bool) -> None:
+        cfgp.write_text(yaml.safe_dump({"categories": {"fantasy": {"genres": ["fantasy"]}},
+                                        "ui": {"show_inbox": show}}), encoding="utf-8")
+
+    parsed = []
+    real = web_app.load_config
+    monkeypatch.setattr(web_app, "load_config", lambda p: parsed.append(p) or real(p))
+    client = TestClient(create_app(tmp_path / "t.db", cfgp))
+    link = '<a href="/inbox">Inbox</a>'
+    assert link not in client.get("/dashboard").text  # no config yet
+    write(False)
+    assert link not in client.get("/dashboard").text
+    assert link not in client.get("/dashboard").text
+    assert len(parsed) == 1
+    write(True)
+    assert link in client.get("/dashboard").text
+    assert link in client.get("/dashboard").text
+    assert len(parsed) == 2
+    cfgp.write_text("categories: [", encoding="utf-8")
+    assert link not in client.get("/dashboard").text

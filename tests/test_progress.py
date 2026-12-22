@@ -77,7 +77,7 @@ def test_a_finished_book_is_shown_as_in_the_inbox(tmp_path):
 def test_dashboard_shows_the_live_state(tmp_path):
     st, _good, _ = two_books(tmp_path)
     st.close()
-    c = TestClient(create_app(tmp_path / "s.db", tmp_path / "config.yaml", missing=lambda s, r: None))
+    c = TestClient(create_app(tmp_path / "s.db", tmp_path / "config.yaml"))
     page = c.get("/dashboard").text
     assert "Current run" in page and "Good Book" in page and "Bad Book" in page and "6.30" in page
     assert "solid" in page and "weak prose" in page
