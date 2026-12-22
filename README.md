@@ -43,6 +43,8 @@ to change).
 | `novel-review serve --exit-with-parent` | Same as `serve`, but stops when its standard input closes. The desktop app uses this. |
 | `novel-review status` | Prints the latest run, novels per state and the inbox size. |
 | `novel-review discover --category fantasy` | Lists candidates with rating and the stage 1 verdict. No AI, no download. |
+| `novel-review progress [--every SECONDS]` | The latest run as it is now: books, scores and download progress. |
+| `novel-review labels [--add]` | Lists genres and tags that no category covers; `--add` adds them to the config. |
 | `novel-review add URL` | Queues any lncrawl-supported novel URL. |
 | `novel-review review URL --category fantasy` | Runs stages 1 to 5 on a queued URL. |
 | `novel-review import-library DIR` | Registers EPUBs you already have, so they count as duplicates. They take the config's language: use `--config config.ru.yaml` for Russian books. |

@@ -60,9 +60,14 @@ skipped. novel-review does not try to get past them.
 A book the AI accepts that has no free copy anywhere, usually a paid author.today work, goes to the **Manual list**, with its
 link, score, a summary and why no file was found. It is not searched for again.
 
-A Russian run balances these against the books it can download: in each category, up to as many books go to the
-manual list as the category's quota, and they do not use up the quota for downloaded books. The run summary
-says how many books went to the list.
+A Russian run balances these against the books it can download: they do not use up the quota for downloaded
+books, and in each category the manual list has a cap of its own, the same size as the quota. Once it is full the
+run passes over author.today's paid books, and over a free site that has had no copy that many times and more often
+than it gave a file. A free site can go a little over the cap with downloads that were already running. The run
+summary says how many books went to the list.
+
+If author.today cannot be asked whether a work is free (blocked, rate limited or down) and no other copy is found,
+the book does not go to the list: it is recorded as an error and a later run tries again.
 
 To finish a book on the list:
 

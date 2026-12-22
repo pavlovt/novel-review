@@ -62,7 +62,9 @@ shelf called "Cultivation favourites".
 ## Read and discarded
 
 **Already read** moves the file to `<lang>/_read/`. **Discard** and **Reject…** move it to `<lang>/_discarded/`.
-Nothing is deleted, so a mistake can be undone:
+All three delete the book's shelf copies; a copy that cannot be deleted (open in a reader) is reported and stays on
+its shelf until you [remove it](web-ui.md#shelves). The book's own file is never deleted by these, so a mistake
+can be undone:
 
 - **Undo** on a discarded book, and **Back to inbox** on a read one, move it back to its batch's inbox folder.
 - **Delete discarded files...** on the Inbox screen deletes the files in `_discarded` after a confirmation. It

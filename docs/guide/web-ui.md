@@ -78,6 +78,9 @@ Your own shelves, each a folder in the library. Create one with a name and a lan
 renamed too), or delete it when it is empty. Each book on a shelf has **Move** to another shelf of its language,
 **Remove** (deletes the shelf copy while keeping the book in its batch), and **Already read**.
 
+A copy that could not be deleted when you marked its book read or discarded it (on Windows, usually because an
+e-reader had it open) stays listed, marked **Leftover copy**. Close the file and press **Remove**.
+
 ## Batches
 
 All batches (newest first, including empty ones), with a language filter (`All`, `English`, `Russian`).

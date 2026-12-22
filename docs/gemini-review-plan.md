@@ -59,8 +59,8 @@ not commit. After each stage: full test suite, `ruff check`, read the diff, comm
   ends the run as `stopped`, not `failed`.
 - B: b27b0f6. A shelf copy that cannot be removed keeps its shelf row and is reported after the
   book's state is saved. Also: no half-made file after a failed copy or move, shelf rename updates
-  resolved paths, import changes the batch only after the move worked. Known side effect: rejecting
-  a book while a shelf copy is stuck saves the rejection but does not open its chat.
+  resolved paths, import changes the batch only after the move worked. The side effect it left
+  (no chat after rejecting with a stuck copy) was fixed in 481fddc.
 - C: 2f3c20f.
 - D: see the commits after C.
 
