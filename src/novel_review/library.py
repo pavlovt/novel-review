@@ -3,12 +3,14 @@ A library: no CLI or HTTP code. Files are never overwritten: shelving copies a b
 batch folder in `_inbox/<batch>/` into `<lang>/<shelf>/`, leaving the batch copy in place;
 `remove_from_shelf`, `discard`, and `mark_read` clean up shelf copies safely (never deleting
 a book's sole remaining file). The only other deletions are `delete_discarded`, removing an
-emptied shelf folder, and `sweep_tmp` for downloads' leftover temp folders.
+emptied shelf folder, `sweep_tmp` for downloads' leftover temp folders, and undoing the half-made
+file of a copy or move that failed.
 
 Layout: <library_dir>/<language>/_inbox/<batch folder>/ holds the books of one run (a batch);
 <language>/_read, <language>/_discarded and <language>/<shelf> are flat. Each language has its own."""
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -310,8 +312,26 @@ def _move_path(src_path: str | Path, title: str, dest_dir: Path) -> Path:
     if src.parent.resolve() == dest_dir.resolve():
         return src
     target = _unique(dest_dir, src.name)
-    shutil.move(str(src), str(target))
+    _move_file(src, target)
     return target
+
+
+def _move_file(src: Path, target: Path) -> None:
+    """Move `src` to the new name `target`, or fail leaving `src` alone. When the rename is refused
+    (on Windows: the file is open), shutil.move copies and then fails to delete the source; that
+    copy is removed again, else it would sit on disk unknown to the database."""
+    try:
+        shutil.move(str(src), str(target))
+    except OSError:
+        _discard_partial(src, target)
+        raise
+
+
+def _discard_partial(src: Path, target: Path) -> None:
+    """Best effort: drop `target` after a failed copy or move, only while `src` is still there."""
+    if src.is_file():
+        with contextlib.suppress(OSError):
+            target.unlink(missing_ok=True)
 
 
 def _move(state: State, novel: dict, dest_dir: Path) -> Path:
@@ -325,12 +345,21 @@ def _copy(novel: dict, dest_dir: Path) -> Path:
     if not novel["file_path"] or not src.is_file():
         raise LibraryError(f"EPUB file of '{novel['title']}' not found: {src}")
     target = _unique(dest_dir, src.name)
-    shutil.copy2(str(src), str(target))
+    try:
+        shutil.copy2(str(src), str(target))
+    except OSError:
+        _discard_partial(src, target)
+        raise
     return target
 
 
 def _unlink_shelf_copy(cfg: Config, path: str | Path, *, keep: Path | None = None, cfgs=()) -> None:
-    """Remove a shelf copy inside a configured library directory (never touching `keep`)."""
+    """Remove a shelf copy inside a configured library directory (never touching `keep`).
+    A copy that is already gone is not an error, wherever it was."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return
     resolved = check_library_epub(cfg, path, cfgs=cfgs)
     if keep is not None and resolved == keep.resolve():
         return
@@ -339,11 +368,27 @@ def _unlink_shelf_copy(cfg: Config, path: str | Path, *, keep: Path | None = Non
 
 
 def _cleanup_shelf_copies(state: State, cfg: Config, nid: int, *, keep: Path | None = None,
-                          cfgs=()) -> None:
-    """Unlink every shelf copy recorded for `nid` (except `keep`) and clear novel_shelves rows."""
+                          cfgs=()) -> list[str]:
+    """Unlink every shelf copy recorded for `nid` (except `keep`). A copy that cannot be removed
+    does not stop the others and keeps its novel_shelves row, so the Shelves page still shows it
+    and Remove can be tried again. Returns one message per such copy."""
+    stuck = []
     for entry in state.novel_shelves(novel_id=nid):
-        _unlink_shelf_copy(cfg, entry["file_path"], keep=keep, cfgs=cfgs)
-    state.clear_novel_shelves(nid)
+        try:
+            _unlink_shelf_copy(cfg, entry["file_path"], keep=keep, cfgs=cfgs)
+        except (LibraryError, OSError) as e:
+            stuck.append(f"{entry['file_path']} ({e})")
+        else:
+            state.remove_novel_shelf(nid, entry["shelf_id"])
+    return stuck
+
+
+def _raise_stuck(novel: dict, done: str, stuck: list[str]) -> None:
+    """Report leftover shelf copies, once the database already says what happened to the book."""
+    if stuck:
+        raise LibraryError(f"'{novel['title']}' is {done}, but these shelf copies could not be "
+                           f"removed (still listed under Shelves; remove them there): "
+                           + "; ".join(stuck))
 
 
 def _filename(novel: dict) -> str:
@@ -367,12 +412,12 @@ def add_to_inbox(state: State, cfg: Config, nid: int, epub_path: str | Path, *, 
         if batch["language"] != lang:
             raise LibraryError(f"batch '{batch['folder']}' is for {batch['language']} books, "
                                f"this book is {lang}")
-        state.set_novel_batch(nid, batch["id"])
-        novel["batch_id"] = batch["id"]
     else:
         batch = _batch_of(state, novel, lang)
     target = _unique(inbox_dir(cfg, lang, batch["folder"]), _filename(novel))
-    shutil.move(str(src), str(target))
+    _move_file(src, target)
+    if batch_id is not None:
+        state.set_novel_batch(nid, batch["id"])
     state.set_state(nid, "inbox", file_path=str(target))
     return target
 
@@ -403,13 +448,22 @@ def accept(state: State, cfg: Config, nid: int, shelf_id: int, *, cfgs=()) -> Pa
     return target
 
 
-def discard(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
-    novel = _book(state, nid)
+def _discard(state: State, cfg: Config, novel: dict, *, cfgs=()) -> tuple[Path, list[str]]:
+    """Discard the book; returns its new path and the shelf copies that stayed behind."""
+    nid = novel["id"]
     target = _move(state, novel, discarded_dir(cfg, book_language(state, novel, cfgs or (cfg,))))
-    _cleanup_shelf_copies(state, cfg, nid, keep=target, cfgs=cfgs)
+    # the file has moved: record that before touching the shelf copies, which may fail
     state.set_state(nid, "discarded", file_path=str(target))
     state.clear_shelf_id(nid)
     state.add_decision(nid, "discard", None, _latest_total(state, nid))
+    return target, _cleanup_shelf_copies(state, cfg, nid, keep=target, cfgs=cfgs)
+
+
+def discard(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
+    """Raises LibraryError, with the book already discarded, if a shelf copy stayed behind."""
+    novel = _book(state, nid)
+    target, stuck = _discard(state, cfg, novel, cfgs=cfgs)
+    _raise_stuck(novel, "discarded", stuck)
     return target
 
 
@@ -417,10 +471,13 @@ def reject(state: State, cfg: Config, nid: int, tags: list[str], note: str,
            category: str | None = None, *, cfgs=()) -> int:
     """Discard a downloaded book and record why. Returns the id of the rejection (the chat that
     follows hangs on it)."""
-    discard(state, cfg, nid, cfgs=cfgs)
+    novel = _book(state, nid)
+    _, stuck = _discard(state, cfg, novel, cfgs=cfgs)
     reason = "; ".join([*tags, note.strip()] if note.strip() else tags) or "rejected by you"
     state.set_state(nid, "discarded", reason=reason)
-    return state.add_rejection(nid, category, tags, note.strip())
+    rid = state.add_rejection(nid, category, tags, note.strip())
+    _raise_stuck(novel, "rejected", stuck)
+    return rid
 
 
 def _own_batch_dir(state: State, cfg: Config, novel: dict, *, cfgs=()) -> Path:
@@ -445,10 +502,11 @@ def mark_read(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
     if novel["state"] not in ("inbox", "shelved"):
         raise LibraryError("only books in the inbox or on a shelf can be marked as read")
     target = _move(state, novel, read_dir(cfg, book_language(state, novel, cfgs or (cfg,))))
-    _cleanup_shelf_copies(state, cfg, nid, keep=target, cfgs=cfgs)
     state.set_state(nid, "read", file_path=str(target))
     state.clear_shelf_id(nid)
     state.add_decision(nid, "read", None, _latest_total(state, nid))
+    _raise_stuck(novel, "marked as read",
+                 _cleanup_shelf_copies(state, cfg, nid, keep=target, cfgs=cfgs))
     return target
 
 
@@ -512,7 +570,8 @@ def rename_shelf(state: State, cfg: Config, shelf_id: int, new_name: str) -> Non
     new_name = _valid_shelf_name(state, new_name, ignore_id=shelf_id)
     base = _root(cfg) / shelf["language"]
     old, new = base / shelf["name"], base / new_name
-    if new.exists() and old.resolve() != new.resolve():
+    old_resolved = old.resolve()   # stored paths may be resolved (import-library) or not
+    if new.exists() and old_resolved != new.resolve():
         raise LibraryError(f"folder '{new}' already exists")
     if old.is_dir():
         old.rename(new)
@@ -520,11 +579,11 @@ def rename_shelf(state: State, cfg: Config, shelf_id: int, new_name: str) -> Non
         new.mkdir(parents=True, exist_ok=True)
     for row in state.novel_shelves(shelf_id=shelf_id):
         fp = row["file_path"]
-        if fp and Path(fp).parent == old:
+        if fp and Path(fp).parent.resolve() == old_resolved:
             state.set_novel_shelf_path(row["novel_id"], shelf_id, str(new / Path(fp).name))
     for novel in state.all_novels("shelved"):
         fp = novel["file_path"]
-        if novel["shelf_id"] == shelf_id and fp and Path(fp).parent == old:
+        if novel["shelf_id"] == shelf_id and fp and Path(fp).parent.resolve() == old_resolved:
             state.set_file_path(novel["id"], str(new / Path(fp).name))
     state.rename_shelf(shelf_id, new_name)
 
@@ -580,7 +639,8 @@ def move_book(state: State, cfg: Config, nid: int, shelf_id: int, *,
 
 def remove_from_shelf(state: State, cfg: Config, nid: int, shelf_id: int, *, cfgs=()) -> None:
     """Remove a book from one shelf. Deletes the shelf copy when another copy exists (inbox or
-    another shelf); for a legacy single-copy shelved book, moves it back to its batch inbox."""
+    another shelf) or the book was discarded and its file deleted (a leftover copy); for a legacy
+    single-copy shelved book, moves it back to its batch inbox."""
     novel = _book(state, nid)
     entry = state.get_novel_shelf(nid, shelf_id)
     if entry is None:
@@ -591,7 +651,8 @@ def remove_from_shelf(state: State, cfg: Config, nid: int, shelf_id: int, *, cfg
         and Path(novel["file_path"]).is_file()
         and Path(novel["file_path"]).resolve() != Path(entry["file_path"]).resolve()
     )
-    if has_other_file or others:
+    leftover = novel["state"] == "discarded" and not novel["file_path"]
+    if has_other_file or others or leftover:
         _unlink_shelf_copy(
             cfg, entry["file_path"],
             keep=Path(novel["file_path"]) if has_other_file else None,

@@ -1,3 +1,5 @@
+import os
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -293,3 +295,143 @@ def test_read_zip_member_rejects_lying_header(tmp_path):
 
     with pytest.raises(LibraryError, match="exceeds"):
         lib._read_zip_member(LyingZip(), "OEBPS/c.opf", 8)
+
+
+def jam_unlink(monkeypatch, stuck: Path):
+    """Make deleting `stuck` fail the way an e-reader holding it open does on Windows."""
+    real = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        if self.resolve() == stuck.resolve():
+            raise PermissionError(f"in use: {self}")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+def on_two_shelves(state, cfg, tmp_path):
+    nid, f = novel(state, tmp_path)
+    lib.add_to_inbox(state, cfg, nid, f)
+    a = lib.create_shelf(state, cfg, "Alpha")   # cleaned up first: shelves are listed by name
+    b = lib.create_shelf(state, cfg, "Beta")
+    return nid, a, lib.accept(state, cfg, nid, a), lib.accept(state, cfg, nid, b)
+
+
+@pytest.mark.parametrize("op, new_state", [("mark_read", "read"), ("discard", "discarded")])
+def test_stuck_shelf_copy_does_not_block_the_state_change(state, cfg, tmp_path, monkeypatch, op, new_state):
+    nid, sid, stuck, _ = on_two_shelves(state, cfg, tmp_path)
+    jam_unlink(monkeypatch, stuck)
+    with pytest.raises(LibraryError, match="could not be removed") as e:
+        getattr(lib, op)(state, cfg, nid)
+    assert str(stuck) in str(e.value)
+    n = state.get_novel(nid)
+    assert n["state"] == new_state and Path(n["file_path"]).is_file()
+    assert state.decisions(nid)[-1]["decision"] == ("read" if op == "mark_read" else "discard")
+    # the leftover keeps its row, so the Shelves page still lists it
+    assert stuck.is_file()
+    assert [r["shelf_id"] for r in state.novel_shelves(novel_id=nid)] == [sid]
+    monkeypatch.undo()                          # closed in the reader: Remove now works
+    lib.remove_from_shelf(state, cfg, nid, sid)
+    assert not stuck.exists() and state.novel_shelves(novel_id=nid) == []
+    assert state.get_novel(nid)["state"] == new_state and Path(n["file_path"]).is_file()
+
+
+def test_other_shelf_copies_are_removed_when_one_is_stuck(state, cfg, tmp_path, monkeypatch):
+    nid, _, stuck, other = on_two_shelves(state, cfg, tmp_path)
+    jam_unlink(monkeypatch, stuck)
+    with pytest.raises(LibraryError):
+        lib.mark_read(state, cfg, nid)
+    assert stuck.is_file() and not other.exists()
+
+
+def test_reject_is_recorded_when_a_shelf_copy_is_stuck(state, cfg, tmp_path, monkeypatch):
+    nid, _, stuck, _ = on_two_shelves(state, cfg, tmp_path)
+    jam_unlink(monkeypatch, stuck)
+    with pytest.raises(LibraryError, match="could not be removed"):
+        lib.reject(state, cfg, nid, ["boring"], "")
+    n = state.get_novel(nid)
+    assert (n["state"], n["reason"]) == ("discarded", "boring")
+    assert state.db.execute("SELECT COUNT(*) FROM rejections WHERE novel_id=?", (nid,)).fetchone()[0] == 1
+
+
+def test_removing_a_leftover_copy_does_not_bring_back_a_deleted_book(state, cfg, tmp_path, monkeypatch):
+    nid, sid, stuck, _ = on_two_shelves(state, cfg, tmp_path)
+    jam_unlink(monkeypatch, stuck)
+    with pytest.raises(LibraryError):
+        lib.discard(state, cfg, nid)
+    monkeypatch.undo()
+    lib.delete_discarded(state, cfg)
+    lib.remove_from_shelf(state, cfg, nid, sid)
+    assert not stuck.exists() and state.novel_shelves(novel_id=nid) == []
+    assert state.get_novel(nid)["state"] == "discarded"
+
+
+def test_row_of_a_copy_that_is_already_gone_is_dropped(state, cfg, tmp_path):
+    nid, f = novel(state, tmp_path)
+    lib.add_to_inbox(state, cfg, nid, f)
+    sid = lib.create_shelf(state, cfg, "Alpha")
+    state.add_novel_shelf(nid, sid, str(tmp_path / "elsewhere" / "gone.epub"))   # outside the library
+    lib.mark_read(state, cfg, nid)
+    assert state.get_novel(nid)["state"] == "read" and state.novel_shelves(novel_id=nid) == []
+
+
+def test_move_that_cannot_delete_the_source_leaves_no_second_file(state, cfg, tmp_path, monkeypatch):
+    """shutil.move falls back to copy + delete when rename fails (a file open on Windows)."""
+    nid, f = novel(state, tmp_path)
+    inbox_path = lib.add_to_inbox(state, cfg, nid, f)
+
+    def refuse(real):
+        def fn(path, *args, **kwargs):
+            if Path(path) == inbox_path:
+                raise PermissionError(f"in use: {path}")
+            return real(path, *args, **kwargs)
+        return fn
+
+    monkeypatch.setattr(os, "rename", refuse(os.rename))
+    monkeypatch.setattr(os, "unlink", refuse(os.unlink))
+    with pytest.raises(PermissionError):
+        lib.mark_read(state, cfg, nid)
+    assert inbox_path.is_file() and list(lib.read_dir(cfg).iterdir()) == []
+    n = state.get_novel(nid)
+    assert (n["state"], n["file_path"]) == ("inbox", str(inbox_path))
+
+
+def test_accept_leaves_no_half_copy(state, cfg, tmp_path, monkeypatch):
+    nid, f = novel(state, tmp_path)
+    lib.add_to_inbox(state, cfg, nid, f)
+    sid = lib.create_shelf(state, cfg, "Alpha")
+
+    def disk_full(src, dst, **kwargs):
+        Path(dst).write_bytes(b"half")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copy2", disk_full)
+    with pytest.raises(OSError, match="disk full"):
+        lib.accept(state, cfg, nid, sid)
+    assert list(lib.shelf_dir(cfg, "Alpha").iterdir()) == [] and state.novel_shelves(novel_id=nid) == []
+
+
+def test_add_to_inbox_keeps_the_batch_when_the_move_fails(state, cfg, tmp_path, monkeypatch):
+    nid, f = novel(state, tmp_path)
+    bid = lib.create_batch(state, cfg, "mine")
+
+    def fail(*args, **kwargs):
+        raise OSError("no")
+
+    monkeypatch.setattr(shutil, "move", fail)
+    with pytest.raises(OSError):
+        lib.add_to_inbox(state, cfg, nid, f, batch_id=bid)
+    assert state.get_novel(nid)["batch_id"] is None
+
+
+def test_rename_shelf_updates_resolved_paths(state, cfg, tmp_path, monkeypatch):
+    """import-library stores resolved paths; library_dir in config.yaml may be relative."""
+    monkeypatch.chdir(tmp_path)
+    cfg.download.library_dir = "lib"
+    sid = lib.create_shelf(state, cfg, "One")
+    make_epub(tmp_path / "lib" / "en" / "One" / "a.epub")
+    assert lib.import_library(state, cfg, tmp_path / "lib") == (1, 0)
+    lib.rename_shelf(state, cfg, sid, "Two")
+    nid = state.all_novels()[0]["id"]
+    assert Path(state.get_novel(nid)["file_path"]).is_file()
+    assert Path(state.novel_shelves(novel_id=nid)[0]["file_path"]).is_file()
