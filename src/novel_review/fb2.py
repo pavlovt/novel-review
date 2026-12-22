@@ -475,7 +475,7 @@ def build_epub(
         display_title = ch_title.strip() if ch_title and ch_title.strip() else f"Глава {idx}"
         safe_ch_title = xml_escape(display_title)
         body_xhtml = _text_to_xhtml(ch_body, xhtml)
-        xhtml = (
+        doc = (
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<!DOCTYPE html>\n'
             f'<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{safe_lang}" lang="{safe_lang}">\n'
@@ -483,7 +483,7 @@ def build_epub(
             '<link rel="stylesheet" type="text/css" href="style.css"/></head>\n'
             f'<body>\n<h2>{safe_ch_title}</h2>\n{body_xhtml}\n</body></html>\n'
         )
-        chapter_files.append((f"OEBPS/{fname}", xhtml.encode("utf-8")))
+        chapter_files.append((f"OEBPS/{fname}", doc.encode("utf-8")))
         manifest_items.append(f'<item id="{cid}" href="{fname}" media-type="application/xhtml+xml"/>')
         spine_items.append(f'<itemref idref="{cid}"/>')
         ncx_points.append(

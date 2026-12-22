@@ -59,6 +59,14 @@ def test_scraped_chapter_markup_is_escaped_and_well_formed(tmp_path):
     assert [e.text for e in root2.iter(f"{XHTML}p")] == ["Он набрал <p> и <pre>", "A & B"]
 
 
+def test_every_chapter_of_a_book_is_escaped_not_only_the_first(tmp_path):
+    body = "Tom & Jerry.\n\n1 < 2 <b>bold?</b>"
+    p = fb2.build_epub("T", "A", [("One", body), ("Two", body), ("Three", body)], tmp_path / "b.epub")
+    for n in (1, 2, 3):
+        root = etree.fromstring(_chapter_xml(p, n))
+        assert [e.text for e in root.iter(f"{XHTML}p")] == ["Tom & Jerry.", "1 < 2 <b>bold?</b>"]
+
+
 def test_fb2_conversion_still_writes_its_own_markup(tmp_path):
     p = rs._save_direct_bytes("fb2", SAMPLE_FB2, tmp_path / "f.epub")
     raw = _chapter_xml(p, 2)
