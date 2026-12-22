@@ -6,11 +6,12 @@ import threading
 import time
 from types import SimpleNamespace
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
 
 from novel_review import progress, runner
-from novel_review.ai_review import ScreenResult, Verdict
+from novel_review.ai_review import AIFatal, ScreenResult, Verdict
 from novel_review.config import Site, load_config
 from novel_review.dedup import normalize_url
 from novel_review.filters import Candidate
@@ -245,6 +246,121 @@ def test_run_stop_while_paused(tmp_path):
         r = st.get_run(ctrl.run_id)
         assert r["status"] == "stopped"
         assert "stopped by user" in r["summary"]
+
+
+class _FatalRun:
+    """A run on a thread: the first book's download blocks until `release`, the second book's
+    review raises AIFatal, so the run ends up waiting for that download."""
+
+    def __init__(self, tmp_path):
+        self.db = tmp_path / "s.db"
+        self.lock = tmp_path / "run.lock"
+        self.lib = tmp_path / "lib"
+        self.ctrl = runner.RunControl(language="en")
+        self.dl_started = threading.Event()
+        self.release = threading.Event()
+        self.result: dict = {}
+        self._cfg = _make_cfg(tmp_path)
+        self._thread = threading.Thread(target=self._work, daemon=True)
+
+    def _work(self):
+        books = [_cand("Dragon Throne Saga", rating=9.5), _cand("Orbital Salvage Crew", rating=9.4)]
+        run = self
+
+        class Reviewer:
+            def screen(self, title, synopsis, category):
+                return ScreenResult(fits_category=True, reason="fits")
+
+            def review(self, title, category, chapters, defer=False):
+                if title == "Dragon Throne Saga":
+                    return Verdict("accept", 8.0, "fake", "solid")
+                assert run.dl_started.wait(timeout=5.0)
+                raise AIFatal("the API key was rejected")
+
+        def discover(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None):
+            return books if start_page == 1 else []
+
+        def sample(url, first=3, last=1):
+            return None, [SimpleNamespace(text=good(0)), SimpleNamespace(text=good(1))]
+
+        def download(url, out_dir, rate_limit=None):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            f = out_dir / "book.epub"
+            f.write_bytes(b"epub")
+            self.dl_started.set()
+            self.release.wait(timeout=10.0)
+            return f
+
+        try:
+            with State(self.db) as st:
+                self.result["summary"] = runner.run(
+                    st, self._cfg, {"fantasy": 2}, Reviewer(),
+                    discover_fn=discover, sample_fn=sample, download_fn=download,
+                    hcfg=HEUR, lock_path=self.lock, control=self.ctrl,
+                )
+        except BaseException as e:  # noqa: BLE001 - the test looks at it
+            self.result["raised"] = e
+
+    def start_and_wait_for_wind_down(self):
+        self._thread.start()
+        assert _wait_until(lambda: self.ctrl.snapshot()["activity"].startswith(
+            "Waiting for remaining downloads"))
+
+    def join(self):
+        self._thread.join(timeout=5.0)
+        assert not self._thread.is_alive()
+
+    def row(self):
+        with State(self.db) as st:
+            return st.get_run(self.ctrl.run_id)
+
+    def tmp_dirs(self):
+        return list(self.lib.rglob(".tmp-*"))
+
+
+@pytest.mark.parametrize("pause_first", [False, True])
+def test_run_stop_while_winding_down_after_fatal_ai_error(tmp_path, pause_first):
+    run = _FatalRun(tmp_path)
+    try:
+        run.start_and_wait_for_wind_down()
+        assert run.tmp_dirs()   # the download is under way
+        if pause_first:
+            assert run.ctrl.pause()
+            assert _wait_until(lambda: run.row()["status"] == "paused")
+        assert run.ctrl.stop()
+        run.join()   # the download is still blocked: a stop does not wait for it
+    finally:
+        run.release.set()
+
+    assert "raised" not in run.result
+    r = run.row()
+    assert r["status"] == "stopped" and r["finished"]
+    assert "the API key was rejected" in r["summary"]
+    assert r["summary"].endswith("stopped by user")
+    assert run.result["summary"].downloaded == []
+    assert runner.get_control(run.ctrl.run_id) is None
+    assert not run.lock.exists()
+    assert _wait_until(lambda: not run.tmp_dirs())   # the worker removes what it still had open
+
+
+def test_run_pause_and_resume_while_winding_down_after_fatal_ai_error(tmp_path):
+    run = _FatalRun(tmp_path)
+    try:
+        run.start_and_wait_for_wind_down()
+        assert run.ctrl.pause()
+        assert _wait_until(lambda: run.row()["status"] == "paused")
+        assert run.ctrl.resume()
+        assert _wait_until(lambda: run.row()["status"] == "running")
+    finally:
+        run.release.set()
+    run.join()
+
+    assert "raised" not in run.result
+    assert run.result["summary"].downloaded == ["Dragon Throne Saga"]
+    r = run.row()
+    assert r["status"] == "failed" and r["finished"]
+    assert "the API key was rejected" in r["summary"] and "stopped by user" not in r["summary"]
+    assert not run.lock.exists() and not run.tmp_dirs()
 
 
 def test_run_control_tracks_live_stage_and_downloads(tmp_path):

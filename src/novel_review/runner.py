@@ -289,8 +289,8 @@ class RunSummary:
                 top = ", ".join(f"{r} x{n}" for r, n in self.rejections[cat].most_common(3))
                 line += f" (main rejection reasons: {top})"
             if self.pending.get(cat):
-                line += (f" ({self.pending[cat]} waiting for the second-opinion batch; top up once "
-                         "it has finished)")
+                line += (f" ({self.pending[cat]} waiting for the second-opinion batch; start a new "
+                         "run once it has finished)")
             lines.append(line)
         if self.manual:
             lines.append(f"{len(self.manual)} accepted but no free copy found: they are on the manual "
@@ -1044,6 +1044,30 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         skipped[0] += done
         return done
 
+    def drop_downloads() -> None:
+        """Give up the downloads that are not filed: nothing new starts, no temp folder stays."""
+        aborted.set()
+        for ex in executors.values():
+            ex.shutdown(wait=False, cancel_futures=True)
+        for nid, _, _, tmp in list(inflight.values()):
+            ctrl.mark_download_finished(nid)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def finish_stopped() -> RunSummary:
+        """The user pressed Stop: file what has arrived, drop the rest, close the run."""
+        harvest()   # before `aborted` is set: from then on a worker deletes the file it just fetched
+        drop_downloads()
+        sm.quotas = state.quota_status(run_id)
+        sm.usage = getattr(reviewer, "usage_text", lambda: "")()
+        summary = sm.text()
+        summary = (summary + "\nstopped by user") if summary else "stopped by user"
+        state.finish_run(run_id, "stopped", summary)
+        return sm
+
+    def finish_failed(e: BaseException) -> None:
+        drop_downloads()
+        state.finish_run(run_id, "failed", f"error: {e!r}")
+
     fatal = False
     try:
         collect_batches()
@@ -1173,31 +1197,21 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         submit_batches()
         checkpoint()
     except RunStopped:
-        aborted.set()
-        harvest(wait=False)
-        for ex in executors.values():
-            ex.shutdown(wait=False, cancel_futures=True)
-        for nid, _, _, tmp in list(inflight.values()):
-            ctrl.mark_download_finished(nid)
-            shutil.rmtree(tmp, ignore_errors=True)
-        sm.quotas = state.quota_status(run_id)
-        sm.usage = getattr(reviewer, "usage_text", lambda: "")()
-        summary = sm.text()
-        summary = (summary + "\nstopped by user") if summary else "stopped by user"
-        state.finish_run(run_id, "stopped", summary)
-        return sm
+        return finish_stopped()
     except AIFatal as e:  # no AI call can succeed: stop instead of failing on every novel
         fatal = True
         sm.errors.append(f"run stopped: {e}")
-        harvest(wait=True)   # books already on their way are still worth filing
+        try:   # the handlers beside this one do not cover what is raised in here
+            harvest(wait=True)   # books already on their way are still worth filing
+            if ctrl.is_stopped():
+                raise RunStopped()
+        except RunStopped:
+            return finish_stopped()
+        except BaseException as e2:
+            finish_failed(e2)
+            raise
     except BaseException as e:
-        aborted.set()
-        for ex in executors.values():
-            ex.shutdown(wait=False, cancel_futures=True)
-        for nid, _, _, tmp in list(inflight.values()):   # downloads never filed leave no half-written folder
-            ctrl.mark_download_finished(nid)
-            shutil.rmtree(tmp, ignore_errors=True)
-        state.finish_run(run_id, "failed", f"error: {e!r}")
+        finish_failed(e)
         raise
     for ex in executors.values():
         ex.shutdown()
