@@ -29,6 +29,7 @@ desktop = ["pyinstaller"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]   # the tests import each other as `tests.x`, also under a bare `pytest`
 
 [tool.ruff]
 line-length = 100
