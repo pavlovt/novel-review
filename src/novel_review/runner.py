@@ -673,6 +673,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     memos: dict[str, discovery.Memo] = {}   # per site: pages fetched so far and the pacing clock, for the whole run
     ru_manual_mode = getattr(cfg, "language", "en") == "ru"
     manual_by_cat: Counter = Counter()
+    manual_by_host: Counter = Counter()   # no free copy, per site, in this run ...
+    files_by_host: Counter = Counter()    # ... against the files the site did deliver
 
     def checkpoint() -> None:
         ctrl.checkpoint(state, run_id, on_pause_wait=lambda: harvest(wait=False))
@@ -685,19 +687,54 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
 
     paid_hosts_set = {host_of(h) for h in PAID_HOSTS if is_paid_host(host_of(h))}
 
-    def manual_slots_full(cat: str) -> bool:
-        if not ru_manual_mode:
-            return False
+    def manual_slots_full(cat: str, nid: int | None = None) -> bool:
+        """Manual books of `cat`, with the paid ones still on their way, fill its cap. A held book
+        counts only those held before it, never itself."""
         harvest()
         _, wanted = state.quota_status(run_id)[cat]
         inflight_paid = sum(1 for v in inflight.values()
-                            if v[1] == cat and is_paid_host(host_of(v[2]["url"])))
-        waiting_paid = sum(1 for hcat, _, hid in held
+                            if v[1] == cat and may_go_manual(host_of(v[2]["url"]), cat))
+        ids = [h[2] for h in held]
+        ahead = held[:ids.index(nid)] if nid in ids else held
+        waiting_paid = sum(1 for hcat, _, hid in ahead
                            if hcat == cat
                            and (r := state.get_novel(hid)) is not None
                            and r["state"] == "approved"
                            and is_paid_host(host_of(r["url"])))
         return manual_by_cat[cat] + inflight_paid + waiting_paid >= wanted
+
+    def cap_reached(cat: str) -> bool:
+        """The manual list really has its share of `cat`, whatever is still downloading."""
+        return manual_by_cat[cat] >= state.quota_status(run_id)[cat][1]
+
+    def may_go_manual(host: str, cat: str) -> bool:
+        """Sites the manual cap of `cat` holds back: the paid ones, and a free one that had no copy
+        more often than it gave a file, a quota's worth of times (running downloads included)."""
+        if is_paid_host(host):
+            return True
+        missed = manual_by_host[host]
+        if missed <= files_by_host[host]:
+            return False
+        running = sum(1 for v in inflight.values() if host_of(v[2]["url"]) == host)
+        return missed + running >= state.quota_status(run_id)[cat][1]
+
+    def manual_room(cat: str, url: str, nid: int | None = None) -> bool:
+        """False when the book at `url` must be passed over because `cat`'s manual cap is full. A
+        cap that is full only on paper (a paid download may still arrive as a file) is waited out,
+        so that no candidate is dropped for good on a guess."""
+        if not ru_manual_mode:
+            return True
+        harvest()
+        if not may_go_manual(host_of(url), cat):
+            return True
+        while manual_slots_full(cat, nid):
+            running = [f for f, v in inflight.items()
+                       if v[1] == cat and may_go_manual(host_of(v[2]["url"]), cat)]
+            if cap_reached(cat) or not running:
+                return False
+            checkpoint()
+            wait_futures(running, timeout=0.25, return_when=FIRST_COMPLETED)
+        return True
 
     def site_full(row: dict) -> bool:
         """Too many chapters already wait on this book's site. A book is always allowed on an idle
@@ -824,6 +861,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 # Russian runs match manual books with automatically downloaded books: a manual
                 # book counts toward this category's manual cap, not toward the download quota.
                 manual_by_cat[cat] += 1
+                manual_by_host[host_of(row["url"])] += 1
             else:
                 state.add_to_quota(run_id, cat)
             sm.manual.append(row["title"])
@@ -835,6 +873,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             err(nid, "download", e)
             return
         state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
+        files_by_host[host_of(row["url"])] += 1
         state.add_to_quota(run_id, cat)
         sm.downloaded.append(row["title"])
 
@@ -901,8 +940,6 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             return
         if row["state"] == "approved":
             if not row["file_path"] and not state.get_stage(nid, "manual") and not _error_exhausted(state, nid):
-                if is_paid_host(host_of(row["url"])) and manual_slots_full(cat):
-                    return
                 if site_full(row):
                     hold(row, cat, c)
                 else:
@@ -918,8 +955,6 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         cands = matching_categories(Candidate.from_row(row), cfg)
         if cands and cat not in cands:
             return  # belongs to another category; considered when that one is processed
-        if is_paid_host(host_of(row["url"])) and manual_slots_full(cat):
-            return
         if site_full(row):
             hold(row, cat, c)   # not reviewed yet: a slow site must not fill the whole quota
             return
@@ -1003,8 +1038,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 if hcat != cat:
                     continue
                 r = state.get_novel(hid)
-                if (r is None or not needs(hcat)
-                        or (is_paid_host(host_of(r["url"])) and manual_slots_full(hcat))):
+                if r is None or not manual_room(hcat, r["url"], hid) or not needs(hcat):
                     held.remove(item)
                     progressed = True
                     continue
@@ -1083,8 +1117,10 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                         and cat in matching_categories(Candidate.from_row(r), cfg)):
                     if not wait_for_capacity(cat):
                         break
-                    if is_paid_host(host_of(r["url"])) and manual_slots_full(cat):
+                    if not manual_room(cat, r["url"], r["id"]):
                         continue
+                    if not wait_for_capacity(cat):   # the wait above may have filled the quota
+                        break
                     if site_full(r):
                         hold(r, cat)
                     else:
@@ -1114,7 +1150,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                     checkpoint()
                     if not site.adapter or (only is not None and host_of(host) not in only):
                         continue
-                    if is_paid_host(host_of(host)) and manual_slots_full(cat):
+                    if not manual_room(cat, host):
                         continue
                     ctrl.set_activity(f"Discovering {cat} on {host} (page {page})\u2026",
                                       category=cat)
@@ -1159,8 +1195,10 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                     checkpoint()
                     if not wait_for_capacity(cat):
                         break
-                    if is_paid_host(host_of(c.url)) and manual_slots_full(cat):
+                    if not manual_room(cat, c.url, nid):
                         continue
+                    if not wait_for_capacity(cat):   # the wait above may have filled the quota
+                        break
                     try:
                         consider(c, cat, nid)
                     except (AIFatal, RunStopped):
@@ -1176,8 +1214,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 checkpoint()
                 hcat, hc, hid = item
                 r = state.get_novel(hid)
-                if (r is None or not needs(hcat)
-                        or (is_paid_host(host_of(r["url"])) and manual_slots_full(hcat))):
+                if r is None or not manual_room(hcat, r["url"], hid) or not needs(hcat):
                     held.remove(item)
                 elif not site_full(r):
                     held.remove(item)

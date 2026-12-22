@@ -1,6 +1,7 @@
 """The Russian flow: language profiles, the author.today listing, samlib.ru lookup and download,
 the manual list, and the web run button. No network and no AI: pages and replies are fakes."""
 import io
+import time
 import zipfile
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -9,7 +10,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from novel_review import runner, russian_sources, samlib
+from novel_review import adding, runner, russian_sources, samlib
 from novel_review.ai_review import REVIEW_SYSTEM, REVIEW_SYSTEM_RU, SCREEN_SYSTEM_RU, Reviewer
 from novel_review.config import ConfigError, load_config, parse_config
 from novel_review.discovery import authortoday
@@ -785,3 +786,65 @@ def test_dashboard_shows_both_languages_when_both_have_runs(tmp_path):
         st.start_run({"fantasy-ru": 1})
     page = env.client.get("/dashboard").text
     assert "English" in page and "Russian" in page and page.count("Latest run") == 2
+
+
+# the manual cap ----------------------------------------------------------------------------------
+def _capped_run(tmp_path, monkeypatch, download, discover=lambda *a, **k: [], sites=None, setup=None, **kw):
+    monkeypatch.setattr(russian_sources, "download_russian", download)
+    w = RuWorld(tmp_path, [])
+    if sites:
+        w.cfg.sites = {k: v for k, v in w.cfg.sites.items() if k in sites}
+    if setup:
+        setup(w)
+    reviewer = FakeReviewer()
+    try:
+        s = runner.run(w.state, w.cfg, {"fantasy-ru": 2}, reviewer, discover_fn=discover,
+                       sample_fn=w.sample, hcfg=RU, lock_path=w.lock, **kw)
+    finally:
+        w.state.close()
+    return s, reviewer
+
+
+def _books(host, numbers):
+    return [_host_book(host, i, _DISTINCT_TITLES[i], _DISTINCT_AUTHORS[i]) for i in numbers]
+
+
+def test_a_free_site_that_keeps_having_no_copy_stops_at_the_manual_cap(tmp_path, monkeypatch):
+    def download(*a, **k):
+        raise samlib.NoFreeCopy("only a preview fragment")
+
+    s, reviewer = _capped_run(
+        tmp_path, monkeypatch, download,
+        discover=lambda host, *a, start_page=1, **k:
+            _books(host, range(12)) if host == "fb2.top" and start_page == 1 else [])
+    assert len(s.manual) == 2 and len(reviewer.reviewed) == 2
+
+
+def test_a_held_book_does_not_count_itself_against_the_manual_cap(tmp_path, monkeypatch):
+    def setup(w):
+        w.cfg.download.max_queued_chapters_per_site = 600   # the two books cannot queue together
+        for book in _books("author.today", (0, 1)):
+            w.state.set_state(adding.store(w.state, book), "approved", "batch answer")
+
+    def download(cfg, row, download_fn, tmp, cache_dir=None, get=None):
+        if row["title"] == _DISTINCT_TITLES[0]:
+            time.sleep(0.3)
+            raise samlib.NoFreeCopy("paid")
+        return _save_epub(tmp)
+
+    s, _ = _capped_run(tmp_path, monkeypatch, download, setup=setup)
+    assert s.downloaded == [_DISTINCT_TITLES[1]] and s.manual == [_DISTINCT_TITLES[0]]
+
+
+def test_a_cap_full_only_on_paper_is_waited_out(tmp_path, monkeypatch):
+    def download(cfg, row, download_fn, tmp, cache_dir=None, get=None):
+        if row["title"] == _DISTINCT_TITLES[0]:
+            raise samlib.NoFreeCopy("paid")
+        time.sleep(0.3)                  # a free work on the paid site, arriving late
+        return _save_epub(tmp)
+
+    s, _ = _capped_run(
+        tmp_path, monkeypatch, download, sites={"author.today"}, pages=2,
+        discover=lambda host, *a, start_page=1, **k:
+            _books(host, range(4) if start_page == 1 else range(10, 13)) if start_page <= 2 else [])
+    assert s.quotas == {"fantasy-ru": (2, 2)} and len(s.manual) == 1
