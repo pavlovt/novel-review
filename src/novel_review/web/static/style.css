@@ -70,11 +70,13 @@ summary.batch-summary:hover .batch-title { text-decoration: underline; }
 .cat-picker-empty { padding: .35rem .5rem; color: var(--pico-muted-color); font-size: .9em; }
 .run-quotas { margin: .5rem 0 1rem; }
 .run-quotas h3 { font-size: 1rem; margin: .5rem 0 .4rem; }
-.run-quota-list { display: flex; flex-direction: column; gap: .4rem; max-width: 24rem; }
-.run-quota-row { display: flex; align-items: center; gap: .5rem; }
-.run-quota-label { flex: 1 1 auto; margin: 0; }
-.run-quota-input { width: 5.5rem; margin: 0; }
-.run-quota-remove { width: auto; margin: 0; padding: .2rem .55rem; line-height: 1.2; }
+/* One grid for all rows, so the name column is as wide as the longest name and the same in every row.
+   The two-class selectors are needed to beat Pico's own input width and bottom margin. */
+.run-quota-list { display: grid; grid-template-columns: fit-content(20rem) 5.5rem max-content; align-items: center; justify-content: start; gap: .4rem .75rem; }
+.run-quota-row { display: contents; }
+.run-quota-row .run-quota-label { min-width: 8rem; margin: 0; overflow-wrap: anywhere; }
+.run-quota-row .run-quota-input { width: 100%; margin: 0; }
+.run-quota-row .run-quota-remove { width: auto; margin: 0; padding: .2rem .55rem; line-height: 1.2; }
 .run-sites { display: flex; flex-direction: column; gap: .25rem; }
 .run-sites label { margin: 0; }
 .run-sites-empty { color: var(--pico-muted-color); margin: 0; }
