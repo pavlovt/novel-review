@@ -466,22 +466,28 @@ def headers_is_challenge(status: int, headers: dict[str, str], body: bytes) -> b
 # --- author.today -----------------------------------------------------------------------------
 
 def author_today_details(url: str, get: HttpGet | None = None) -> dict | None:
-    """Fetch public work metadata from ``api.author.today/v1/work/{id}/details``."""
+    """Fetch public work metadata from ``api.author.today/v1/work/{id}/details``.
+
+    None when the API answers that there are no details; ``samlib.SamlibError`` when it could not
+    be asked (network, block, rate limit, server error, unreadable reply): then nobody knows
+    whether the work is free."""
     m = re.search(r"/work/(\d+)", url)
     if not m:
         return None
     getter = get or http_get
-    try:
-        status, _, data = getter(
-            samlib.API_DETAILS.format(id=m.group(1)),
-            headers={"Authorization": "Bearer guest"},
-        )
-        if status != 200:
-            return None
-        parsed = json.loads(data)
-        return parsed if isinstance(parsed, dict) else None
-    except (samlib.SamlibError, ValueError, TypeError):
+    status, _, data = getter(
+        samlib.API_DETAILS.format(id=m.group(1)),
+        headers={"Authorization": "Bearer guest"},
+    )
+    if status in (403, 429) or status >= 500:
+        raise samlib.SamlibError(f"author.today details: HTTP {status}")
+    if status != 200:
         return None
+    try:
+        parsed = json.loads(data)
+    except (ValueError, TypeError) as e:
+        raise samlib.SamlibError(f"author.today details: unreadable reply: {e}") from e
+    return parsed if isinstance(parsed, dict) else None
 
 
 def author_today_is_free(details: dict | None) -> bool:
@@ -1347,15 +1353,25 @@ def download_russian(
     rate_limit = site_cfg.rate_limit if site_cfg else None
 
     if host == "author.today":
-        details = author_today_details(url, get=getter)
+        unknown = None
+        try:
+            details = author_today_details(url, get=getter)
+        except samlib.SamlibError as e:
+            details, unknown = None, e
         text_length = int(details["textLength"]) if details and details.get("textLength") else None
         if author_today_is_free(details):
             try:
                 return download_fn(fetch_url(row), out_dir, rate_limit=rate_limit)
             except Exception as e:  # noqa: BLE001 - fall back to free mirrors
                 log.info("author.today free download failed for %s: %s; trying mirrors", url, e)
-        return fetch_free_epub(row, out_dir, cache, download_fn=download_fn, get=getter,
-                               text_length=text_length, skip_host=host)
+        try:
+            return fetch_free_epub(row, out_dir, cache, download_fn=download_fn, get=getter,
+                                   text_length=text_length, skip_host=host)
+        except samlib.NoFreeCopy as e:
+            if unknown is None:
+                raise
+            # not "no free copy": the work itself may be free, so a later run tries again
+            raise samlib.SamlibError(f"cannot tell whether the work is free ({unknown}); {e}") from e
 
     if host == "litmarket.ru":
         try:

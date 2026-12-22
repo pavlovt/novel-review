@@ -17,6 +17,7 @@ from novel_review.config import load_config
 from novel_review.engine import EngineError
 from novel_review.filters import Candidate
 from novel_review.state import State
+from novel_review.web import app as web_app
 from tests.test_fb2 import SAMPLE_FB2
 from tests.test_runner import FakeReviewer
 from tests.test_russian import _SENTS, AUTHOR, INDEX_M, RU, RuWorld, _epub, ru_book
@@ -825,3 +826,26 @@ def test_non_epub_download_marked_permanent_and_not_retried(tmp_path):
         s4 = runner.run(st, cfg, {"fantasy": 1}, FakeReviewer(), discover_fn=discover,
                         sample_fn=ok_sample, download_fn=lib_err_download, hcfg=hcfg, lock_path=lock)
         assert not s4.errors and len(calls2) == 1
+
+
+@pytest.mark.parametrize("status, retried", [(503, True), (429, True), (403, True), (404, False)])
+def test_unanswered_details_call_is_not_taken_to_mean_paid(tmp_path, monkeypatch, status, retried):
+    def no_mirror(*a, **k):
+        raise samlib.NoFreeCopy("no free copy")
+
+    monkeypatch.setattr(rs, "fetch_free_epub", no_mirror)
+    row = {"url": "https://author.today/work/1", "title": "Книга", "author": "Иван Петров"}
+    with pytest.raises(samlib.SamlibError) as e:
+        rs.download_russian(load_config("config.ru.yaml"), row, None, tmp_path, cache_dir=tmp_path / "cache",
+                             get=lambda *a, **k: (status, {}, b""))
+    assert isinstance(e.value, samlib.NoFreeCopy) is not retried
+
+
+def test_a_second_download_click_starts_no_second_thread(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(web_app.threading, "Thread",
+                        lambda **k: SimpleNamespace(start=lambda: started.append(k)))
+    monkeypatch.setattr(web_app, "_DOWNLOADING", set())
+    web_app.default_downloader(tmp_path / "s.db", "config.yaml", 7)
+    web_app.default_downloader(tmp_path / "s.db", "config.yaml", 7)
+    assert len(started) == 1

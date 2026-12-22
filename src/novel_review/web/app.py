@@ -78,6 +78,8 @@ def default_downloader(db_path, config_path, novel_id: int) -> None:
     cfgs = list(configs_by_language(config_path).values()) or [cfg]
 
     with _DOWNLOADING_LOCK:
+        if novel_id in _DOWNLOADING:
+            return   # already on its way; a second thread would only be refused by the first's lock
         _DOWNLOADING.add(novel_id)
         _REFUSED.pop(novel_id, None)
 
