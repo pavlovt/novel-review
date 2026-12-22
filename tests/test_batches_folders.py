@@ -282,9 +282,9 @@ def test_the_inbox_has_language_and_batch_selectors(tmp_path):
     inbox_books(env)
     page = env.client.get("/inbox").text
     assert "Title1" in page and "Title2" in page and "Title3" in page
-    assert "Batch:" in page and "2026-12-22 winter (1)" in page
+    assert "Run:" in page and "2026-12-22 winter (1)" in page
     en = env.client.get("/inbox?lang=en").text
-    assert "Title1" in en and "Title3" not in en and "2026-12-21 книги" not in en.split("Batch:")[1].split("</p>")[0]
+    assert "Title1" in en and "Title3" not in en and "2026-12-21 книги" not in en.split("Run:")[1].split("</p>")[0]
     with State(env.db) as st:
         winter = st.find_batch("en", "2026-12-22 winter")["id"]
     one = env.client.get(f"/inbox?lang=en&batch={winter}").text

@@ -6,7 +6,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.22.2). All build phases from the plan are coded and tested
+**Status:** early development (0.23.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -52,7 +52,7 @@ to change).
 | `novel-review compare-screen [--model ID] [--limit N]` | Runs an OpenRouter free model over synopses Haiku already screened and counts where they agree. Needs `OPENROUTER_API_KEY`; calls nothing from Anthropic. |
 
 The web UI has these screens: Dashboard (live run details, per-book review and download status,
-pause/resume/stop controls), New run, Manual list, Shelves, Batches, Already read, Duplicates, My
+pause/resume/stop controls, recent runs with duration), New run, Manual list, Shelves, Runs, Already read, Duplicates, My
 rules, Candidates, Novel detail, AI vs you, Add URL and Configuration (the Inbox link is hidden by
 default; set `ui.show_inbox: true` to show it, or visit `/inbox` directly).
 
@@ -89,8 +89,8 @@ a time. Each language has its own folder, and inside it one folder per batch:
   **Undo** puts it back in that batch's folder.
 - Copying a book to a shelf copies its EPUB from the batch folder so one book can sit on multiple
   shelves while staying in its batch.
-- The Batches, Inbox, Already read and Shelves screens filter by language and batch; you can create,
-  rename, delete empty batches, and move books between batches on **Batches**.
+- The Runs, Inbox, Already read and Shelves screens filter by language and batch; you can create,
+  rename, delete empty batches, and move books between batches on **Runs**.
 - The database is shared by both languages: a book already downloaded, read or discarded in any
   earlier batch is never fetched again, and a copy of it on another site counts as a duplicate.
 - English and Russian runs have separate run locks (`_run.lock`, `_run.ru.lock` in `library_dir`),

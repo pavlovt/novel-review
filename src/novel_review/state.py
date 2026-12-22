@@ -458,12 +458,12 @@ class State:
         n = self.db.execute("SELECT COUNT(*) FROM novels WHERE batch_id=?",
                             (batch_id,)).fetchone()[0]
         if n:
-            raise ValueError(f"batch is not empty ({n} books)")
+            raise ValueError(f"run is not empty ({n} books)")
         running = self.db.execute(
             "SELECT COUNT(*) FROM runs WHERE batch_id=? AND status IN ('running', 'paused')",
             (batch_id,)).fetchone()[0]
         if running:
-            raise ValueError("a run is currently using this batch")
+            raise ValueError("a run is currently using this folder")
         with self.db:
             self.db.execute("UPDATE runs SET batch_id=NULL WHERE batch_id=?", (batch_id,))
             self.db.execute("DELETE FROM batches WHERE id=?", (batch_id,))

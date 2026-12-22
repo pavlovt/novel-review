@@ -2,6 +2,10 @@
 {% block title %}AI vs you{% endblock %}
 {% block body %}
 <h1>AI vs you</h1>
+<p>How well the AI's scores match your own choices. A book you accepted, approved or marked as already read counts as
+kept; any other decision counts as dropped. The AI agrees when a kept book scored at least <code>review.accept_at</code>
+and a dropped one scored less. Use it to tune that setting: if another value in <strong>Agreement by threshold</strong>
+matches you more often, change it in <code>config.yaml</code>.</p>
 {% if note %}<p class="err">{{ note }}</p>{% endif %}
 {% if not points %}
 <p>No decisions with an AI score yet. Accept, discard, approve or reject some reviewed novels first.</p>

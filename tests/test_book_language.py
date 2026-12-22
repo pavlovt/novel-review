@@ -162,7 +162,7 @@ def test_a_batch_whose_books_were_all_discarded_stays_in_the_inbox_bar(tmp_path)
         st.assign_batch(nid, bid)
     env.post("/inbox/action", action="discard", id=[nid])
     page = env.client.get("/inbox").text
-    assert "2026-12-20 winter" in page.split("Batch:")[1].split("</p>")[0]
+    assert "2026-12-20 winter" in page.split("Run:")[1].split("</p>")[0]
     one = env.client.get(f"/inbox?batch={bid}").text
     assert "<strong>en: 2026-12-20 winter (1)</strong>" in one and "Gone Book" in one
 

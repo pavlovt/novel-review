@@ -98,7 +98,7 @@ def test_header_hides_inbox_by_default_and_config_toggles_it(tmp_path):
         encoding="utf-8",
     )
     home = env.client.get("/batches").text
-    assert '<a href="/batches">Batches</a>' in home
+    assert '<a href="/batches">Runs</a>' in home
     assert '<a href="/inbox">Inbox</a>' not in home
     # Direct access to /inbox still works.
     assert env.client.get("/inbox").status_code == 200
@@ -268,7 +268,7 @@ def test_batch_management_create_rename_delete_move(tmp_path):
 
     # Create
     r = env.post("/batches/create", name="First Batch", lang="en")
-    assert "batch created" in r.text
+    assert "run folder created" in r.text
     assert (env.lib / "en" / "_inbox" / "First Batch").is_dir()
     env.post("/batches/create", name="Second Batch", lang="en")
     env.post("/batches/create", name="Ru Batch", lang="ru")
@@ -299,7 +299,7 @@ def test_batch_management_create_rename_delete_move(tmp_path):
 
     # Rename batch updates folder and stored file_path
     r_ren = env.post(f"/batches/{b1}/rename", name="Renamed Batch", next=f"/batches?open={b1}")
-    assert "batch renamed" in r_ren.text
+    assert "run renamed" in r_ren.text
     assert not (env.lib / "en" / "_inbox" / "First Batch").exists()
     assert (env.lib / "en" / "_inbox" / "Renamed Batch" / "m1.epub").is_file()
     with State(env.db) as st:
@@ -314,7 +314,7 @@ def test_batch_management_create_rename_delete_move(tmp_path):
 
     # Bulk move (inbox moves file on disk, rejected & discarded stay where they are)
     r_move = env.post("/batches/move", id=[n1, n_rej, n_disc], target_batch=b2, next=f"/batches?open={b1}")
-    assert "moved to batch: 3 done" in r_move.text
+    assert "moved to run: 3 done" in r_move.text
     assert (env.lib / "en" / "_inbox" / "Second Batch" / "m1.epub").is_file()
     assert (env.lib / "en" / "_discarded" / "d1.epub").is_file()
     with State(env.db) as st:
@@ -329,7 +329,7 @@ def test_batch_management_create_rename_delete_move(tmp_path):
         run_id = st.start_run({"fantasy": 1}, b1)
         st.finish_run(run_id, "done")
     r_del = env.post(f"/batches/{b1}/delete", next=f"/batches?open={b1}")
-    assert "batch deleted" in r_del.text
+    assert "run deleted" in r_del.text
     assert not (env.lib / "en" / "_inbox" / "Renamed Batch").exists()
     with State(env.db) as st:
         assert st.get_batch(b1) is None

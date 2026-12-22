@@ -8,7 +8,7 @@
 recognised as a duplicate. The file stays in the <code>_read</code> folder of its language in your library.</p>
 <table>
 {% for n in books %}<tr><td><a href="/novel/{{ n.id }}">{{ n.title }}</a>{% if n.author %} &middot; {{ n.author }}{% endif %}
-<br><small>{{ n.site }}{% if batch_names.get(n.batch_id) %} &middot; batch: {{ batch_names[n.batch_id] }}{% endif %}{% if n.score %} &middot; AI {{ n.score.total }}{% endif %} &middot; {{ n.file_name or "file deleted" }}</small></td>
+<br><small>{{ n.site }}{% if batch_names.get(n.batch_id) %} &middot; run: {{ batch_names[n.batch_id] }}{% endif %}{% if n.score %} &middot; AI {{ n.score.total }}{% endif %} &middot; {{ n.file_name or "file deleted" }}</small></td>
 <td><form method="post" action="/inbox/action" class="actions"><input type="hidden" name="id" value="{{ n.id }}">
 <input type="hidden" name="next" value="/read">
 <button name="action" value="open"{% if not n.file_name %} disabled{% endif %}>Open</button>

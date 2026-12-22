@@ -343,9 +343,14 @@ def _clock(seconds: float) -> str:
 
 
 def _since(started: str) -> str:
+    return duration(started)
+
+
+def duration(started: str, finished: str | None = None) -> str:
+    """How long a run took, or has been going when it has not finished."""
     try:
-        t = datetime.fromisoformat(started)
-        return _clock((datetime.now(timezone.utc) - t).total_seconds())
+        end = datetime.fromisoformat(finished) if finished else datetime.now(timezone.utc)
+        return _clock((end - datetime.fromisoformat(started)).total_seconds())
     except ValueError:
         return "?"
 

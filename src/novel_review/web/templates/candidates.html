@@ -2,6 +2,9 @@
 {% block title %}Candidates{% endblock %}
 {% block body %}
 <h1>Candidates ({{ total }})</h1>
+<p>Every book the program has found, whatever became of it: still waiting, kept or turned down. <strong>Why</strong>
+lists the checks each one went through. Use it to look up a book, to see why it was turned down, and to notice a
+filter that is stricter than you want. Open a title for its details and actions.</p>
 <form class="filters" method="get" action="/">
   <select name="state"><option value="">any state</option>
     {% for s in states %}<option value="{{ s }}" {% if s == f_state %}selected{% endif %}>{{ s }}</option>{% endfor %}

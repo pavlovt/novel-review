@@ -243,13 +243,13 @@ def test_detail_page_import_batch_dropdown_and_validation(env, tmp_path):
         data={"batch_id": str(b_en)},
         files={"file": ("choice.epub", epub_path.read_bytes(), "application/epub+zip")},
     )
-    assert "choose a valid batch for this book" in wrong.text
+    assert "choose a valid run for this book" in wrong.text
     missing = env.client.post(
         f"/novel/{nid}/import",
         data={"batch_id": "99999"},
         files={"file": ("choice.epub", epub_path.read_bytes(), "application/epub+zip")},
     )
-    assert "choose a valid batch for this book" in missing.text
+    assert "choose a valid run for this book" in missing.text
     with State(env.db) as st:
         assert st.get_novel(nid)["file_path"] is None and st.get_novel(nid)["batch_id"] == b_ru_1
 

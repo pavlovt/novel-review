@@ -191,15 +191,15 @@ def _batch_of(state: State, novel: dict, lang: str) -> dict:
 def _valid_batch_folder(state: State, lang: str, name: str, ignore_id: int | None = None) -> str:
     name = name.strip()
     if not name or name.startswith(("_", ".")):
-        raise LibraryError("batch name must not be empty or start with '_' or '.'")
+        raise LibraryError("run name must not be empty or start with '_' or '.'")
     if len(name) > 100:
-        raise LibraryError("batch name is too long (max 100 characters)")
+        raise LibraryError("run name is too long (max 100 characters)")
     if (_ILLEGAL.search(name) or name != name.rstrip(" .")
             or name.split(".")[0].casefold() in _RESERVED):
         raise LibraryError(f"'{name}' is not a valid folder name")
     existing = state.find_batch(lang, name)
     if existing is not None and existing["id"] != ignore_id:
-        raise LibraryError(f"batch '{name}' already exists for {lang}")
+        raise LibraryError(f"run '{name}' already exists for {lang}")
     return name
 
 
@@ -217,7 +217,7 @@ def rename_batch(state: State, cfg: Config, batch_id: int, new_name: str) -> Non
     """Rename a batch and its `<lang>/_inbox/<folder>` directory, updating stored inbox paths."""
     batch = state.get_batch(batch_id)
     if batch is None:
-        raise LibraryError(f"no batch with id {batch_id}")
+        raise LibraryError(f"no run with id {batch_id}")
     new_folder = _valid_batch_folder(state, batch["language"], new_name, ignore_id=batch_id)
     if new_folder == batch["folder"]:
         state.rename_batch(batch_id, new_folder, new_folder)
@@ -242,13 +242,13 @@ def delete_batch(state: State, cfg: Config, batch_id: int) -> None:
     """Delete an empty batch (no books in DB, no files in its folder, no running run)."""
     batch = state.get_batch(batch_id)
     if batch is None:
-        raise LibraryError(f"no batch with id {batch_id}")
+        raise LibraryError(f"no run with id {batch_id}")
     n_books = len(state.novels_in_batch(batch_id))
     if n_books:
-        raise LibraryError(f"batch '{batch['folder']}' is not empty ({n_books} books)")
+        raise LibraryError(f"run '{batch['folder']}' is not empty ({n_books} books)")
     folder = _root(cfg) / batch["language"] / INBOX / batch["folder"]
     if folder.is_dir() and any(folder.iterdir()):
-        raise LibraryError(f"batch folder '{batch['folder']}' is not empty")
+        raise LibraryError(f"run folder '{batch['folder']}' is not empty")
     try:
         state.delete_batch(batch_id)
     except ValueError as e:
@@ -265,10 +265,10 @@ def move_book_to_batch(state: State, cfg: Config, nid: int, target_batch_id: int
     novel = _book(state, nid)
     target_batch = state.get_batch(target_batch_id)
     if target_batch is None:
-        raise LibraryError(f"no batch with id {target_batch_id}")
+        raise LibraryError(f"no run with id {target_batch_id}")
     lang = book_language(state, novel, cfgs or (cfg,))
     if target_batch["language"] != lang:
-        raise LibraryError(f"batch '{target_batch['folder']}' is for {target_batch['language']} books, "
+        raise LibraryError(f"run '{target_batch['folder']}' is for {target_batch['language']} books, "
                            f"this book is {lang}")
     if novel.get("batch_id") == target_batch_id:
         return Path(novel["file_path"]) if novel.get("file_path") else None
@@ -421,9 +421,9 @@ def add_to_inbox(state: State, cfg: Config, nid: int, epub_path: str | Path, *, 
     if batch_id is not None:
         batch = state.get_batch(batch_id)
         if batch is None:
-            raise LibraryError(f"no batch with id {batch_id}")
+            raise LibraryError(f"no run with id {batch_id}")
         if batch["language"] != lang:
-            raise LibraryError(f"batch '{batch['folder']}' is for {batch['language']} books, "
+            raise LibraryError(f"run '{batch['folder']}' is for {batch['language']} books, "
                                f"this book is {lang}")
     else:
         batch = _batch_of(state, novel, lang)

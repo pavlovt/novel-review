@@ -173,7 +173,8 @@ def test_dashboard_progress_and_no_topup(env):
         st.add_to_quota(rid, "fantasy", 2)
         env.inbox_book(st)
     r = env.client.get("/dashboard")
-    assert "fantasy 2 / 3" in r.text and "apocalypse 0 / 2" in r.text and "1 waiting" in r.text
+    assert "fantasy 2 / 3" in r.text and "apocalypse 0 / 2" in r.text
+    assert "waiting</a>" not in r.text  # the inbox is hidden by default
     assert "Top up" not in r.text
     assert env.client.post("/run/topup", content=f"run_id={rid}", headers=H).status_code == 404
     assert not env.started

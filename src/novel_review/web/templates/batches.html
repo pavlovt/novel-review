@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 {% from "_stages.html" import badges %}
-{% block title %}Batches{% endblock %}
+{% block title %}Runs{% endblock %}
 {% block body %}
-<h1>Batches ({{ batches|length }})</h1>
+<h1>Runs ({{ batches|length }})</h1>
 {% include "_langbar.html" %}
 <form method="post" action="/batches/create" class="filters">
-  <input name="name" placeholder="new batch name" required>
+  <input name="name" placeholder="new run name" required>
   <select name="lang">
     <option value="en"{% if lang != "ru" %} selected{% endif %}>English</option>
     <option value="ru"{% if lang == "ru" %} selected{% endif %}>Russian</option>
   </select>
   <input type="hidden" name="filter_lang" value="{{ lang }}">
-  <button type="submit">Create batch</button>
+  <button type="submit">Create run folder</button>
 </form>
 
 {% macro shelf_select(shelves, selected_ids=()) %}
@@ -24,7 +24,7 @@
 <form method="post" action="/batches/move" class="actions">
   <input type="hidden" name="id" value="{{ novel_id }}">
   <input type="hidden" name="next" value="{{ back_url }}">
-  <select name="target_batch" aria-label="Target batch">{% for t in move_targets %}<option value="{{ t.id }}">{{ t.folder }}</option>{% endfor %}</select>
+  <select name="target_batch" aria-label="Target run">{% for t in move_targets %}<option value="{{ t.id }}">{{ t.folder }}</option>{% endfor %}</select>
   <button type="submit" class="secondary">Move</button>
 </form>
 {% endif %}
@@ -37,7 +37,7 @@
     <div class="actions">
       <form method="post" action="/batches/{{ b.id }}/rename" class="actions">
         <input type="hidden" name="next" value="{{ b.back_url }}">
-        <input name="name" value="{{ b.folder }}" aria-label="Batch name">
+        <input name="name" value="{{ b.folder }}" aria-label="Run name">
         <button type="submit">Rename</button>
       </form>
       <form method="post" action="/batches/{{ b.id }}/delete" class="actions">
@@ -58,8 +58,8 @@
           <button name="action" value="read">Already read</button>
           <button name="action" value="discard">Discard (no reason)</button>
           {% if b.move_targets %}
-          <select name="target_batch" aria-label="Target batch">{% for t in b.move_targets %}<option value="{{ t.id }}">{{ t.folder }}</option>{% endfor %}</select>
-          <button type="submit" formaction="/batches/move" class="secondary">Move to batch</button>
+          <select name="target_batch" aria-label="Target run">{% for t in b.move_targets %}<option value="{{ t.id }}">{{ t.folder }}</option>{% endfor %}</select>
+          <button type="submit" formaction="/batches/move" class="secondary">Move to run</button>
           {% endif %}
         </form>
         {% endif %}
@@ -148,7 +148,7 @@
   </div>
 </details>
 {% else %}
-<p>No batches yet.</p>
+<p>No runs yet.</p>
 {% endfor %}
 
 <p><a href="/inbox/delete-discarded">Delete discarded files...</a></p>

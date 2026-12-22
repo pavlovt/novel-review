@@ -25,7 +25,7 @@
   <p class="run-meta">
     {% if ctrl and ctrl.activity %}<strong>Now:</strong> {{ ctrl.activity }}<br>{% endif %}
     <strong>Started:</strong> {{ r.started }}{% if snap.elapsed %} ({{ snap.elapsed }} elapsed){% endif %}
-    {% if item.batch %} &middot; <strong>Batch:</strong> <a href="/batches?open={{ item.batch.id }}">{{ item.batch.folder }}</a>{% endif %}
+    {% if item.batch %} &middot; <strong>Folder:</strong> <a href="/batches?open={{ item.batch.id }}">{{ item.batch.folder }}</a>{% endif %}
     &middot; <strong>Sites:</strong> {% if ctrl and ctrl.sites %}{{ ctrl.sites | join(", ") }}{% else %}All sites{% endif %}
   </p>
 
@@ -120,7 +120,8 @@
 {% else %}
 <p>No run is currently active. <a href="/run">Start a new run</a>.</p>
 {% endif %}
-<p>Inbox: <a href="/inbox">{{ inbox }} waiting</a></p>
+{% set show_inbox = show_inbox_link() %}
+{% if show_inbox %}<p>Inbox: <a href="/inbox">{{ inbox }} waiting</a></p>{% endif %}
 {% for g in groups %}{% set latest = g.latest %}
 <h2>Latest run{% if groups|length > 1 %} &middot; {{ g.label }}{% endif %}</h2>
 <p>Run #{{ latest.id }} &middot; <span class="state state-{{ latest.status }}">{{ latest.status }}</span> &middot; started {{ latest.started }}{% if latest.finished %}, finished {{ latest.finished }}{% endif %}</p>
@@ -128,10 +129,11 @@
 {% if latest.summary %}<pre>{{ latest.summary }}</pre>{% endif %}
 {% else %}<p>No runs yet. <a href="/run">Start one</a>.</p>{% endfor %}
 <h2>Recent runs</h2>
-<table><tr><th>#</th><th>Status</th><th>Started</th><th>Progress</th></tr>
-{% for r in runs %}<tr><td>{{ r.id }}</td><td><span class="state state-{{ r.status }}">{{ r.status }}</span></td><td>{{ r.started }}</td>
-<td>{% for cat, q in r.quotas.items() %}{{ cat }} {{ q[0] }} / {{ q[1] }}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+<table><tr><th>#</th><th>Status</th><th>Started</th><th>Duration</th><th>Progress</th><th>Action</th></tr>
+{% for r in runs %}<tr><td>{{ r.id }}</td><td><span class="state state-{{ r.status }}">{{ r.status }}</span></td><td>{{ r.started }}</td><td>{{ r.duration }}</td>
+<td>{% for cat, q in r.quotas.items() %}{{ cat }} {{ q[0] }} / {{ q[1] }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+<td>{% if r.action == "pause" %}<form method="post" action="/run/{{ r.id }}/pause"><button type="submit" class="secondary">Pause</button></form>{% elif r.action == "resume" %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Resume</button></form>{% endif %}</td></tr>
 {% endfor %}</table>
 <h2>Novels per state</h2>
-<table>{% for s, n in counts %}<tr><td><span class="state state-{{ s }}">{{ s }}</span></td><td>{{ n }}</td></tr>
+<table>{% for s, n in counts if show_inbox or s != "inbox" %}<tr><td><span class="state state-{{ s }}">{{ s }}</span></td><td>{{ n }}</td></tr>
 {% else %}<tr><td>No novels yet.</td></tr>{% endfor %}</table>

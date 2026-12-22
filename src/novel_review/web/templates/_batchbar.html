@@ -1,3 +1,3 @@
-{% if batches %}<p class="langbar">Batch:
+{% if batches %}<p class="langbar">Run:
 {% if batch %}<a href="?{% if lang %}lang={{ lang }}{% endif %}">All</a>{% else %}<strong>All</strong>{% endif %}
 {% for b in batches %} &middot; {% if b.id == batch %}<strong>{{ b.name }} ({{ b.n }})</strong>{% else %}<a href="?{% if lang %}lang={{ lang }}&amp;{% endif %}batch={{ b.id }}">{{ b.name }} ({{ b.n }})</a>{% endif %}{% endfor %}</p>{% endif %}

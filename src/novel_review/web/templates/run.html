@@ -35,9 +35,9 @@
       <label><input type="checkbox" name="site" value="{{ s }}"> {{ s }}</label>
       {% endfor %}
     </div>
-    <h2>Batch</h2>
-    <p>Every run is a batch: its books go into one folder of the inbox. Leave the name empty for the date and the categories.</p>
-    <p><input name="batch_name" placeholder="batch name (optional)"></p>
+    <h2>Folder</h2>
+    <p>Each run's books go into one folder{% if show_inbox_link() %} of the inbox{% endif %}. Leave the name empty for the date and the categories.</p>
+    <p><input name="batch_name" placeholder="folder name (optional)"></p>
     <p><button type="submit" data-run-submit{% if active_lang.error %} disabled{% endif %}>Start run</button></p>
   </div>
 </form>

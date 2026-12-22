@@ -241,6 +241,13 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         with State(db_path) as st:
             ids = [r[0] for r in st.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 10")]
             runs = [{**st.get_run(i), "quotas": st.quota_status(i)} for i in ids]
+            for r in runs:
+                r["duration"] = progress.duration(r["started"], r["finished"])
+                # pause/resume only for a run this server controls and is not stopping
+                ctrl = runner.live_info(r["id"]) if r["finished"] is None else None
+                r["action"] = ""
+                if ctrl and not ctrl["stopping"] and r["status"] in ACTIVE_RUN_STATUSES:
+                    r["action"] = "resume" if r["status"] == "paused" or ctrl["paused"] else "pause"
             active_ids = [r[0] for r in st.db.execute(
                 "SELECT id FROM runs WHERE status IN ('running', 'paused') ORDER BY id DESC")]
             active_rows = [{**st.get_run(i), "quotas": st.quota_status(i)} for i in active_ids]
@@ -518,7 +525,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                     bid = _int(raw_batch)
                     chosen = st.get_batch(bid) if bid is not None else None
                     if chosen is None or chosen["language"] != lang:
-                        return _back(back, err="choose a valid batch for this book's language")
+                        return _back(back, err="choose a valid run for this book's language")
                 with tempfile.TemporaryDirectory(prefix="novel-import-") as tmp:
                     tmp_epub = Path(tmp) / "book.epub"
                     if fb2.is_valid_epub(data):
@@ -863,7 +870,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         except (LibraryError, OSError) as e:
             return _back(_batches_url(filter_lang), err=str(e))
         open_id = bid if (not filter_lang or filter_lang == target_lang) else 0
-        return _back(_batches_url(filter_lang, open_id), msg="batch created")
+        return _back(_batches_url(filter_lang, open_id), msg="run folder created")
 
     @app.post("/batches/{batch_id}/rename")
     async def batch_rename(request: Request, batch_id: int):
@@ -874,7 +881,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                 library.rename_batch(st, cfg(), batch_id, _one(form, "name"))
         except (LibraryError, OSError) as e:
             return _back(back, err=str(e))
-        return _back(back, msg="batch renamed")
+        return _back(back, msg="run renamed")
 
     @app.post("/batches/{batch_id}/delete")
     async def batch_delete(request: Request, batch_id: int):
@@ -890,7 +897,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         lang = (qs.get("lang") or [""])[0]
         open_id = _int((qs.get("open") or [""])[0]) or 0
         clean_back = _batches_url(lang, 0 if open_id == batch_id else open_id)
-        return _back(clean_back, msg="batch deleted")
+        return _back(clean_back, msg="run deleted")
 
     @app.post("/batches/move")
     async def batch_move_books(request: Request):
@@ -899,7 +906,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         ids = [i for i in (_int(x) for x in form.get("id", [])) if i is not None]
         target_batch_id = _int(_one(form, "target_batch"))
         if not ids or target_batch_id is None:
-            return _back(back, err="choose a book and a target batch")
+            return _back(back, err="choose a book and a target run")
         done, errors = 0, []
         try:
             c = cfg()
@@ -913,7 +920,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                         errors.append(str(e))
         except LibraryError as e:
             errors.append(str(e))
-        return _back(back, msg=f"moved to batch: {done} done" if done else "", err="; ".join(errors))
+        return _back(back, msg=f"moved to run: {done} done" if done else "", err="; ".join(errors))
 
     # possible duplicates -------------------------------------------------------
     @app.get("/duplicates")

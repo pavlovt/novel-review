@@ -18,9 +18,9 @@
 {% if not novel.file_path %}
 <form method="post" action="/novel/{{ novel.id }}/import" enctype="multipart/form-data" class="actions">
   <input type="file" name="file" accept=".epub,.fb2,.zip" required>
-  <label class="batch-picker-label">Batch:
+  <label class="batch-picker-label">Run:
   <span class="batch-picker" data-batch-picker>
-    <select name="batch_id" aria-label="Target batch">
+    <select name="batch_id" aria-label="Target run">
       {% for b in import_batches %}
       <option value="{{ b.id }}"{% if b.id == default_batch_id %} selected{% endif %}>{{ b.label }}</option>
       {% endfor %}

@@ -26,7 +26,7 @@
   {% if n.score %}&middot; AI {{ n.score.total }}: {{ n.score.reason }}{% endif %}
   {% if n.on_shelves %} {% for s in n.on_shelves %}<span class="state state-shelved">{{ s.name }}</span> {% endfor %}{% endif %}
   <br>{{ badges(n.stages) }}
-  <br><small>{{ n.file_name }}{% if batch_names.get(n.batch_id) %} &middot; batch: {{ batch_names[n.batch_id] }}{% if not lang and batch_langs.get(n.batch_id) %} ({{ batch_langs[n.batch_id] }}){% endif %}{% endif %}</small>
+  <br><small>{{ n.file_name }}{% if batch_names.get(n.batch_id) %} &middot; run: {{ batch_names[n.batch_id] }}{% if not lang and batch_langs.get(n.batch_id) %} ({{ batch_langs[n.batch_id] }}){% endif %}{% endif %}</small>
   <form method="post" action="/inbox/action" class="actions">
     <input type="hidden" name="id" value="{{ n.id }}">
     {{ shelf_select(none, n.language, n.on_shelf_ids) }}

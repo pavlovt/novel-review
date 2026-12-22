@@ -7,7 +7,7 @@ judge their quality **before** anything is downloaded, and saves only the good o
 from the command line or Task Scheduler, or from a web UI on your own machine. English and Russian books have
 their own runs and settings.
 
-novel-review is MIT licensed. The current version is 0.22.2, in early development.
+novel-review is MIT licensed. The current version is 0.23.0, in early development.
 
 ## How it works
 

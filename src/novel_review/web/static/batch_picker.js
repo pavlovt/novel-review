@@ -38,9 +38,9 @@
     var search = document.createElement("input");
     search.type = "search";
     search.className = "batch-picker-search";
-    search.placeholder = "Search batches...";
+    search.placeholder = "Search runs...";
     search.autocomplete = "off";
-    search.setAttribute("aria-label", "Search batches");
+    search.setAttribute("aria-label", "Search runs");
 
     var list = document.createElement("div");
     list.className = "batch-picker-list";
@@ -48,7 +48,7 @@
 
     var empty = document.createElement("div");
     empty.className = "batch-picker-empty";
-    empty.textContent = "No matching batches";
+    empty.textContent = "No matching runs";
     empty.hidden = true;
 
     menu.appendChild(search);
