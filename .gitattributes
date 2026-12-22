@@ -1,0 +1,2 @@
+# Text files are stored with LF in the repository, whatever the working copy uses.
+* text=auto
