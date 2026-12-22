@@ -10,6 +10,9 @@ every day, filling the `default_quota` from `config.yaml`.
 .\scripts\schedule-task.ps1 -Remove            # unregister
 ```
 
+If Windows answers `running scripts is disabled on this system`, start it with
+`powershell -ExecutionPolicy Bypass -File .\scripts\schedule-task.ps1`, followed by any of the options above.
+
 Notes:
 
 - The working directory must contain `config.yaml` and `novel_review.db` (the CLI defaults).

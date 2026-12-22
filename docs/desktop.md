@@ -50,6 +50,12 @@ Prerequisites:
 .\scripts\build-desktop.ps1 -SkipServer    # reuse desktop\dist\novel-review-server.exe
 ```
 
+If Windows answers `running scripts is disabled on this system`, run it this way. The bypass applies to that one run and changes no setting:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-desktop.ps1
+```
+
 The script checks the prerequisites first, freezes the server with PyInstaller (about 80 s), copies it to `desktop\src-tauri\binaries\novel-review-server-x86_64-pc-windows-msvc.exe` (git-ignored), runs `cargo tauri build` and prints the output paths and sizes. Rebuild the server whenever Python code, templates or dependencies change.
 
 ## Debugging
