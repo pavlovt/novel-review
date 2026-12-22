@@ -1,4 +1,5 @@
 """Rejecting downloaded books with a reason, the chat that turns it into a rule, and the rules."""
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -271,3 +272,41 @@ def test_a_chapters_only_rule_is_left_out_of_the_synopsis_screen_but_used_in_the
     assert all(row["chapters_only"] for row in st.rules())
     assert Reviewer(None, CFG, [("all", "old style two-part rule")]).user_rules == [("all", "old style two-part rule", False)]
     st.close()
+
+
+def test_reject_with_a_stuck_shelf_copy_still_opens_the_chat(tmp_path, monkeypatch):
+    w = Web(tmp_path, [ChatTurn(question="Is a harem always a dealbreaker?")])
+    nid = w.book()
+    cfg = load_config(tmp_path / "config.yaml")
+    with State(w.db) as st:
+        shelf, other = library.create_shelf(st, cfg, "keep"), library.create_shelf(st, cfg, "later")
+        stuck = library.accept(st, cfg, nid, shelf)
+    real = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        if self.resolve() == stuck.resolve():
+            raise PermissionError(f"in use: {self}")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    r = w.post(f"/novel/{nid}/reject", tag="weak prose")
+    assert "Is a harem always a dealbreaker?" in r.text and "could not be removed" in r.text
+    assert r.url.path.startswith("/rejection/")
+    # the Shelves page offers only Remove for the leftover, and moving it is refused
+    page = w.client.get("/shelves").text
+    assert "Leftover copy" in page and 'action="/shelves/remove"' in page
+    assert 'action="/shelves/move"' not in page and 'value="read">Already read' not in page
+    r = w.post("/shelves/move", id=nid, shelf=other, from_shelf=shelf)
+    assert "leftover copy" in r.text and stuck.is_file()
+
+
+def test_removing_a_leftover_keeps_a_read_book_read_when_its_file_is_gone(tmp_path):
+    w = Web(tmp_path, [])
+    nid = w.book()
+    cfg = load_config(tmp_path / "config.yaml")
+    with State(w.db) as st:
+        shelf = library.create_shelf(st, cfg, "keep")
+        copy = library.accept(st, cfg, nid, shelf)
+        st.set_state(nid, "read", file_path=str(tmp_path / "gone.epub"))
+        library.remove_from_shelf(st, cfg, nid, shelf)
+        assert not copy.exists() and st.get_novel(nid)["state"] == "read"

@@ -40,6 +40,18 @@ class LibraryError(Exception):
     pass
 
 
+class ShelfCopiesLeft(LibraryError):
+    """The book was handled and recorded, but some of its shelf copies could not be removed."""
+
+    def __init__(self, message: str, rejection_id: int | None = None) -> None:
+        super().__init__(message)
+        self.rejection_id = rejection_id   # set by reject(): its chat can still go on
+
+
+# states a book leaves the shelves in: a shelf row it still has is a copy that could not be removed
+_OFF_SHELF = ("read", "discarded")
+
+
 def check_library_epub(cfg: Config, path: str | Path, *, must_exist: bool = False,
                        cfgs=()) -> Path:
     """Validate that `path` is a non-symlink `.epub` contained within a configured `library_dir`."""
@@ -383,12 +395,13 @@ def _cleanup_shelf_copies(state: State, cfg: Config, nid: int, *, keep: Path | N
     return stuck
 
 
-def _raise_stuck(novel: dict, done: str, stuck: list[str]) -> None:
+def _raise_stuck(novel: dict, done: str, stuck: list[str],
+                 rejection_id: int | None = None) -> None:
     """Report leftover shelf copies, once the database already says what happened to the book."""
     if stuck:
-        raise LibraryError(f"'{novel['title']}' is {done}, but these shelf copies could not be "
-                           f"removed (still listed under Shelves; remove them there): "
-                           + "; ".join(stuck))
+        raise ShelfCopiesLeft(f"'{novel['title']}' is {done}, but these shelf copies could not be "
+                              f"removed (still listed under Shelves; remove them there): "
+                              + "; ".join(stuck), rejection_id)
 
 
 def _filename(novel: dict) -> str:
@@ -476,7 +489,7 @@ def reject(state: State, cfg: Config, nid: int, tags: list[str], note: str,
     reason = "; ".join([*tags, note.strip()] if note.strip() else tags) or "rejected by you"
     state.set_state(nid, "discarded", reason=reason)
     rid = state.add_rejection(nid, category, tags, note.strip())
-    _raise_stuck(novel, "rejected", stuck)
+    _raise_stuck(novel, "rejected", stuck, rid)
     return rid
 
 
@@ -607,6 +620,9 @@ def move_book(state: State, cfg: Config, nid: int, shelf_id: int, *,
               from_shelf_id: int | None = None, cfgs=()) -> Path:
     """Move a book's copy from one shelf to another (leaving other shelves and inbox intact)."""
     novel = _book(state, nid)
+    if novel["state"] in _OFF_SHELF:
+        raise LibraryError(f"'{novel['title']}' is {novel['state']}: this is a leftover copy, "
+                           "remove it instead of moving it")
     entries = state.novel_shelves(novel_id=nid)
     if from_shelf_id is not None:
         src_entry = next((e for e in entries if e["shelf_id"] == from_shelf_id), None)
@@ -639,8 +655,8 @@ def move_book(state: State, cfg: Config, nid: int, shelf_id: int, *,
 
 def remove_from_shelf(state: State, cfg: Config, nid: int, shelf_id: int, *, cfgs=()) -> None:
     """Remove a book from one shelf. Deletes the shelf copy when another copy exists (inbox or
-    another shelf) or the book was discarded and its file deleted (a leftover copy); for a legacy
-    single-copy shelved book, moves it back to its batch inbox."""
+    another shelf) or the book is read or discarded (a leftover copy, even if the book's own file
+    is gone); for a legacy single-copy shelved book, moves it back to its batch inbox."""
     novel = _book(state, nid)
     entry = state.get_novel_shelf(nid, shelf_id)
     if entry is None:
@@ -651,7 +667,7 @@ def remove_from_shelf(state: State, cfg: Config, nid: int, shelf_id: int, *, cfg
         and Path(novel["file_path"]).is_file()
         and Path(novel["file_path"]).resolve() != Path(entry["file_path"]).resolve()
     )
-    leftover = novel["state"] == "discarded" and not novel["file_path"]
+    leftover = novel["state"] in _OFF_SHELF
     if has_other_file or others or leftover:
         _unlink_shelf_copy(
             cfg, entry["file_path"],

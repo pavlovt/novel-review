@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from .. import library
 from ..config import load_config
 from ..filters import Candidate, matching_categories
-from ..library import LibraryError
+from ..library import LibraryError, ShelfCopiesLeft
 from ..state import State
 from .run_screens import _back, _form, _one, configs_by_language
 
@@ -126,11 +126,15 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
                     return _back("/inbox", err="only books waiting in the inbox can be rejected here")
                 # its category is one of its own language's (a Russian book: config.ru.yaml's)
                 cats = matching_categories(Candidate.from_row(novel), book_cfg(st, novel))
-                rid = library.reject(st, c, novel_id, tags, note, cats[0] if cats else None)
+                warning = ""
+                try:
+                    rid = library.reject(st, c, novel_id, tags, note, cats[0] if cats else None)
+                except ShelfCopiesLeft as e:   # rejected all the same: the chat goes on
+                    rid, warning = e.rejection_id, str(e)
                 take_turn(st, rid)
         except LibraryError as e:
             return _back("/inbox", err=str(e))
-        return RedirectResponse(f"/rejection/{rid}", status_code=303)
+        return _back(f"/rejection/{rid}", err=warning)
 
     # the chat -----------------------------------------------------------------------------------
     @app.get("/rejection/{rid}")
