@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Delete discarded files{% endblock %}
 {% block body %}
+<p><a class="back secondary" role="button" href="/batches" data-transient>&larr; Back</a></p>
 <h1>Delete discarded files</h1>
 <p>This permanently deletes {{ files|length }} EPUB file(s). The books stay recorded so they are never fetched again. This cannot be undone.</p>
 <ul>{% for n in files %}<li>{{ n.title }}</li>{% endfor %}</ul>

@@ -2,6 +2,7 @@
 {% from "_stages.html" import details %}
 {% block title %}{{ novel.title }}{% endblock %}
 {% block body %}
+<p><a class="back secondary" role="button" href="/">&larr; Back</a></p>
 <h1>{{ novel.title }}</h1>
 <p><span class="state state-{{ novel.state }}">{{ novel.state }}</span>
   {% if novel.reason %}{{ novel.reason }}{% endif %}</p>

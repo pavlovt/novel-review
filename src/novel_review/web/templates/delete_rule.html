@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Delete rule{% endblock %}
 {% block body %}
+<p><a class="back secondary" role="button" href="/rules" data-transient>&larr; Back</a></p>
 <h1>Delete this rule?</h1>
 <p><strong>{{ rule.text }}</strong> ({{ "every category" if rule.scope == "all" else rule.scope }}, {{ "on" if rule.active else "off" }})</p>
 <p>Deleting cannot be undone. To stop using the rule for a while, switch it off instead and switch it on again later.</p>

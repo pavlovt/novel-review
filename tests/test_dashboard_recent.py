@@ -51,3 +51,14 @@ def test_recent_runs_offer_pause_then_resume(tmp_path):
         assert resume not in recent() and pause not in recent()
     finally:
         runner.unregister_control(rid, ctrl)
+
+
+def test_detail_page_has_a_back_button_at_the_top(tmp_path):
+    db = tmp_path / "t.db"
+    with State(db) as st:
+        nid = st.add_novel(url="https://novelfull.com/a", site="novelfull.com", title="A")
+    client = TestClient(create_app(db, tmp_path / "config.yaml"))
+    page = client.get(f"/novel/{nid}").text
+    assert page.index('class="back') < page.index("<h1>")
+    assert "/static/back.js" in page
+    assert client.get("/static/back.js").status_code == 200

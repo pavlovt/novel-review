@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Rejected: {{ novel.title }}{% endblock %}
 {% block body %}
+<p><a class="back secondary" role="button" href="/rules">&larr; Back</a></p>
 <h1>Rejected: <a href="/novel/{{ novel.id }}">{{ novel.title }}</a></h1>
 <p>{% if rej.tags %}<strong>{{ rej.tags|join(", ") }}</strong>{% endif %}{% if rej.note %} &mdash; {{ rej.note }}{% endif %}</p>
 <div class="card">
