@@ -1,6 +1,6 @@
 """A run (PLAN 3a, stage 6): fill each category's quota, best-rated candidates first, spending AI
 money only on novels that are not duplicates. Idempotent and resumable: states rejected, inbox,
-shelved, discarded and downloaded are never reviewed or downloaded again, and an 'approved' novel
+discarded and downloaded are never reviewed or downloaded again, and an 'approved' novel
 without a file is downloaded without a new review."""
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from .state import State, _now
 
 BATCH_SIZE = 500   # Opus requests per batch (the API allows far more; prompts are large)
 PAID_HOSTS = russian_sources.PAID_HOSTS   # reviewed there; free works download directly, paid fall back
-_TAKEN = ("inbox", "shelved", "downloaded", "discarded", "read")
+_TAKEN = ("inbox", "downloaded", "discarded", "read")
 _DONE = ("rejected", *_TAKEN)
 UNKNOWN_CHAPTERS = 500   # what a book counts for in a site's queue when its chapter count is unknown
 MAX_ERROR_ATTEMPTS = 3
@@ -503,6 +503,13 @@ def _download(state: State, cfg: Config, row: dict, download_fn: Callable, *, cf
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def book_lock(state: State, cfg: Config, row: dict, cfgs) -> Path:
+    """The run lock a download of this book takes: a book of the Russian source family or in
+    Russian takes the Russian one."""
+    lang = library.book_language(state, row, cfgs)
+    return lock_file(cfg, "ru" if host_of(row["url"]) in russian_sources.RU_HOSTS else lang)
+
+
 def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = engine.download,
                  lock_path: str | Path | None = None, *, cfgs=()) -> None:
     """'Download now' from the novel detail screen: one book straight to the inbox, without a
@@ -512,10 +519,7 @@ def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = en
     if row is None:
         raise ValueError(f"no novel with id {nid}")
     effective_cfgs = cfgs or (cfg,)
-    lang = library.book_language(state, row, effective_cfgs)
-    # a book of the Russian source family or Russian language takes the Russian run lock
-    lock_lang = "ru" if host_of(row["url"]) in russian_sources.RU_HOSTS or lang == "ru" else lang
-    lock = Path(lock_path) if lock_path else lock_file(cfg, lock_lang)
+    lock = Path(lock_path) if lock_path else book_lock(state, cfg, row, effective_cfgs)
     _acquire(lock)
     try:
         _download(state, cfg, row, download_fn, cfgs=effective_cfgs)

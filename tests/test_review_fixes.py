@@ -63,7 +63,7 @@ def test_a_missing_page_is_still_permanent():
 
 # 2. an imported book can be opened after it moved into the library -----------------------------
 
-def test_an_imported_book_opens_in_place_and_after_it_moved_to_a_shelf(tmp_path):
+def test_an_imported_book_opens_in_place(tmp_path):
     w = Web(tmp_path)
     src = tmp_path / "external" / "_inbox" / "Local Book.epub"
     src.parent.mkdir(parents=True)
@@ -73,16 +73,6 @@ def test_an_imported_book_opens_in_place_and_after_it_moved_to_a_shelf(tmp_path)
         nid = st.all_novels("inbox")[0]["id"]
     r = w.post("/inbox/action", action="open", id=nid)
     assert w.opened == [str(src.resolve())] and not _errors(r.text)   # in place, outside the library
-
-    w.post("/shelves/create", name="Fav")
-    with State(w.db) as st:
-        sid = st.shelves()[0]["id"]
-    w.post("/inbox/action", action="accept", id=nid, shelf=sid)
-    w.opened.clear()
-    r = w.post("/inbox/action", action="open", id=nid, next="/shelves")
-    with State(w.db) as st:
-        moved = st.get_novel(nid)["file_path"]
-    assert w.opened == [moved] and not _errors(r.text)               # now inside the library
 
 
 def test_a_forged_local_row_is_still_refused(tmp_path):

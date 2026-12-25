@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Delete a favorite{% endblock %}
+{% block body %}
+<h1>Delete {{ "this favorite book" if favorites|length == 1 else "these favorite books" }}?</h1>
+<ul>{% for n in favorites %}<li><a href="/novel/{{ n.id }}">{{ n.title }}</a></li>{% endfor %}</ul>
+<p>{{ "It is" if favorites|length == 1 else "They are" }} in Favorites. Deleting removes {{ "it" if favorites|length == 1 else "them" }} from Favorites and moves {{ "the file" if favorites|length == 1 else "the files" }} to Discarded.
+You can undo that on the book's page or under Runs until you run "Delete discarded files"; undoing does not put a book back in Favorites.</p>
+{% if ids|length > favorites|length %}<p>The other selected books ({{ ids|length - favorites|length }}) are deleted too.</p>{% endif %}
+<form method="post" action="/inbox/action">
+  {% for i in ids %}<input type="hidden" name="id" value="{{ i }}">{% endfor %}
+  <input type="hidden" name="next" value="{{ back }}">
+  <input type="hidden" name="drop_favorite" value="yes">
+  <button type="submit" name="action" value="discard">Yes, delete</button> <a href="{{ back }}">Cancel</a>
+</form>
+{% endblock %}

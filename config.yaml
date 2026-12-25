@@ -170,7 +170,7 @@ dedup:
 
 download:
   format: epub
-  library_dir: D:/Books/novels                   # <lang>/_inbox/<batch>/, <lang>/_read/, <lang>/_discarded/ and <lang>/<shelf>/
+  library_dir: D:/Books/novels                   # <lang>/_inbox/<batch>/, <lang>/_read/ and <lang>/_discarded/
 
 ui:
   show_inbox: false                              # set true to show the Inbox link in the top menu

@@ -12,7 +12,7 @@ form.filters select, form.filters input, form.filters button,
 .actions select, .actions input, .actions button, td form button, td form input { width: auto; margin-bottom: 0; }
 .actions form, td form { display: inline; margin: 0; }
 .state { padding: 0 .4rem; border-radius: .3rem; background: var(--pico-code-background-color); }
-.state-approved, .state-shelved { background: #cfe8cf; color: #1d3b1d; }
+.state-approved, .state-favorite, .state-new { background: #cfe8cf; color: #1d3b1d; }
 .state-rejected, .state-discarded { background: #f0cccc; color: #4a1c1c; }
 .msg { background: #cfe8cf; color: #1d3b1d; padding: .3rem .6rem; }
 .err { background: #f0cccc; color: #4a1c1c; padding: .3rem .6rem; }
@@ -98,3 +98,5 @@ summary.batch-summary:hover .batch-title { text-decoration: underline; }
 .state-finished { background: #cfe8cf; color: #1d3b1d; }
 .muted { color: var(--pico-muted-color); }
 .flag-note { color: #e08b8b; }
+ul.categories { margin-bottom: .5rem; }
+label.sub { margin-left: 1.5rem; }

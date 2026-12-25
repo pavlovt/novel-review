@@ -31,29 +31,27 @@
   <button type="submit">Import file</button>
 </form>
 {% endif %}
-{% if on_shelves %}
-<p>On shelves: {% for s in on_shelves %}<span class="state state-shelved">{{ s.shelf_name }}</span> {% endfor %}</p>
+{% if favorite %}
+<p><span class="state state-favorite">&#9733; favorite</span> {{ category_labels|join(", ") }} <a href="/favorites">Favorites</a></p>
 {% endif %}
-{% if novel.state in ("inbox", "shelved", "discarded", "read") and novel.file_path %}
-{# the same buttons the inbox (and shelves, read list) show, here for this one book #}
-{% set on_shelf_ids = on_shelves | map(attribute='shelf_id') | list %}
+{% if novel.state in ("inbox", "read") %}
+<form method="post" action="/inbox/action" class="actions">
+  <input type="hidden" name="id" value="{{ novel.id }}">
+  <input type="hidden" name="next" value="/novel/{{ novel.id }}">
+  {% if favorite %}<button name="action" value="unfavorite" class="secondary">Remove from favorites</button>
+  {% else %}<button name="action" value="favorite">&#9734; Add to favorites</button>{% endif %}
+</form>
+{% endif %}
+{% if novel.state in ("inbox", "discarded", "read") and novel.file_path %}
+{# the same buttons the inbox (and read list) show, here for this one book #}
 <form method="post" action="/inbox/action" class="actions">
   <input type="hidden" name="id" value="{{ novel.id }}">
   <input type="hidden" name="next" value="/novel/{{ novel.id }}">
   {% if novel.state == "inbox" %}
-  <select name="shelf">{% for s in shelves if s.id not in on_shelf_ids %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }})</option>{% endfor %}{% for s in shelves if s.id in on_shelf_ids %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }}) &#x2713;</option>{% endfor %}</select>
-  <button name="action" value="accept">Copy to shelf</button>
   <button name="action" value="read">Already read</button>
   <button name="action" value="open">Open</button>
   <button name="action" value="discard">Discard (no reason)</button>
   <a role="button" class="secondary" href="/novel/{{ novel.id }}/reject">Reject&hellip;</a>
-  {% elif novel.state == "shelved" %}
-  {% if shelves %}
-  <select name="shelf">{% for s in shelves if s.id not in on_shelf_ids %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }})</option>{% endfor %}{% for s in shelves if s.id in on_shelf_ids %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }}) &#x2713;</option>{% endfor %}</select>
-  <button name="action" value="accept">Copy to shelf</button>
-  {% endif %}
-  <button name="action" value="open">Open</button>
-  <button name="action" value="read">Already read</button>
   {% elif novel.state == "read" %}
   <button name="action" value="open">Open</button>
   <button name="action" value="unread">Back to inbox</button>

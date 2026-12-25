@@ -97,28 +97,6 @@ class _OkReviewer:
 
 # M1 ---------------------------------------------------------------------------
 
-def test_m1_non_ru_host_russian_site_accepted_onto_ru_shelf_via_web(tmp_path):
-    en_path, _ru_path, lib, _ = _write_two_configs(tmp_path)
-    db = tmp_path / "t.db"
-    epub = lib / "ru" / "_inbox" / "tmp" / "book.epub"
-    make_epub(epub, "Тест", "Автор")
-    with State(db) as st:
-        nid = st.add_novel(url="https://custom-ru.example/book/1", site="custom-ru.example", title="Тест")
-        st.set_state(nid, "inbox", file_path=str(epub))
-        ru_shelf = library.create_shelf(st, load_config(en_path), "Любимые", "ru")
-
-    client = TestClient(create_app(db, en_path))
-    resp = _post(client, "/inbox/action", action="accept", id=str(nid), shelf=str(ru_shelf))
-    assert resp.status_code == 200
-    assert "accept: 1 done" in resp.text
-    with State(db) as st:
-        novel = st.get_novel(nid)
-        assert novel["state"] == "inbox"
-        assert epub.is_file()
-        ns = st.novel_shelves(novel_id=nid)
-        assert len(ns) == 1 and Path(ns[0]["file_path"]).parent == lib / "ru" / "Любимые"
-
-
 def test_m1_english_run_does_not_hijack_batched_ru_book_from_custom_site(tmp_path):
     en_path, ru_path, _lib, _ = _write_two_configs(tmp_path)
     en_cfg = load_config(en_path)

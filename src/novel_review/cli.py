@@ -297,7 +297,7 @@ def cmd_progress(args, cfg) -> int:
 
 
 def cmd_migrate_library(args, cfg) -> int:
-    """Move the books of the old flat library (one _inbox, _read, _discarded and shelves for both
+    """Move the books of the old flat library (one _inbox, _read, _discarded and shelf folders for both
     languages) into the folder per language. Shows the list; moves only with --apply."""
     from . import library
     from .config import LANGUAGES

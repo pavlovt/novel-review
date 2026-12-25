@@ -755,7 +755,7 @@ def test_lists_filter_by_language(tmp_path):
     assert "Русская Книга" in only_ru and "English Book" not in only_ru
     only_en = env.client.get("/read?lang=en").text
     assert "English Book" in only_en and "Русская Книга" not in only_en
-    for page in ("/inbox", "/shelves"):
+    for page in ("/inbox", "/favorites"):
         assert "Language:" in env.client.get(page + "?lang=ru").text
 
 

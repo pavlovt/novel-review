@@ -1,13 +1,12 @@
-"""Library on disk (PLAN 3a): inbox, shelves, discarded files and importing existing EPUBs.
-A library: no CLI or HTTP code. Files are never overwritten: shelving copies a book from its
-batch folder in `_inbox/<batch>/` into `<lang>/<shelf>/`, leaving the batch copy in place;
-`remove_from_shelf`, `discard`, and `mark_read` clean up shelf copies safely (never deleting
-a book's sole remaining file). The only other deletions are `delete_discarded`, removing an
-emptied shelf folder, `sweep_tmp` for downloads' leftover temp folders, and undoing the half-made
-file of a copy or move that failed.
+"""Library on disk (PLAN 3a): inbox, read and discarded files, favorites with their categories,
+and importing existing EPUBs. A library: no CLI or HTTP code. Files are never overwritten by a
+move; the one replacement is `replace_epub`, a newer download of the same book. Favorites are a
+mark in the database: no file is copied. The only deletions are `delete_discarded`, removing an
+empty run folder, `sweep_tmp` for downloads' leftover temp folders, and undoing the half-made
+file of a move that failed.
 
 Layout: <library_dir>/<language>/_inbox/<batch folder>/ holds the books of one run (a batch);
-<language>/_read, <language>/_discarded and <language>/<shelf> are flat. Each language has its own."""
+<language>/_read and <language>/_discarded are flat. Each language has its own."""
 from __future__ import annotations
 
 import contextlib
@@ -20,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from xml.etree import ElementTree as ET
 
+from . import engine, fb2
 from .config import Config
 from .dedup import check_duplicate
 from .state import State
@@ -40,16 +40,11 @@ class LibraryError(Exception):
     pass
 
 
-class ShelfCopiesLeft(LibraryError):
-    """The book was handled and recorded, but some of its shelf copies could not be removed."""
-
-    def __init__(self, message: str, rejection_id: int | None = None) -> None:
-        super().__init__(message)
-        self.rejection_id = rejection_id   # set by reject(): its chat can still go on
+class FavoriteBook(LibraryError):
+    """The book is in Favorites: deleting it needs your yes first."""
 
 
-# states a book leaves the shelves in: a shelf row it still has is a copy that could not be removed
-_OFF_SHELF = ("read", "discarded")
+_CAN_FAVORITE = ("inbox", "read")
 
 
 def check_library_epub(cfg: Config, path: str | Path, *, must_exist: bool = False,
@@ -135,11 +130,6 @@ def read_dir(cfg: Config, lang: str | None = None) -> Path:
     return _dir(_root(cfg) / (lang or cfg.language) / READ)
 
 
-def shelf_dir(cfg: Config, name: str, lang: str | None = None) -> Path:
-    return _dir(_root(cfg) / (lang or cfg.language) / name)
-
-
-# batches ------------------------------------------------------------------
 _CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
 
 
@@ -351,59 +341,6 @@ def _move(state: State, novel: dict, dest_dir: Path) -> Path:
     return _move_path(novel["file_path"] or "", novel["title"], dest_dir)
 
 
-def _copy(novel: dict, dest_dir: Path) -> Path:
-    """Copy the novel's EPUB into dest_dir under a unique name; returns the copy's path."""
-    src = Path(novel["file_path"] or "")
-    if not novel["file_path"] or not src.is_file():
-        raise LibraryError(f"EPUB file of '{novel['title']}' not found: {src}")
-    target = _unique(dest_dir, src.name)
-    try:
-        shutil.copy2(str(src), str(target))
-    except OSError:
-        _discard_partial(src, target)
-        raise
-    return target
-
-
-def _unlink_shelf_copy(cfg: Config, path: str | Path, *, keep: Path | None = None, cfgs=()) -> None:
-    """Remove a shelf copy inside a configured library directory (never touching `keep`).
-    A copy that is already gone is not an error, wherever it was."""
-    try:
-        os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return
-    resolved = check_library_epub(cfg, path, cfgs=cfgs)
-    if keep is not None and resolved == keep.resolve():
-        return
-    if resolved.is_file():
-        resolved.unlink()
-
-
-def _cleanup_shelf_copies(state: State, cfg: Config, nid: int, *, keep: Path | None = None,
-                          cfgs=()) -> list[str]:
-    """Unlink every shelf copy recorded for `nid` (except `keep`). A copy that cannot be removed
-    does not stop the others and keeps its novel_shelves row, so the Shelves page still shows it
-    and Remove can be tried again. Returns one message per such copy."""
-    stuck = []
-    for entry in state.novel_shelves(novel_id=nid):
-        try:
-            _unlink_shelf_copy(cfg, entry["file_path"], keep=keep, cfgs=cfgs)
-        except (LibraryError, OSError) as e:
-            stuck.append(f"{entry['file_path']} ({e})")
-        else:
-            state.remove_novel_shelf(nid, entry["shelf_id"])
-    return stuck
-
-
-def _raise_stuck(novel: dict, done: str, stuck: list[str],
-                 rejection_id: int | None = None) -> None:
-    """Report leftover shelf copies, once the database already says what happened to the book."""
-    if stuck:
-        raise ShelfCopiesLeft(f"'{novel['title']}' is {done}, but these shelf copies could not be "
-                              f"removed (still listed under Shelves; remove them there): "
-                              + "; ".join(stuck), rejection_id)
-
-
 def _filename(novel: dict) -> str:
     title = _safe_name(novel["title"]) or "untitled"
     author = _safe_name(novel["author"] or "")
@@ -440,57 +377,33 @@ def _latest_total(state: State, nid: int) -> float | None:
     return scores[-1]["total"] if scores else None
 
 
-def accept(state: State, cfg: Config, nid: int, shelf_id: int, *, cfgs=()) -> Path:
-    """Copy a book from its batch folder onto a shelf, keeping it in its batch on disk and in
-    the inbox UI. A book can be copied onto multiple shelves."""
-    novel = _book(state, nid)
-    if novel["state"] not in ("inbox", "shelved"):
-        raise LibraryError("only books in the inbox or on a shelf can be copied to a shelf")
-    shelf = state.get_shelf(shelf_id)
-    if shelf is None:
-        raise LibraryError(f"no shelf with id {shelf_id}")
-    lang = book_language(state, novel, cfgs or (cfg,))
-    if shelf["language"] != lang:
-        raise LibraryError(f"shelf '{shelf['name']}' is for {shelf['language']} books, "
-                           f"this book is {lang}")
-    if state.get_novel_shelf(nid, shelf_id) is not None:
-        raise LibraryError(f"'{novel['title']}' is already on shelf '{shelf['name']}'")
-    target = _copy(novel, shelf_dir(cfg, shelf["name"], lang))
-    state.add_novel_shelf(nid, shelf_id, str(target))
-    state.add_decision(nid, "accept", shelf_id, _latest_total(state, nid))
-    return target
-
-
-def _discard(state: State, cfg: Config, novel: dict, *, cfgs=()) -> tuple[Path, list[str]]:
-    """Discard the book; returns its new path and the shelf copies that stayed behind."""
+def _discard(state: State, cfg: Config, novel: dict, *, cfgs=(), drop_favorite=False) -> Path:
+    """Discard the book; returns its new path. A favorite is only discarded with `drop_favorite`,
+    and leaves Favorites once its file has moved (a file that is open stays, favorite and all)."""
     nid = novel["id"]
+    favorite = state.get_favorite(nid) is not None
+    if favorite and not drop_favorite:
+        raise FavoriteBook(f"'{novel['title']}' is in Favorites: confirm that you want to delete it")
     target = _move(state, novel, discarded_dir(cfg, book_language(state, novel, cfgs or (cfg,))))
-    # the file has moved: record that before touching the shelf copies, which may fail
     state.set_state(nid, "discarded", file_path=str(target))
-    state.clear_shelf_id(nid)
+    if favorite:
+        state.remove_favorite(nid)
     state.add_decision(nid, "discard", None, _latest_total(state, nid))
-    return target, _cleanup_shelf_copies(state, cfg, nid, keep=target, cfgs=cfgs)
-
-
-def discard(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
-    """Raises LibraryError, with the book already discarded, if a shelf copy stayed behind."""
-    novel = _book(state, nid)
-    target, stuck = _discard(state, cfg, novel, cfgs=cfgs)
-    _raise_stuck(novel, "discarded", stuck)
     return target
+
+
+def discard(state: State, cfg: Config, nid: int, *, cfgs=(), drop_favorite=False) -> Path:
+    return _discard(state, cfg, _book(state, nid), cfgs=cfgs, drop_favorite=drop_favorite)
 
 
 def reject(state: State, cfg: Config, nid: int, tags: list[str], note: str,
-           category: str | None = None, *, cfgs=()) -> int:
+           category: str | None = None, *, cfgs=(), drop_favorite=False) -> int:
     """Discard a downloaded book and record why. Returns the id of the rejection (the chat that
     follows hangs on it)."""
-    novel = _book(state, nid)
-    _, stuck = _discard(state, cfg, novel, cfgs=cfgs)
+    _discard(state, cfg, _book(state, nid), cfgs=cfgs, drop_favorite=drop_favorite)
     reason = "; ".join([*tags, note.strip()] if note.strip() else tags) or "rejected by you"
     state.set_state(nid, "discarded", reason=reason)
-    rid = state.add_rejection(nid, category, tags, note.strip())
-    _raise_stuck(novel, "rejected", stuck, rid)
-    return rid
+    return state.add_rejection(nid, category, tags, note.strip())
 
 
 def _own_batch_dir(state: State, cfg: Config, novel: dict, *, cfgs=()) -> Path:
@@ -509,17 +422,14 @@ def undo_discard(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
 
 
 def mark_read(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
-    """A book from the inbox or a shelf that you have already read: it goes to the read folder and
+    """A book from the inbox that you have already read: it goes to the read folder and
     is never fetched again. The decision counts as a keep for 'AI vs you'."""
     novel = _book(state, nid)
-    if novel["state"] not in ("inbox", "shelved"):
-        raise LibraryError("only books in the inbox or on a shelf can be marked as read")
+    if novel["state"] != "inbox":
+        raise LibraryError("only books in the inbox can be marked as read")
     target = _move(state, novel, read_dir(cfg, book_language(state, novel, cfgs or (cfg,))))
     state.set_state(nid, "read", file_path=str(target))
-    state.clear_shelf_id(nid)
     state.add_decision(nid, "read", None, _latest_total(state, nid))
-    _raise_stuck(novel, "marked as read",
-                 _cleanup_shelf_copies(state, cfg, nid, keep=target, cfgs=cfgs))
     return target
 
 
@@ -555,135 +465,110 @@ def delete_discarded(state: State, cfg: Config, *, cfgs=()) -> int:
     return count
 
 
-# shelves ------------------------------------------------------------------
-def _valid_shelf_name(state: State, name: str, ignore_id: int | None = None) -> str:
-    # one name list for both languages: a shelf name is taken once, whatever its language
-    name = name.strip()
-    if not name or name.startswith("_"):
-        raise LibraryError("shelf name must not be empty or start with '_'")
-    if _ILLEGAL.search(name) or name != name.rstrip(" .") or name.split(".")[0].casefold() in _RESERVED:
-        raise LibraryError(f"'{name}' is not a valid folder name")
-    for s in state.shelves():
-        if s["id"] != ignore_id and s["name"].casefold() == name.casefold():
-            raise LibraryError(f"shelf '{name}' already exists")
+# favorites and categories ---------------------------------------------------
+def add_favorite(state: State, nid: int) -> None:
+    """Mark a book you have (in the inbox or read) as a favorite. No file is copied or moved."""
+    novel = _book(state, nid)
+    if novel["state"] not in _CAN_FAVORITE:
+        raise LibraryError(f"'{novel['title']}' is {novel['state']}: only books in the inbox or "
+                           "already read can be favorites")
+    # keeping a book from the inbox is your yes to the AI's pick ("AI vs you")
+    if state.add_favorite(nid) and novel["state"] == "inbox":
+        state.add_decision(nid, "accept", None, _latest_total(state, nid))
+
+
+def _category(state: State, category_id: int) -> dict:
+    category = state.get_category(category_id)
+    if category is None:
+        raise LibraryError(f"no category with id {category_id}")
+    return category
+
+
+def _valid_category_name(state: State, name: str, parent_id: int | None,
+                         ignore_id: int | None = None) -> str:
+    name = " ".join(name.split())
+    if not name or len(name) > 80:
+        raise LibraryError("a category name must have 1 to 80 characters")
+    for c in state.categories():   # casefold in Python: SQLite's NOCASE knows only ASCII
+        if c["parent_id"] == parent_id and c["id"] != ignore_id and c["name"].casefold() == name.casefold():
+            raise LibraryError(f"category '{name}' already exists")
     return name
 
 
-def create_shelf(state: State, cfg: Config, name: str, lang: str | None = None) -> int:
-    lang = lang or cfg.language
-    name = _valid_shelf_name(state, name)
-    shelf_dir(cfg, name, lang)
-    return state.add_shelf(name, lang)
+def create_category(state: State, name: str, parent_id: int | None = None) -> int:
+    """Two levels: categories, and subcategories inside them."""
+    if parent_id is not None and _category(state, parent_id)["parent_id"] is not None:
+        raise LibraryError("a subcategory cannot have subcategories of its own")
+    return state.add_category(_valid_category_name(state, name, parent_id), parent_id)
 
 
-def rename_shelf(state: State, cfg: Config, shelf_id: int, new_name: str) -> None:
-    shelf = state.get_shelf(shelf_id)
-    if shelf is None:
-        raise LibraryError(f"no shelf with id {shelf_id}")
-    new_name = _valid_shelf_name(state, new_name, ignore_id=shelf_id)
-    base = _root(cfg) / shelf["language"]
-    old, new = base / shelf["name"], base / new_name
-    old_resolved = old.resolve()   # stored paths may be resolved (import-library) or not
-    if new.exists() and old_resolved != new.resolve():
-        raise LibraryError(f"folder '{new}' already exists")
-    if old.is_dir():
-        old.rename(new)
-    else:
-        new.mkdir(parents=True, exist_ok=True)
-    for row in state.novel_shelves(shelf_id=shelf_id):
-        fp = row["file_path"]
-        if fp and Path(fp).parent.resolve() == old_resolved:
-            state.set_novel_shelf_path(row["novel_id"], shelf_id, str(new / Path(fp).name))
-    for novel in state.all_novels("shelved"):
-        fp = novel["file_path"]
-        if novel["shelf_id"] == shelf_id and fp and Path(fp).parent.resolve() == old_resolved:
-            state.set_file_path(novel["id"], str(new / Path(fp).name))
-    state.rename_shelf(shelf_id, new_name)
+def rename_category(state: State, category_id: int, name: str) -> None:
+    parent_id = _category(state, category_id)["parent_id"]
+    state.rename_category(category_id, _valid_category_name(state, name, parent_id, category_id))
 
 
-def delete_shelf(state: State, cfg: Config, shelf_id: int) -> None:
-    shelf = state.get_shelf(shelf_id)
-    if shelf is None:
-        raise LibraryError(f"no shelf with id {shelf_id}")
-    folder = _root(cfg) / shelf["language"] / shelf["name"]
-    if folder.is_dir() and any(folder.iterdir()):
-        raise LibraryError(f"shelf '{shelf['name']}' is not empty")
+def delete_category(state: State, category_id: int) -> None:
+    _category(state, category_id)
+    state.delete_category(category_id)
+
+
+def set_categories(state: State, nid: int, category_ids: list[int]) -> None:
+    """Put a favorite in exactly these categories (it can be in several)."""
+    if state.get_favorite(nid) is None:
+        raise LibraryError(f"'{_book(state, nid)['title']}' is not in Favorites")
+    for category_id in category_ids:
+        _category(state, category_id)
+    state.set_favorite_categories(nid, category_ids)
+
+
+# updating a book -------------------------------------------------------------
+def _text_length(path: Path) -> int:
     try:
-        state.delete_shelf(shelf_id)
-    except ValueError as e:
-        raise LibraryError(str(e)) from e
-    if folder.is_dir():
-        folder.rmdir()
+        return fb2.epub_stats(path.read_bytes())["text_length"]
+    except (fb2.Fb2Error, OSError):
+        return 0
 
 
-def move_book(state: State, cfg: Config, nid: int, shelf_id: int, *,
-              from_shelf_id: int | None = None, cfgs=()) -> Path:
-    """Move a book's copy from one shelf to another (leaving other shelves and inbox intact)."""
+def replace_epub(state: State, cfg: Config, nid: int, new_path: str | Path, listed: int,
+                 *, cfgs=()) -> int | None:
+    """Replace the book's file with a newer download, only when it holds more: returns the number
+    of chapters gained, 0 when the old file is kept, or None when it gained text whose chapters
+    cannot be counted. `listed` is the source's chapter count at the time of the download. The
+    book's own count moves only by what actually arrived, so missing chapters show up again."""
     novel = _book(state, nid)
-    if novel["state"] in _OFF_SHELF:
-        raise LibraryError(f"'{novel['title']}' is {novel['state']}: this is a leftover copy, "
-                           "remove it instead of moving it")
-    entries = state.novel_shelves(novel_id=nid)
-    if from_shelf_id is not None:
-        src_entry = next((e for e in entries if e["shelf_id"] == from_shelf_id), None)
-        if src_entry is None:
-            raise LibraryError("book is not on that shelf")
-    elif len(entries) == 1:
-        src_entry = entries[0]
-    elif len(entries) > 1:
-        raise LibraryError("choose which shelf to move the book from")
+    if novel["state"] not in _CAN_FAVORITE:
+        raise LibraryError(f"'{novel['title']}' was {novel['state']} during the download")
+    new = Path(new_path)
+    old = Path(novel["file_path"]) if novel["file_path"] else None
+    new_n = engine.epub_chapter_count(new)
+    if old is None or not old.is_file():   # no file to compare with: the download becomes it
+        lang = book_language(state, novel, cfgs or (cfg,))
+        folder = read_dir(cfg, lang) if novel["state"] == "read" else _own_batch_dir(state, cfg, novel, cfgs=cfgs)
+        target = _unique(folder, _filename(novel))
+        _move_file(new, target)
+        state.set_file_path(nid, str(target))
+        if new_n >= listed:
+            state.set_chapters(nid, listed)
+        return new_n or None
+    check_library_epub(cfg, old, cfgs=cfgs)
+    old_n = engine.epub_chapter_count(old)
+    if old_n and new_n:
+        gained: int | None = max(0, new_n - old_n)
     else:
-        raise LibraryError("only shelved books can be moved; use accept")
-    shelf = state.get_shelf(shelf_id)
-    if shelf is None:
-        raise LibraryError(f"no shelf with id {shelf_id}")
-    lang = book_language(state, novel, cfgs or (cfg,))
-    if shelf["language"] != lang:
-        raise LibraryError(f"shelf '{shelf['name']}' is for {shelf['language']} books, "
-                           f"this book is {lang}")
-    if shelf_id == src_entry["shelf_id"]:
-        return Path(src_entry["file_path"])
-    if state.get_novel_shelf(nid, shelf_id) is not None:
-        raise LibraryError(f"'{novel['title']}' is already on shelf '{shelf['name']}'")
-    target = _move_path(src_entry["file_path"], novel["title"], shelf_dir(cfg, shelf["name"], lang))
-    state.remove_novel_shelf(nid, src_entry["shelf_id"])
-    state.add_novel_shelf(nid, shelf_id, str(target))
-    if novel["state"] == "shelved" and novel["file_path"] == src_entry["file_path"]:
-        state.set_state(nid, "shelved", file_path=str(target), shelf_id=shelf_id)
-    return target
-
-
-def remove_from_shelf(state: State, cfg: Config, nid: int, shelf_id: int, *, cfgs=()) -> None:
-    """Remove a book from one shelf. Deletes the shelf copy when another copy exists (inbox or
-    another shelf) or the book is read or discarded (a leftover copy, even if the book's own file
-    is gone); for a legacy single-copy shelved book, moves it back to its batch inbox."""
-    novel = _book(state, nid)
-    entry = state.get_novel_shelf(nid, shelf_id)
-    if entry is None:
-        raise LibraryError("book is not on that shelf")
-    others = [e for e in state.novel_shelves(novel_id=nid) if e["shelf_id"] != shelf_id]
-    has_other_file = bool(
-        novel["file_path"]
-        and Path(novel["file_path"]).is_file()
-        and Path(novel["file_path"]).resolve() != Path(entry["file_path"]).resolve()
-    )
-    leftover = novel["state"] in _OFF_SHELF
-    if has_other_file or others or leftover:
-        _unlink_shelf_copy(
-            cfg, entry["file_path"],
-            keep=Path(novel["file_path"]) if has_other_file else None,
-            cfgs=cfgs,
-        )
-        state.remove_novel_shelf(nid, shelf_id)
-        if novel["state"] == "shelved" and not has_other_file and others:
-            state.set_state(nid, "shelved", file_path=others[0]["file_path"],
-                            shelf_id=others[0]["shelf_id"])
-    else:
-        target = _move_path(entry["file_path"], novel["title"],
-                            _own_batch_dir(state, cfg, novel, cfgs=cfgs))
-        state.remove_novel_shelf(nid, shelf_id)
-        state.set_state(nid, "inbox", file_path=str(target))
-        state.clear_shelf_id(nid)
+        gained = None if _text_length(new) > _text_length(old) else 0
+    if gained == 0:
+        return 0
+    try:
+        os.replace(new, old)
+    except PermissionError as e:
+        raise LibraryError(f"cannot replace '{old.name}': close the book in your reader and try again") from e
+    if gained is None:
+        return None
+    if novel["chapters"] is not None:
+        state.set_chapters(nid, max(novel["chapters"], min(listed, novel["chapters"] + gained)))
+    elif new_n >= listed:
+        state.set_chapters(nid, listed)
+    return gained
 
 
 # import -------------------------------------------------------------------
@@ -715,7 +600,6 @@ def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int
     Each book goes into the 'added by hand' batch of the config's language: that is its language
     from then on (an imported file has no site to tell it). Returns (imported, skipped)."""
     base = Path(dir)
-    root = (_root(cfg) / cfg.language).resolve() if cfg.download.library_dir else None
     known = [SimpleNamespace(**n) for n in state.all_novels()]
     # books on the manual list wait for exactly this file: the file fills the row instead of being
     # skipped as a duplicate of it
@@ -740,12 +624,7 @@ def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int
         held = check_duplicate(cand, waiting, cfg.dedup, decided)
         if held.kind == "duplicate":
             nid = held.match.id
-            shelf_id = _shelf_for(state, root, path)
-            new_state = "inbox" if INBOX in (*parts, base.name) else "shelved"
-            resolved = str(path.resolve())
-            state.set_state(nid, new_state, file_path=resolved, shelf_id=shelf_id)
-            if new_state == "shelved" and shelf_id is not None:
-                state.add_novel_shelf(nid, shelf_id, resolved)
+            state.set_state(nid, "inbox", file_path=str(path.resolve()))
             state.clear_stages(nid, ["manual", "error"])
             state.drop_pending(nid)
             waiting.remove(held.match)
@@ -758,12 +637,7 @@ def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int
         nid = state.add_novel(url=cand.url, site="local", title=title, author=author)
         batch = batch or named_batch(state, cfg.language, HAND_BATCH)
         state.assign_batch(nid, batch["id"])
-        shelf_id = _shelf_for(state, root, path)
-        new_state = "inbox" if INBOX in (*parts, base.name) else "shelved"
-        resolved = str(path.resolve())
-        state.set_state(nid, new_state, file_path=resolved, shelf_id=shelf_id)
-        if new_state == "shelved" and shelf_id is not None:
-            state.add_novel_shelf(nid, shelf_id, resolved)
+        state.set_state(nid, "inbox", file_path=str(path.resolve()))
         known.append(SimpleNamespace(**state.get_novel(nid)))
         imported += 1
     return imported, skipped
@@ -771,16 +645,6 @@ def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int
 
 def _url(path: Path) -> str:
     return path.resolve().as_uri()
-
-
-def _shelf_for(state: State, root: Path | None, path: Path) -> int | None:
-    """Existing shelf whose folder holds the file, if any (`root` is the language's folder)."""
-    if root is None or path.resolve().parent.parent != root:
-        return None
-    for s in state.shelves(root.name):
-        if s["name"] == path.resolve().parent.name:
-            return s["id"]
-    return None
 
 
 # the move from the old flat layout ------------------------------------------
@@ -796,17 +660,12 @@ def _old_layout(root: Path, path: Path, languages) -> bool:
 
 def plan_legacy_move(state: State, cfg: Config, languages=("en", "ru"), *, cfgs=()) -> list[dict]:
     """What `migrate-library` would move: one entry per book still in the old flat layout, with the
-    folder it goes to. Inbox books go to the language's 'legacy' batch. Nothing is changed here.
-    A book on a shelf whose books are of two languages is left out with a reason."""
+    folder it goes to. Inbox books go to the language's 'legacy' batch. Nothing is changed here."""
     effective_cfgs = cfgs or (cfg,)
     root = _root(cfg)
-    books = [n for n in state.novels_in_states(("inbox", "shelved", "read", "discarded"))
+    books = [n for n in state.novels_in_states(("inbox", "read", "discarded"))
              if n["file_path"] and Path(n["file_path"]).is_file()
              and _old_layout(root, Path(n["file_path"]), languages)]
-    shelf_langs: dict[int, set[str]] = {}
-    for n in books:
-        if n["state"] == "shelved":
-            shelf_langs.setdefault(n["shelf_id"], set()).add(book_language(state, n, effective_cfgs))
     plan = []
     for n in books:
         lang = book_language(state, n, effective_cfgs)
@@ -816,24 +675,15 @@ def plan_legacy_move(state: State, cfg: Config, languages=("en", "ru"), *, cfgs=
             entry["dst_dir"] = root / lang / INBOX / LEGACY_BATCH
         elif n["state"] == "read":
             entry["dst_dir"] = root / lang / READ
-        elif n["state"] == "discarded":
-            entry["dst_dir"] = root / lang / DISCARDED
         else:
-            shelf = state.get_shelf(n["shelf_id"]) if n["shelf_id"] else None
-            if shelf is None:
-                entry["skip"] = "on a shelf that no longer exists"
-            elif len(shelf_langs.get(n["shelf_id"], ())) > 1:
-                entry["skip"] = f"shelf '{shelf['name']}' mixes languages: split it by hand"
-            else:
-                entry["dst_dir"] = root / lang / shelf["name"]
+            entry["dst_dir"] = root / lang / DISCARDED
         plan.append(entry)
     return plan
 
 
 def apply_legacy_move(state: State, cfg: Config, plan: list[dict]) -> tuple[int, int]:
     """Do the plan: move each file (never overwriting), record its new path, put the book in the
-    language's 'legacy' batch and set the language of the shelves it moved to. Removes the old
-    folders that end up empty. Returns (moved, skipped)."""
+    language's 'legacy' batch. Removes the old folders that end up empty. Returns (moved, skipped)."""
     moved = skipped = 0
     old_dirs: set[Path] = set()
     for e in plan:
@@ -850,9 +700,6 @@ def apply_legacy_move(state: State, cfg: Config, plan: list[dict]) -> tuple[int,
         shutil.move(str(src), str(target))
         state.set_file_path(novel["id"], str(target))
         old_dirs.add(src.parent)
-        if e["state"] == "shelved" and novel["shelf_id"]:
-            state.set_shelf_language(novel["shelf_id"], e["lang"])
-            state.add_novel_shelf(novel["id"], novel["shelf_id"], str(target))
         if novel.get("batch_id") is None:
             state.assign_batch(novel["id"], named_batch(state, e["lang"], LEGACY_BATCH)["id"])
         moved += 1

@@ -22,7 +22,7 @@ from .run_screens import _back, configs_by_language, pipeline_stages, safe_next
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
-STATES = ["candidate", "rejected", "approved", "downloaded", "inbox", "shelved", "discarded", "read"]
+STATES = ["candidate", "rejected", "approved", "downloaded", "inbox", "discarded", "read"]
 # action -> (new state, decision recorded)
 ACTIONS = {"approve": ("approved", "approve"), "reject": ("rejected", "reject"),
            "re-review": ("candidate", None),
@@ -31,7 +31,7 @@ ACTIONS = {"approve": ("approved", "approve"), "reject": ("rejected", "reject"),
            # download now counts as your approval; the file arrives in the inbox
            "download": ("approved", "approve")}
 # action -> (button label, states it is offered in). None of them applies once the book has a
-# file: from then on it is handled in the inbox and on the shelves.
+# file: from then on it is handled in the inbox and on the read list.
 ALLOWED = {"approve": ("Approve", ("candidate", "rejected")),
            "reject": ("Reject", ("candidate", "approved")),
            "re-review": ("Re-review", ("rejected", "approved")),
@@ -117,7 +117,8 @@ def is_cross_site(request: Request) -> bool:
 
 
 def create_app(db_path, config_path=None, run_starter=None, opener=None,
-               fetch=None, downloader=None, allowed_hosts=None, chatter=None) -> FastAPI:
+               fetch=None, downloader=None, allowed_hosts=None, chatter=None,
+               source_count=None, book_download=None) -> FastAPI:
     """`allowed_hosts` (Host header values, port ignored) turns on a host check that stops DNS
     rebinding; None leaves it off."""
     downloader = downloader or default_downloader
@@ -164,9 +165,11 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
 
     @app.get("/run-active")
     def run_active():
-        """Whether a run or download is working (the desktop shell asks before closing)."""
+        """Whether a run, check or download is working (the desktop shell asks before closing)."""
         from .. import runner
         from ..config import language_configs
+        if app.state.jobs.running():
+            return {"active": True}
         try:   # a run of any language counts
             cfgs = language_configs(config_path or "config.yaml").values()
             return {"active": any(runner.run_active(c) for c in cfgs)}
@@ -230,12 +233,12 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
                    "stages": pipeline_stages(st, novel),
                    "other_stages": _other_stages(st, novel_id),
                    "scores": st.get_scores(novel_id), "decisions": st.decisions(novel_id),
-                   "samples": st.samples(novel_id), "shelves": [], "batch": None,
-                   "on_shelves": st.novel_shelves(novel_id=novel_id),
+                   "samples": st.samples(novel_id), "batch": None,
+                   "favorite": st.get_favorite(novel_id), "category_labels": [],
                    "import_batches": [], "default_batch_id": ""}
-            if novel["state"] in ("inbox", "shelved"):
-                # a book goes onto a shelf of its own language
-                ctx["shelves"] = st.shelves(lang)
+            if ctx["favorite"]:
+                chosen = st.categories_by_novel().get(novel_id, set())
+                ctx["category_labels"] = [c["name"] for c in st.categories() if c["id"] in chosen]
             if not novel["file_path"]:
                 lang_batches = st.batches(lang)
                 import_batches = [{"id": str(b["id"]), "label": b["folder"]} for b in lang_batches]
@@ -306,6 +309,8 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
             if act not in dict(allowed_actions(novel)):
                 raise HTTPException(400, f"'{act}' is not possible for a novel that is "
                                          f"{novel['state']}" + (" and has a file" if novel["file_path"] else ""))
+            if act == "unread" and st.get_favorite(novel_id):
+                raise HTTPException(400, "this book is in Favorites: remove it from there first")
             scores = st.get_scores(novel_id)
             if act in ("re-review", "unread"):
                 # a fresh review: old stage rows (an earlier synopsis pass, a manual or error
@@ -332,6 +337,8 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
 
     from .run_screens import register
     register(app, templates, db_path, config_path, run_starter, opener)
+    from .favorite_screens import register as register_favorites
+    register_favorites(app, templates, db_path, config_path, source_count, book_download)
     from .config_screens import register6
     register6(app, templates, config_path, db_path, fetch)
     from .insight_screens import register7

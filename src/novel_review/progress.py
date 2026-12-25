@@ -18,7 +18,7 @@ from .dedup import fetch_url
 from .state import State
 
 ACCEPTED = ("approved", "downloaded", "inbox")
-_HAS_FILE_STATES = ("downloaded", "inbox", "shelved", "discarded", "read")
+_HAS_FILE_STATES = ("downloaded", "inbox", "discarded", "read")
 SAMPLE_CHAPTERS = 4   # the review's sample (3 first, 1 recent) is cached by lncrawl: not yet a download
 _STAGE_LABELS = {
     "stage1": "Metadata filter",
@@ -108,7 +108,7 @@ def _status_badge(n: dict, dl_status: str, manual: bool, err_stage: dict | None,
         return "Rejected", "rejected"
     if n["state"] == "inbox":
         return "Downloaded", "approved"
-    if n["state"] in ("downloaded", "shelved", "discarded", "read"):
+    if n["state"] in ("downloaded", "discarded", "read"):
         return f"Downloaded ({n['state']})" if n["state"] != "downloaded" else "Downloaded", "approved"
     if manual:
         return "Manual list", "hold"

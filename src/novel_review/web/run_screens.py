@@ -1,4 +1,4 @@
-"""Screens for runs: dashboard, new run, review inbox, shelves, possible duplicates.
+"""Screens for runs: dashboard, new run, review inbox, possible duplicates.
 Plain forms, POST-redirect-GET; messages travel in the ?msg= / ?err= query (escaped on output)."""
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ MAX_POLL_SECONDS = 60.0
 PIPELINE = [("stage1", "Metadata filter"), ("stage2_keywords", "Keyword screen"),
             ("stage2_ai", "AI synopsis screen"), ("stage4", "Text checks"),
             ("stage5", "AI review"), ("dedup", "Duplicate check")]
-_HAS_FILE = {"downloaded", "inbox", "shelved", "discarded", "read"}
+_HAS_FILE = {"downloaded", "inbox", "discarded", "read"}
 
 
 def _fmt(v) -> str:
@@ -153,11 +153,20 @@ def _back(path: str, msg: str = "", err: str = "") -> RedirectResponse:
 
 def safe_next(raw: str, default: str = "/inbox") -> str:
     """Allow only known local return targets (prevents open redirects and query injection)."""
-    if raw in ("/inbox", "/shelves", "/read", "/batches"):
+    if raw in ("/inbox", "/favorites", "/read", "/batches"):
         return raw
     if raw.startswith("/novel/") and raw[len("/novel/"):].isascii() and raw[len("/novel/"):].isdigit():
         return raw
     parts = urlsplit(raw)
+    if not parts.scheme and not parts.netloc and parts.path == "/favorites" and not parts.fragment:
+        qs = parse_qs(parts.query)
+        kept = {}
+        if (qs.get("lang") or [""])[0] in ("en", "ru"):
+            kept["lang"] = qs["lang"][0]
+        category = (qs.get("category") or [""])[0]
+        if category == "none" or (category.isascii() and category.isdigit()):
+            kept["category"] = category
+        return "/favorites" + (f"?{urlencode(kept)}" if kept else "")
     if not parts.scheme and not parts.netloc and parts.path == "/batches" and not parts.fragment:
         qs = parse_qs(parts.query)
         params: dict[str, str] = {}
@@ -550,22 +559,17 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
     # inbox -------------------------------------------------------------------
     def _inbox_ctx(st: State) -> dict:
         cfgs = list(configs_by_language(config_path).values())
-        on_shelves = st.novel_shelves_by_novel()
 
         def card(n):
             scores = st.get_scores(n["id"])
-            ns = on_shelves.get(n["id"], [])
             return {**n, "score": scores[-1] if scores else None,
                     "stages": pipeline_stages(st, n),
                     "file_name": os.path.basename(n["file_path"] or ""),
-                    # its card offers only the shelves of its own language
                     "language": library.book_language(st, n, cfgs),
-                    "on_shelves": ns,
-                    "on_shelf_ids": {s["shelf_id"] for s in ns},
                     "rejection": st.rejection_of(n["id"]) if n["state"] == "discarded" else None}
         return {"inbox": [card(n) for n in st.all_novels("inbox")],
                 "discarded": [card(n) for n in st.all_novels("discarded")],
-                "shelves": st.shelves()}
+                "favorites": st.favorite_ids()}
 
     @app.get("/inbox")
     def inbox(request: Request):
@@ -573,8 +577,6 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             ctx = _inbox_ctx(st)
             lang, ctx["inbox"] = only_lang(request, st, ctx["inbox"])
             ctx["discarded"] = only_lang(request, st, ctx["discarded"])[1]
-            if lang:     # the bar for the ticked books offers the chosen language's shelves
-                ctx["shelves"] = [s for s in ctx["shelves"] if s["language"] == lang]
             chosen, bar, ctx["inbox"] = only_batch(request, st, ctx["inbox"], lang, also=ctx["discarded"])
             if chosen:
                 ctx["discarded"] = [n for n in ctx["discarded"] if n.get("batch_id") == chosen]
@@ -588,22 +590,29 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         form = _form(await request.body())
         act = _one(form, "action")
         ids = [i for i in (_int(x) for x in form.get("id", [])) if i is not None]
-        if act not in ("accept", "discard", "open", "undo", "read", "unread") or not ids:
+        if act not in ("favorite", "unfavorite", "discard", "open", "undo", "read", "unread") or not ids:
             return _back("/inbox", err="choose an action and at least one book")
         done, errors = 0, []
+        back = safe_next(_one(form, "next"), default="/inbox")
+        drop_favorite = _one(form, "drop_favorite") == "yes"
+        if act == "discard" and not drop_favorite:
+            with State(db_path) as st:   # one favorite among them: nothing is deleted until you say
+                favorite = [st.get_novel(i) for i in sorted(st.favorite_ids() & set(ids))]
+            if favorite:
+                return page(request, "confirm_delete_favorite.html",
+                            {"favorites": favorite, "ids": ids, "back": back})
         try:
             c = cfg()
             cfgs = list(configs_by_language(config_path).values()) or [c]
-            shelf_id = _int(_one(form, "shelf"))
-            if act == "accept" and shelf_id is None:
-                return _back("/inbox", err="choose a shelf (create one under Shelves first)")
             with State(db_path) as st:
                 for nid in ids:
                     try:
-                        if act == "accept":
-                            library.accept(st, c, nid, shelf_id, cfgs=cfgs)
+                        if act == "favorite":
+                            library.add_favorite(st, nid)
+                        elif act == "unfavorite":
+                            st.remove_favorite(nid)
                         elif act == "discard":
-                            library.discard(st, c, nid, cfgs=cfgs)
+                            library.discard(st, c, nid, cfgs=cfgs, drop_favorite=drop_favorite)
                         elif act == "undo":
                             library.undo_discard(st, c, nid, cfgs=cfgs)
                         elif act == "read":
@@ -639,8 +648,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                         errors.append(str(e))
         except LibraryError as e:
             errors.append(str(e))
-        back = safe_next(_one(form, "next"), default="/inbox")
-        label = {"read": "marked as read", "unread": "taken off the read list"}.get(act, act)
+        label = {"read": "marked as read", "unread": "taken off the read list",
+                 "favorite": "added to favorites", "unfavorite": "removed from favorites"}.get(act, act)
         return _back(back, msg=f"{label}: {done} done" if done else "", err="; ".join(errors))
 
     @app.get("/read")
@@ -649,10 +658,11 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             books = [{**n, "score": (st.get_scores(n["id"]) or [None])[-1],
                       "file_name": os.path.basename(n["file_path"] or "")}
                      for n in st.all_novels("read")]
+            favorite_ids = st.favorite_ids()
             lang, books = only_lang(request, st, books)
             chosen, bar, books = only_batch(request, st, books, lang)
             names = batch_names(st)
-        return page(request, "read.html", {"books": books, "lang": lang, "batches": bar,
+        return page(request, "read.html", {"books": books, "favorites": favorite_ids, "lang": lang, "batches": bar,
                                            "batch": chosen, "batch_names": names})
 
     @app.get("/inbox/delete-discarded")
@@ -673,83 +683,6 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         except (LibraryError, OSError) as e:
             return _back("/inbox", err=str(e))
         return _back("/inbox", msg=f"deleted {n} discarded files")
-
-    # shelves -----------------------------------------------------------------
-    @app.get("/shelves")
-    def shelves(request: Request):
-        with State(db_path) as st:
-            books = st.shelf_books()
-            lang, books = only_lang(request, st, books)
-            shelf_list = st.shelves(lang or None)     # a language's shelves hold its books only
-            seen: dict[int, dict] = {}
-            for b in books:
-                seen.setdefault(b["id"], b)
-            chosen, bar, _ = only_batch(request, st, list(seen.values()), lang)
-            if chosen:
-                books = [b for b in books if b.get("batch_id") == chosen]
-            for s in shelf_list:
-                s["books"] = [b for b in books if b["on_shelf_id"] == s["id"]]
-            names = batch_names(st)
-            on_shelves = st.novel_shelves_by_novel()
-            book_shelf_ids = {nid: {e["shelf_id"] for e in entries}
-                              for nid, entries in on_shelves.items()}
-        return page(request, "shelves.html", {"shelves": shelf_list, "lang": lang, "batches": bar,
-                                              "batch": chosen, "batch_names": names,
-                                              "book_shelf_ids": book_shelf_ids})
-
-    async def shelf_op(request: Request, fn) -> RedirectResponse:
-        form = _form(await request.body())
-        try:
-            with State(db_path) as st:
-                msg = fn(st, cfg(), form)
-        except (LibraryError, OSError) as e:
-            return _back("/shelves", err=str(e))
-        return _back("/shelves", msg=msg)
-
-    @app.post("/shelves/create")
-    async def shelf_create(request: Request):
-        def fn(st, c, form):
-            lang = _one(form, "lang")
-            library.create_shelf(st, c, _one(form, "name"), lang if lang in ("en", "ru") else None)
-            return "shelf created"
-        return await shelf_op(request, fn)
-
-    @app.post("/shelves/{shelf_id}/rename")
-    async def shelf_rename(request: Request, shelf_id: int):
-        def fn(st, c, form):
-            library.rename_shelf(st, c, shelf_id, _one(form, "name"))
-            return "shelf renamed"
-        return await shelf_op(request, fn)
-
-    @app.post("/shelves/{shelf_id}/delete")
-    async def shelf_delete(request: Request, shelf_id: int):
-        def fn(st, c, form):
-            library.delete_shelf(st, c, shelf_id)
-            return "shelf deleted"
-        return await shelf_op(request, fn)
-
-    @app.post("/shelves/move")
-    async def shelf_move(request: Request):
-        def fn(st, c, form):
-            nid, sid = _int(_one(form, "id")), _int(_one(form, "shelf"))
-            from_sid = _int(_one(form, "from_shelf"))
-            if nid is None or sid is None:
-                raise LibraryError("choose a book and a shelf")
-            cfgs = list(configs_by_language(config_path).values()) or [c]
-            library.move_book(st, c, nid, sid, from_shelf_id=from_sid, cfgs=cfgs)
-            return "book moved"
-        return await shelf_op(request, fn)
-
-    @app.post("/shelves/remove")
-    async def shelf_remove(request: Request):
-        def fn(st, c, form):
-            nid, sid = _int(_one(form, "id")), _int(_one(form, "shelf"))
-            if nid is None or sid is None:
-                raise LibraryError("choose a book and a shelf")
-            cfgs = list(configs_by_language(config_path).values()) or [c]
-            library.remove_from_shelf(st, c, nid, sid, cfgs=cfgs)
-            return "removed from shelf"
-        return await shelf_op(request, fn)
 
     # batches -----------------------------------------------------------------
     def _batches_url(lang: str = "", open_id: int = 0) -> str:
@@ -772,16 +705,11 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             all_batches = st.batches()
             shown_batches = [b for b in all_batches if not lang or b["language"] == lang]
             shown_ids = {b["id"] for b in shown_batches}
-            all_shelves = st.shelves()
-            shelves_by_lang = {
-                "en": [s for s in all_shelves if s["language"] == "en"],
-                "ru": [s for s in all_shelves if s["language"] == "ru"],
-            }
+            favorite_ids = st.favorite_ids()
             batches_by_lang = {
                 "en": [b for b in all_batches if b["language"] == "en"],
                 "ru": [b for b in all_batches if b["language"] == "ru"],
             }
-            on_shelves_map = st.novel_shelves_by_novel()
             stages_by_novel = st.stage_rows_by_novel()
             latest_scores: dict[int, dict] = {}
             for r in st.db.execute("SELECT novel_id, model, total, reason FROM scores ORDER BY id"):
@@ -803,15 +731,12 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                         continue
                     bucket = grouped[n["batch_id"]]
                     score = latest_scores.get(n["id"])
-                    if n["state"] in ("inbox", "shelved"):
-                        ns = on_shelves_map.get(n["id"], [])
+                    if n["state"] == "inbox":
                         bucket["inbox"].append({
                             **n,
                             "score": score,
                             "stages": pipeline_stages(st, n),
                             "file_name": os.path.basename(n["file_path"] or ""),
-                            "on_shelves": ns,
-                            "on_shelf_ids": {s["shelf_id"] for s in ns},
                         })
                     elif n["state"] == "discarded":
                         bucket["discarded"].append({
@@ -840,17 +765,17 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                 batch_views.append({
                     **b,
                     "inbox_books": g["inbox"],
-                    "has_selectable_inbox": any(n["state"] == "inbox" for n in g["inbox"]),
+                    "has_selectable_inbox": bool(g["inbox"]),
                     "discarded_books": g["discarded"],
                     "other_books": g["other"],
                     "total": total,
-                    "shelves": shelves_by_lang.get(b["language"], []),
                     "move_targets": [t for t in batches_by_lang.get(b["language"], []) if t["id"] != b["id"]],
                     "back_url": _batches_url(lang, b["id"]),
                 })
 
         return page(request, "batches.html", {
             "batches": batch_views,
+            "favorites": favorite_ids,
             "lang": lang,
             "open_batch": open_batch,
         })
@@ -943,6 +868,10 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             with State(db_path) as st:
                 if st.get_novel(a) is None or st.get_novel(b) is None:
                     raise LibraryError("no such novel")
+                if answer == "same" and st.get_favorite(max(a, b)) and st.get_novel(max(a, b))["state"] == "inbox":
+                    title = st.get_novel(max(a, b))["title"]
+                    raise LibraryError(f"'{title}' is in Favorites: this would delete it. Remove it from "
+                                       "Favorites first, or delete it there.")
                 st.link_duplicates(a, b, answer)
                 if answer == "same":
                     newer, older = max(a, b), min(a, b)

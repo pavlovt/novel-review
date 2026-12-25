@@ -80,8 +80,6 @@ def test_import_with_a_russian_config_makes_russian_books(tmp_path):
         batch = st.get_batch(a["batch_id"])
         assert (batch["language"], batch["folder"]) == ("ru", library.HAND_BATCH) and b["batch_id"] == batch["id"]
         assert library.book_language(st, a) == "ru" and a["site"] == "local"
-        shelf = library.create_shelf(st, cfg, "Любимые", "ru")
-        assert library.accept(st, cfg, a["id"], shelf).parent == tmp_path / "lib" / "ru" / "Любимые"
         assert library.discard(st, cfg, b["id"]).parent == tmp_path / "lib" / "ru" / "_discarded"
 
 
@@ -109,49 +107,6 @@ def _cards(page):
     import re
     return {re.search(r'<a href="/novel/\d+">([^<]+)</a>', c).group(1): c
             for c in page.split('<div class="card">')[1:]}
-
-
-def test_each_inbox_card_offers_the_shelves_of_its_own_language(tmp_path):
-    env = Env(tmp_path)
-    env.book(1, "novelfull.com", "English Book")
-    env.book(2, "author.today", "Русская Книга")
-    env.post("/shelves/create", name="Best")
-    env.post("/shelves/create", name="Любимые", lang="ru")
-    page = env.client.get("/inbox").text
-    cards = _cards(page)
-    assert "Любимые" in cards["Русская Книга"] and "Best" not in cards["Русская Книга"]
-    assert "Best" in cards["English Book"] and "Любимые" not in cards["English Book"]
-    bulk = page.split('id="bulk"')[1].split("</form>")[0]
-    assert "Best (en)" in bulk and "Любимые (ru)" in bulk            # under All: every shelf, labelled
-    ru_bulk = env.client.get("/inbox?lang=ru").text.split('id="bulk"')[1].split("</form>")[0]
-    assert "Любимые" in ru_bulk and "Best" not in ru_bulk
-
-
-def test_a_bulk_accept_onto_a_shelf_of_the_other_language_says_why(tmp_path):
-    env = Env(tmp_path)
-    en, ru = env.book(1, "novelfull.com", "English Book"), env.book(2, "author.today", "Русская Книга")
-    env.post("/shelves/create", name="Любимые", lang="ru")
-    with State(env.db) as st:
-        shelf = st.shelves("ru")[0]["id"]
-    r = env.post("/inbox/action", action="accept", id=[en, ru], shelf=shelf)
-    assert r.status_code == 200 and "accept: 1 done" in r.text
-    assert "is for ru books, this book is en" in r.text
-    with State(env.db) as st:
-        assert st.get_novel(ru)["state"] == "inbox" and st.get_novel(en)["state"] == "inbox"
-        assert [e["shelf_id"] for e in st.novel_shelves(novel_id=ru)] == [shelf]
-        assert st.novel_shelves(novel_id=en) == []
-
-
-def test_the_detail_page_offers_the_shelves_of_the_book_language(tmp_path):
-    env = Env(tmp_path)
-    make_epub(tmp_path / "old" / "_inbox" / "a.epub", "Imported Tale", "Ann")
-    with State(env.db) as st:
-        library.import_library(st, ru_cfg(tmp_path), tmp_path / "old")
-        nid = st.all_novels("inbox")[0]["id"]
-    env.post("/shelves/create", name="Best")
-    env.post("/shelves/create", name="Любимые", lang="ru")
-    page = env.client.get(f"/novel/{nid}").text
-    assert "Любимые" in page and "Best (en)" not in page
 
 
 def test_a_batch_whose_books_were_all_discarded_stays_in_the_inbox_bar(tmp_path):

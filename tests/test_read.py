@@ -35,24 +35,26 @@ def test_mark_read_moves_the_file_keeps_the_book_known_and_can_be_undone(tmp_pat
     assert (library.inbox_dir(cfg, "en", library.HAND_BATCH) / "b.epub").is_file()   # no run found it
 
 
-def test_a_shelved_book_can_be_marked_read_but_a_candidate_cannot(tmp_path):
+def test_a_favorite_stays_a_favorite_when_read_and_a_candidate_cannot_be_read(tmp_path):
     cfg = load_config("config.yaml")
     cfg.download.library_dir = str(tmp_path / "lib")
     st = State(tmp_path / "s.db")
-    sid = st.add_shelf("Fav")
-    nid = st.add_novel(url="https://x.com/1", site="x.com", title="On A Shelf")
+    nid = st.add_novel(url="https://x.com/1", site="x.com", title="A Favorite")
     f = library.inbox_dir(cfg) / "b.epub"
     f.write_bytes(b"epub")
     st.set_state(nid, "inbox", file_path=str(f))
-    library.accept(st, cfg, nid, sid)
+    library.add_favorite(st, nid)
     library.mark_read(st, cfg, nid)
-    assert st.get_novel(nid)["state"] == "read"
-    st.delete_shelf(sid)                                            # the shelf is empty again
+    assert st.get_novel(nid)["state"] == "read" and st.favorite_ids() == {nid}
+    library.undo_read(st, cfg, nid)
+    assert st.favorite_ids() == {nid}
     cand = st.add_novel(url="https://x.com/2", site="x.com", title="Not Downloaded")
-    with pytest.raises(LibraryError, match="only books in the inbox or on a shelf"):
+    with pytest.raises(LibraryError, match="only books in the inbox can be marked"):
         library.mark_read(st, cfg, cand)
     with pytest.raises(LibraryError, match="not on the read list"):
         library.undo_read(st, cfg, cand)
+    with pytest.raises(LibraryError, match="can be favorites"):
+        library.add_favorite(st, cand)
 
 
 def test_inbox_button_read_page_and_undo(env):
@@ -69,20 +71,6 @@ def test_inbox_button_read_page_and_undo(env):
     assert (env.lib / "en" / "_inbox" / "added by hand" / "book1.epub").is_file()
 
 
-def test_shelf_page_offers_already_read(env):
-    with State(env.db) as st:
-        nid, _ = env.inbox_book(st, title="Shelf Tale")
-    env.post("/shelves/create", name="Fav")
-    with State(env.db) as st:
-        sid = st.shelves()[0]["id"]
-    env.post("/inbox/action", action="accept", id=nid, shelf=sid)
-    shelves = env.client.get("/shelves").text
-    assert "Shelf Tale" in shelves and 'value="read"' in shelves
-    r = env.post("/inbox/action", action="read", id=nid, next="/shelves")
-    assert "marked as read" in r.text and "Shelf Tale" not in r.text.split("Fav")[1]
-    assert "Shelf Tale" in env.client.get("/read").text
-
-
 def test_next_page_is_limited_to_our_own_pages(env):
     with State(env.db) as st:
         nid, _ = env.inbox_book(st)
@@ -94,15 +82,12 @@ def test_next_page_is_limited_to_our_own_pages(env):
 def test_detail_page_has_the_inbox_buttons_and_returns_to_itself(env):
     with State(env.db) as st:
         nid, _f = env.inbox_book(st, title="Detail Tale")
-    env.post("/shelves/create", name="Fav")
     page = env.client.get(f"/novel/{nid}").text
-    for value in ("accept", "read", "open", "discard"):
+    for value in ("favorite", "read", "open", "discard"):
         assert f'name="action" value="{value}"' in page
     assert f"/novel/{nid}/reject" in page and f'name="next" value="/novel/{nid}"' in page
-    with State(env.db) as st:
-        sid = st.shelves()[0]["id"]
-    r = env.post("/inbox/action", action="accept", id=nid, shelf=sid, next=f"/novel/{nid}")
-    assert r.url.path == f"/novel/{nid}" and "On shelves:" in r.text and "Fav" in r.text
+    r = env.post("/inbox/action", action="favorite", id=nid, next=f"/novel/{nid}")
+    assert r.url.path == f"/novel/{nid}" and 'value="unfavorite"' in r.text
     r = env.post("/inbox/action", action="read", id=nid, next=f"/novel/{nid}")
     assert r.url.path == f"/novel/{nid}" and 'value="unread"' in r.text
     r = env.client.post("/inbox/action", content=f"action=read&id={nid}&next=/novel/x",

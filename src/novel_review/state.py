@@ -1,5 +1,5 @@
-"""SQLite state (WAL): novels, stage results, scores, runs and quotas, shelves, duplicates,
-and the user's decisions. A library: no CLI or HTTP code."""
+"""SQLite state (WAL): novels, stage results, scores, runs and quotas, favorites and their
+categories, duplicates, and the user's decisions. A library: no CLI or HTTP code."""
 from __future__ import annotations
 
 import json
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS novels (
     rating REAL, votes INTEGER, rating_scale REAL,
     last_update TEXT,
     state TEXT NOT NULL DEFAULT 'candidate',
-        -- candidate, rejected, approved, downloaded, inbox, shelved, discarded, read
+        -- candidate, rejected, approved, downloaded, inbox, discarded, read
     reason TEXT,
     shelf_id INTEGER REFERENCES shelves(id),
     file_path TEXT,
@@ -120,6 +120,28 @@ MIGRATIONS = [
      " INSERT OR IGNORE INTO novel_shelves (novel_id, shelf_id, file_path, ts)"
      " SELECT id, shelf_id, file_path, updated FROM novels"
      " WHERE state = 'shelved' AND shelf_id IS NOT NULL AND file_path IS NOT NULL;"),
+    # 9: shelves become Favorites (a mark on the book, no file copies) with your own categories
+    # and subcategories. Every old shelf turns into a category and its books into favorites.
+    # The shelves and novel_shelves tables stay, unused: they record where the old copies are.
+    ("CREATE TABLE favorites ("
+     " novel_id INTEGER PRIMARY KEY REFERENCES novels(id) ON DELETE CASCADE, added TEXT NOT NULL,"
+     " first_seen INTEGER, seen INTEGER, checked TEXT, error TEXT);"
+     " CREATE TABLE categories ("
+     " id INTEGER PRIMARY KEY, name TEXT NOT NULL,"
+     " parent_id INTEGER REFERENCES categories(id) ON DELETE CASCADE);"
+     " CREATE TABLE favorite_categories ("
+     " novel_id INTEGER NOT NULL REFERENCES favorites(novel_id) ON DELETE CASCADE,"
+     " category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,"
+     " PRIMARY KEY (novel_id, category_id));"
+     " CREATE INDEX idx_favorite_categories_category ON favorite_categories(category_id);"
+     " INSERT INTO categories (id, name) SELECT id, name FROM shelves;"
+     " INSERT INTO favorites (novel_id, added)"
+     " SELECT ns.novel_id, MIN(ns.ts) FROM novel_shelves ns JOIN novels n ON n.id = ns.novel_id"
+     " WHERE n.state IN ('inbox', 'shelved', 'read') GROUP BY ns.novel_id;"
+     " INSERT INTO favorite_categories (novel_id, category_id)"
+     " SELECT ns.novel_id, ns.shelf_id FROM novel_shelves ns"
+     " JOIN favorites f ON f.novel_id = ns.novel_id;"
+     " UPDATE novels SET state='inbox', shelf_id=NULL WHERE state='shelved';"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -169,8 +191,10 @@ class State:
     def _migrate(self) -> None:
         for step in range(self.db.execute("PRAGMA user_version").fetchone()[0], len(MIGRATIONS)):
             try:
-                self.db.executescript(MIGRATIONS[step] + f"PRAGMA user_version={step + 1};")
-            except sqlite3.OperationalError:
+                self.db.executescript(
+                    f"BEGIN IMMEDIATE; {MIGRATIONS[step]} PRAGMA user_version={step + 1}; COMMIT;")
+            except sqlite3.DatabaseError:
+                self.db.rollback()
                 # another process (serve and run share the file) may have just done this step
                 if self.db.execute("PRAGMA user_version").fetchone()[0] <= step:
                     raise
@@ -254,12 +278,12 @@ class State:
         return out
 
     def set_state(self, novel_id: int, state: str, reason: str | None = None,
-                  file_path: str | None = None, shelf_id: int | None = None) -> None:
+                  file_path: str | None = None) -> None:
         with self.db:
             self.db.execute(
                 "UPDATE novels SET state=?, reason=?, updated=?, "
-                "file_path=COALESCE(?, file_path), shelf_id=COALESCE(?, shelf_id) WHERE id=?",
-                (state, reason, _now(), file_path, shelf_id, novel_id),
+                "file_path=COALESCE(?, file_path) WHERE id=?",
+                (state, reason, _now(), file_path, novel_id),
             )
 
     def set_file_path(self, novel_id: int, file_path: str | None) -> None:
@@ -268,15 +292,11 @@ class State:
             self.db.execute("UPDATE novels SET file_path=?, updated=? WHERE id=?",
                             (file_path, _now(), novel_id))
 
-    def clear_shelf_id(self, novel_id: int) -> None:
-        """Clear the legacy novels.shelf_id column."""
+    def set_chapters(self, novel_id: int, chapters: int) -> None:
+        """The chapter count (as the source lists it) of the file you have."""
         with self.db:
-            self.db.execute("UPDATE novels SET shelf_id=NULL, updated=? WHERE id=?",
-                            (_now(), novel_id))
-
-    def get_shelf(self, shelf_id: int) -> dict | None:
-        row = self.db.execute("SELECT * FROM shelves WHERE id=?", (shelf_id,)).fetchone()
-        return dict(row) if row else None
+            self.db.execute("UPDATE novels SET chapters=?, updated=? WHERE id=?",
+                            (chapters, _now(), novel_id))
 
     # stage results and scores --------------------------------------------
     def set_stage(self, novel_id: int, stage: str, verdict: str, reason: str = "",
@@ -472,119 +492,78 @@ class State:
         rows = self.db.execute("SELECT * FROM novels WHERE batch_id=? ORDER BY id", (batch_id,))
         return [_novel(r) for r in rows]
 
-    # shelves -------------------------------------------------------------
-    def add_shelf(self, name: str, language: str = "en") -> int:
+    # favorites and their categories ------------------------------------------
+    def add_favorite(self, novel_id: int) -> bool:
+        """False when the book is a favorite already."""
         with self.db:
-            return self.db.execute("INSERT INTO shelves (name, language) VALUES (?,?)",
-                                   (name, language)).lastrowid
+            return self.db.execute("INSERT OR IGNORE INTO favorites (novel_id, added) VALUES (?,?)",
+                                   (novel_id, _now())).rowcount == 1
 
-    def rename_shelf(self, shelf_id: int, name: str) -> None:
+    def remove_favorite(self, novel_id: int) -> None:
+        """Takes its categories with it."""
         with self.db:
-            self.db.execute("UPDATE shelves SET name=? WHERE id=?", (name, shelf_id))
+            self.db.execute("DELETE FROM favorites WHERE novel_id=?", (novel_id,))
 
-    def delete_shelf(self, shelf_id: int) -> None:
-        """Only empty shelves can be deleted."""
-        n_ns = self.db.execute("SELECT COUNT(*) FROM novel_shelves WHERE shelf_id=?",
-                               (shelf_id,)).fetchone()[0]
-        n_legacy = self.db.execute("SELECT COUNT(*) FROM novels WHERE shelf_id=? AND state='shelved'",
-                                   (shelf_id,)).fetchone()[0]
-        n = max(n_ns, n_legacy)
-        if n:
-            raise ValueError(f"shelf is not empty ({n} books)")
-        with self.db:
-            self.db.execute("UPDATE novels SET shelf_id=NULL WHERE shelf_id=?", (shelf_id,))
-            self.db.execute("DELETE FROM shelves WHERE id=?", (shelf_id,))
-
-    def add_novel_shelf(self, novel_id: int, shelf_id: int, file_path: str) -> None:
-        with self.db:
-            self.db.execute(
-                "INSERT OR REPLACE INTO novel_shelves (novel_id, shelf_id, file_path, ts) "
-                "VALUES (?,?,?,?)",
-                (novel_id, shelf_id, file_path, _now()),
-            )
-
-    def get_novel_shelf(self, novel_id: int, shelf_id: int) -> dict | None:
-        row = self.db.execute(
-            "SELECT ns.*, s.name AS shelf_name, s.language AS shelf_language "
-            "FROM novel_shelves ns JOIN shelves s ON s.id = ns.shelf_id "
-            "WHERE ns.novel_id=? AND ns.shelf_id=?",
-            (novel_id, shelf_id),
-        ).fetchone()
+    def get_favorite(self, novel_id: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM favorites WHERE novel_id=?", (novel_id,)).fetchone()
         return dict(row) if row else None
 
-    def novel_shelves(self, novel_id: int | None = None, shelf_id: int | None = None) -> list[dict]:
-        clauses, params = [], []
-        if novel_id is not None:
-            clauses.append("ns.novel_id=?")
-            params.append(novel_id)
-        if shelf_id is not None:
-            clauses.append("ns.shelf_id=?")
-            params.append(shelf_id)
-        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
-        rows = self.db.execute(
-            "SELECT ns.*, s.name AS shelf_name, s.language AS shelf_language "
-            f"FROM novel_shelves ns JOIN shelves s ON s.id = ns.shelf_id {where}"
-            "ORDER BY s.name, ns.novel_id",
-            params,
-        )
-        return [dict(r) for r in rows]
+    def favorite_ids(self) -> set[int]:
+        return {r[0] for r in self.db.execute("SELECT novel_id FROM favorites")}
 
-    def novel_shelves_by_novel(self) -> dict[int, list[dict]]:
-        out: dict[int, list[dict]] = {}
-        rows = self.db.execute(
-            "SELECT ns.novel_id, ns.shelf_id, s.name, s.language, ns.file_path "
-            "FROM novel_shelves ns JOIN shelves s ON s.id = ns.shelf_id "
-            "ORDER BY s.name"
-        )
-        for r in rows:
-            out.setdefault(r["novel_id"], []).append({
-                "shelf_id": r["shelf_id"],
-                "name": r["name"],
-                "language": r["language"],
-                "file_path": r["file_path"],
-            })
+    def favorites(self) -> list[dict]:
+        """The favorite books (by title), each with its check record under 'favorite'."""
+        checks = {r["novel_id"]: dict(r) for r in self.db.execute("SELECT * FROM favorites")}
+        rows = self.db.execute("SELECT n.* FROM favorites f JOIN novels n ON n.id = f.novel_id")
+        books = [{**_novel(r), "favorite": checks[r["id"]]} for r in rows]
+        return sorted(books, key=lambda b: (b["title"].casefold(), b["id"]))
+
+    def record_check(self, novel_id: int, seen: int | None = None, error: str | None = None) -> None:
+        """What the last look at the source found: the chapter count, or why there is none. The
+        first count of a book whose own count is unknown is kept, to count newer ones from."""
+        with self.db:
+            if error is not None:
+                self.db.execute("UPDATE favorites SET error=?, checked=? WHERE novel_id=?",
+                                (error, _now(), novel_id))
+            else:
+                self.db.execute(
+                    "UPDATE favorites SET seen=?, first_seen=COALESCE(first_seen, ?), error=NULL, "
+                    "checked=? WHERE novel_id=?", (seen, seen, _now(), novel_id))
+
+    def categories(self) -> list[dict]:
+        return sorted((dict(r) for r in self.db.execute("SELECT * FROM categories")),
+                      key=lambda c: (c["name"].casefold(), c["id"]))
+
+    def get_category(self, category_id: int) -> dict | None:
+        row = self.db.execute("SELECT * FROM categories WHERE id=?", (category_id,)).fetchone()
+        return dict(row) if row else None
+
+    def add_category(self, name: str, parent_id: int | None = None) -> int:
+        with self.db:
+            return self.db.execute("INSERT INTO categories (name, parent_id) VALUES (?,?)",
+                                   (name, parent_id)).lastrowid
+
+    def rename_category(self, category_id: int, name: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE categories SET name=? WHERE id=?", (name, category_id))
+
+    def delete_category(self, category_id: int) -> None:
+        """Its subcategories and the books' membership go with it; the books stay favorites."""
+        with self.db:
+            self.db.execute("DELETE FROM categories WHERE id=?", (category_id,))
+
+    def categories_by_novel(self) -> dict[int, set[int]]:
+        out: dict[int, set[int]] = {}
+        for r in self.db.execute("SELECT novel_id, category_id FROM favorite_categories"):
+            out.setdefault(r["novel_id"], set()).add(r["category_id"])
         return out
 
-    def remove_novel_shelf(self, novel_id: int, shelf_id: int) -> None:
+    def set_favorite_categories(self, novel_id: int, category_ids: list[int]) -> None:
         with self.db:
-            self.db.execute("DELETE FROM novel_shelves WHERE novel_id=? AND shelf_id=?",
-                            (novel_id, shelf_id))
-
-    def clear_novel_shelves(self, novel_id: int) -> None:
-        with self.db:
-            self.db.execute("DELETE FROM novel_shelves WHERE novel_id=?", (novel_id,))
-
-    def set_novel_shelf_path(self, novel_id: int, shelf_id: int, file_path: str) -> None:
-        with self.db:
-            self.db.execute("UPDATE novel_shelves SET file_path=? WHERE novel_id=? AND shelf_id=?",
-                            (file_path, novel_id, shelf_id))
-
-    def shelf_books(self, shelf_id: int | None = None) -> list[dict]:
-        if shelf_id is not None:
-            rows = self.db.execute(
-                "SELECT n.*, ns.shelf_id AS on_shelf_id, ns.file_path AS shelf_file_path "
-                "FROM novel_shelves ns JOIN novels n ON n.id = ns.novel_id "
-                "WHERE ns.shelf_id=? ORDER BY n.id",
-                (shelf_id,),
-            )
-        else:
-            rows = self.db.execute(
-                "SELECT n.*, ns.shelf_id AS on_shelf_id, ns.file_path AS shelf_file_path "
-                "FROM novel_shelves ns JOIN novels n ON n.id = ns.novel_id "
-                "ORDER BY n.id"
-            )
-        return [_novel(r) for r in rows]
-
-    def shelves(self, language: str | None = None) -> list[dict]:
-        if language:
-            rows = self.db.execute("SELECT * FROM shelves WHERE language=? ORDER BY name", (language,))
-        else:
-            rows = self.db.execute("SELECT * FROM shelves ORDER BY language, name")
-        return [dict(r) for r in rows]
-
-    def set_shelf_language(self, shelf_id: int, language: str) -> None:
-        with self.db:
-            self.db.execute("UPDATE shelves SET language=? WHERE id=?", (language, shelf_id))
+            self.db.execute("DELETE FROM favorite_categories WHERE novel_id=?", (novel_id,))
+            self.db.executemany(
+                "INSERT INTO favorite_categories (novel_id, category_id) VALUES (?,?)",
+                [(novel_id, c) for c in sorted(set(category_ids))])
 
     # duplicate links -----------------------------------------------------
     def link_duplicates(self, a: int, b: int, status: str, score: float | None = None) -> None:

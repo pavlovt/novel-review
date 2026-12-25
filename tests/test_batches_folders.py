@@ -125,26 +125,6 @@ def test_russian_books_have_their_own_inbox_and_batches(tmp_path):
         assert runner.lock_file(cfg) != runner.lock_file(ru)             # a lock per language
 
 
-def test_a_shelf_belongs_to_a_language(tmp_path):
-    cfg = load_config("config.yaml")
-    cfg.download.library_dir = str(tmp_path / "lib")
-    with State(tmp_path / "s.db") as st:
-        ru_shelf = library.create_shelf(st, cfg, "Любимые", "ru")
-        en_shelf = library.create_shelf(st, cfg, "Favourites")
-        assert [s["name"] for s in st.shelves("ru")] == ["Любимые"] and (tmp_path / "lib/ru/Любимые").is_dir()
-        nid = st.add_novel(url="https://novelfull.com/a", site="novelfull.com", title="A")
-        src = tmp_path / "a.epub"
-        src.write_bytes(b"epub")
-        library.add_to_inbox(st, cfg, nid, src)
-        with pytest.raises(library.LibraryError, match="is for ru books"):
-            library.accept(st, cfg, nid, ru_shelf)
-        assert library.accept(st, cfg, nid, en_shelf).parent == tmp_path / "lib" / "en" / "Favourites"
-        library.rename_shelf(st, cfg, en_shelf, "Best")
-        assert len(list((tmp_path / "lib/en/Best").glob("*.epub"))) == 1 and not (tmp_path / "lib/en/Favourites").exists()
-        assert Path(st.novel_shelves(novel_id=nid)[0]["file_path"]).parent.name == "Best"
-        assert Path(st.get_novel(nid)["file_path"]).parent == tmp_path / "lib" / "en" / "_inbox" / library.HAND_BATCH
-
-
 def test_a_database_from_before_batches_gets_the_new_columns(tmp_path):
     db = sqlite3.connect(tmp_path / "old.db")
     db.executescript(SCHEMA)
@@ -155,30 +135,8 @@ def test_a_database_from_before_batches_gets_the_new_columns(tmp_path):
     db.close()
     with State(tmp_path / "old.db") as st:
         assert st.db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
-        assert [(s["name"], s["language"]) for s in st.shelves()] == [("Old", "en")]
+        assert [c["name"] for c in st.categories()] == ["Old"]
         assert st.batches() == []
-
-
-def test_migration_8_backfills_novel_shelves_from_shelved_rows(tmp_path):
-    db = sqlite3.connect(tmp_path / "v7.db")
-    db.executescript(SCHEMA)
-    for i, step in enumerate(MIGRATIONS[:7], 1):
-        db.executescript(step + f"PRAGMA user_version={i};")
-    db.execute("INSERT INTO shelves (name, language) VALUES ('Fav', 'en')")
-    sid = db.execute("SELECT id FROM shelves WHERE name='Fav'").fetchone()[0]
-    db.execute(
-        "INSERT INTO novels (url, site, title, state, shelf_id, file_path, created, updated) "
-        "VALUES ('https://x.com/1', 'x.com', 'Old Shelved', 'shelved', ?, 'D:/lib/en/Fav/a.epub', '2026-01-01', '2026-01-02')",
-        (sid,),
-    )
-    nid = db.execute("SELECT id FROM novels WHERE url='https://x.com/1'").fetchone()[0]
-    db.commit()
-    db.close()
-    with State(tmp_path / "v7.db") as st:
-        assert st.db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
-        ns = st.novel_shelves(novel_id=nid)
-        assert len(ns) == 1 and ns[0]["shelf_id"] == sid and ns[0]["file_path"] == "D:/lib/en/Fav/a.epub"
-        assert [b["id"] for b in st.shelf_books(sid)] == [nid]
 
 
 # the move from the old flat library -----------------------------------------------------------
@@ -188,48 +146,41 @@ def old_library(tmp_path):
     st = State(tmp_path / "s.db")
     lib = tmp_path / "lib"
 
-    def book(n, site, folder, state, shelf_id=None):
+    def book(n, site, folder, state):
         nid = st.add_novel(url=f"https://{site}/{n}", site=site, title=f"Book {n}")
         f = lib / folder / f"b{n}.epub"
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(b"epub")
-        st.set_state(nid, state, file_path=str(f), shelf_id=shelf_id)
+        st.set_state(nid, state, file_path=str(f))
         return nid
-    en_shelf = st.add_shelf("Fav")
-    ru_shelf = st.add_shelf("Мои")
-    mixed = st.add_shelf("Mixed")
     ids = {"inbox_en": book(1, "novelfull.com", "_inbox", "inbox"),
            "inbox_ru": book(2, "author.today", "_inbox", "inbox"),
            "read": book(3, "novelfull.com", "_read", "read"),
            "gone": book(4, "novelfull.com", "_discarded", "discarded"),
-           "shelf_en": book(5, "novelfull.com", "Fav", "shelved", en_shelf),
-           "shelf_ru": book(6, "author.today", "Мои", "shelved", ru_shelf),
-           "mix_a": book(7, "novelfull.com", "Mixed", "shelved", mixed),
-           "mix_b": book(8, "author.today", "Mixed", "shelved", mixed)}
+           # a book left in an old shelf folder is just a book of the inbox now
+           "shelf_en": book(5, "novelfull.com", "Fav", "inbox")}
     return cfg, st, ids, lib
 
 
 def test_migrate_dry_run_changes_nothing_and_apply_moves_into_language_folders(tmp_path):
     cfg, st, ids, lib = old_library(tmp_path)
     plan = library.plan_legacy_move(st, cfg)
-    assert len(plan) == 8 and [e["id"] for e in plan if e["skip"]] == [ids["mix_a"], ids["mix_b"]]
+    assert len(plan) == 5 and not [e for e in plan if e["skip"]]
     assert (lib / "_inbox" / "b1.epub").is_file() and not (lib / "en").exists()      # the plan only looks
     assert st.batches() == []
 
     moved, skipped = library.apply_legacy_move(st, cfg, plan)
-    assert (moved, skipped) == (6, 2)
+    assert (moved, skipped) == (5, 0)
     where = {k: st.get_novel(v)["file_path"] for k, v in ids.items()}
     rel = {k: p.replace("\\", "/").split("/lib/")[1] for k, p in where.items()}
     assert rel["inbox_en"] == "en/_inbox/legacy/b1.epub" and rel["inbox_ru"] == "ru/_inbox/legacy/b2.epub"
     assert rel["read"] == "en/_read/b3.epub" and rel["gone"] == "en/_discarded/b4.epub"
-    assert rel["shelf_en"] == "en/Fav/b5.epub" and rel["shelf_ru"] == "ru/Мои/b6.epub"
+    assert rel["shelf_en"] == "en/_inbox/legacy/b5.epub"
     assert (lib / "_inbox").exists() is False and (lib / "Fav").exists() is False   # emptied folders removed
-    assert (lib / "Mixed" / "b7.epub").is_file()                                      # skipped: left alone
-    assert {s["name"]: s["language"] for s in st.shelves()}["Мои"] == "ru"
     assert {b["language"] for b in st.batches()} == {"en", "ru"} and all(b["folder"] == "legacy" for b in st.batches())
     assert st.get_novel(ids["inbox_ru"])["batch_id"] == st.find_batch("ru", "legacy")["id"]
     assert all(Path(p).is_file() for k, p in where.items())
-    assert [e["id"] for e in library.plan_legacy_move(st, cfg)] == [ids["mix_a"], ids["mix_b"]]   # only the skipped remain
+    assert library.plan_legacy_move(st, cfg) == []
     st.close()
 
 
@@ -315,14 +266,3 @@ def test_top_up_route_is_removed_and_finished_runs_cannot_restart(tmp_path):
     page = env.client.get("/dashboard").text
     assert "Top up" not in page
     assert "No run is currently active" in page
-
-
-def test_a_shelf_is_made_in_the_chosen_language(tmp_path):
-    env = Env(tmp_path)
-    env.post("/shelves/create", name="Любимые", lang="ru")
-    env.post("/shelves/create", name="Best")
-    with State(env.db) as st:
-        assert {s["name"]: s["language"] for s in st.shelves()} == {"Любимые": "ru", "Best": "en"}
-    assert (env.lib / "ru" / "Любимые").is_dir() and (env.lib / "en" / "Best").is_dir()
-    page = env.client.get("/shelves?lang=ru").text
-    assert "Любимые" in page and "Best" not in page.split("</form>", 1)[1]

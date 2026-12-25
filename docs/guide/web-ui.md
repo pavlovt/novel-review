@@ -1,7 +1,7 @@
 # Web UI
 
 `novel-review serve` starts it at http://127.0.0.1:8000. The desktop app shows the same screens in its own window.
-The menu at the top of every page: Dashboard, New run, Manual list, Shelves, Batches, Already read, Duplicates,
+The menu at the top of every page: Dashboard, New run, Manual list, Favorites, Batches, Already read, Duplicates,
 My rules, Candidates, AI vs you, Add URL and Config. The **Inbox** link is hidden by default; set
 `ui.show_inbox: true` in `config.yaml` (or toggle **Show Inbox link in the header** on the **Config** page) to
 show it again. The `/inbox` URL still works directly.
@@ -44,13 +44,14 @@ An English and a Russian run can go at the same time; two of one language cannot
 Every downloaded book waits here, with its cover, site, AI score and reason, and a badge per stage. A language
 selector and a batch selector narrow the list. For each book:
 
-- **Copy to shelf** copies it onto the shelf you chose while keeping the book in its batch folder on disk and in the inbox. The same book can be copied onto multiple shelves; shelf badges appear on its card. Shelves of the book's own language are offered.
-- **Already read** moves it to the read folder and removes any shelf copies. It is never fetched again.
+- **Add to favorites** marks it as a [favorite](#favorites); the file stays where it is.
+- **Already read** moves it to the read folder. It is never fetched again.
 - **Open** opens the EPUB in your default EPUB app (Windows).
-- **Reject…** asks what was wrong, moves the book to Discarded (removing any shelf copies), and can turn your answer into a rule. See
+- **Reject…** asks what was wrong, moves the book to Discarded, and can turn your answer into a rule. See
   [Rejecting a book](#rejecting-a-book).
 
-Tick several books to copy them to a shelf, mark them read, or **Discard (no reason)** them at once.
+Tick several books to add them to favorites, mark them read, or **Discard (no reason)** them at once. If any of
+them is a favorite, you are asked to confirm before anything is deleted.
 
 **Discarded** lists the discarded books. **Undo** puts one back in the inbox, in its own batch's folder.
 **Delete discarded files...** asks for a confirmation and then deletes their EPUB files. The books stay in the
@@ -72,14 +73,21 @@ rule as the reason. Each rule has its text, its category (or every category) and
 rule is not checked on the synopsis, only on the sample chapters. **Save** keeps an edit, **Switch off** keeps a
 rule without using it, and **Delete…** asks first. **Add a rule** writes one yourself.
 
-## Shelves
+## Favorites
 
-Your own shelves, each a folder in the library. Create one with a name and a language, rename it (the folder is
-renamed too), or delete it when it is empty. Each book on a shelf has **Move** to another shelf of its language,
-**Remove** (deletes the shelf copy while keeping the book in its batch), and **Already read**.
+The books you like, with your own categories.
 
-A copy that could not be deleted when you marked its book read or discarded it (on Windows, usually because an
-e-reader had it open) stays listed, marked **Leftover copy**. Close the file and press **Remove**.
+- **Check for new chapters** asks every favorite's source how many chapters it lists. It shows how many books are
+  done, which one it is on and the time taken, then a report: the books with new chapters and how many, those
+  whose own count is not known, those that could not be checked and why.
+- **Download all new chapters**, or **Download new chapters** on one book, replaces your file with a newer one.
+  **I already have them** clears a count that is wrong.
+- **Categories**: create a category, or a subcategory inside one; rename or delete them under **Rename or delete
+  categories**. Click a category to see its books (a category shows its subcategories' books too), and tick a
+  book's categories under its **Categories**.
+- Each book also has **Open**, **Remove from favorites** and **Delete book…**, which asks before deleting.
+
+See [New chapters](library.md#new-chapters) for how the counts work.
 
 ## Batches
 
@@ -89,7 +97,7 @@ empty batch shows **No books**.
 
 Each batch lists all books assigned to it **except** manual-list books and **Already read** books:
 
-- **Inbox / downloaded books**: the same cards, stage badges, shelf badges, per-book actions (**Copy to shelf**,
+- **Inbox / downloaded books**: the same cards, stage badges, favorite marks, per-book actions (**Add to favorites**,
   **Already read**, **Open**, **Reject…**), and per-batch bulk actions as **Inbox**, plus **Move** to move
   books to another batch of the same language (moving inbox EPUB files between `_inbox/<batch>/` folders on disk).
 - **Discarded**: discarded books with **Undo** and **Move**.
@@ -101,7 +109,7 @@ and **Delete** an empty batch (no books assigned, no files in its folder, and no
 
 ## Already read
 
-The books you have read. **Open** opens one, and **Back to inbox** takes it off the list. A book marked read
+The books you have read. **Add to favorites** marks one you liked, **Open** opens it, and **Back to inbox** takes it off the list. A book marked read
 before it had a file has **Not read after all**, which sends it back to the candidates to be reviewed again.
 
 ## Manual list
@@ -145,7 +153,7 @@ A book with no file also has **Import file**: upload an `.epub`, `.fb2` or `.fb2
 200 MB, and pick the target batch from the searchable **Batch** dropdown (defaults to the book's own batch, or
 `added by hand`). An FB2 is converted to EPUB, and the book goes to that batch's folder in the inbox.
 
-A book with a file has the inbox, shelf, read or discarded buttons for its state, and its cover.
+A book with a file has the favorite, inbox, read or discarded buttons for its state, and its cover.
 
 ## AI vs you
 

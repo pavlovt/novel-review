@@ -111,7 +111,7 @@ summary says `found 2 of 5` and names the main reasons for the rejections.
 ## Duplicates
 
 The same novel sits on several sites, sometimes under another title. Each candidate is compared with every novel
-in the database, whatever its state: in the inbox, on a shelf, read, discarded or rejected.
+in the database, whatever its state: in the inbox, read, discarded or rejected.
 
 - The same URL is a duplicate.
 - The same title and author is a duplicate. Titles are compared with their alternative names, ignoring case and

@@ -6,7 +6,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.24.0). All build phases from the plan are coded and tested
+**Status:** early development (0.25.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -38,7 +38,7 @@ to change).
 | Command | What it does |
 | --- | --- |
 | `novel-review run --want fantasy=3 --want sci-fi=2 [--name "Winter picks"]` | Fills the quotas: discovers, filters, reviews with AI, downloads the ones that pass into the inbox, in a batch of its own (the optional name is the batch's name). Without `--want` it uses `default_quota` from the config. |
-| `novel-review migrate-library [--apply]` | Moves a library made before 0.19 (one shared `_inbox`, `_read`, `_discarded` and shelves) into the folder per language. Without `--apply` it only lists what it would move. |
+| `novel-review migrate-library [--apply]` | Moves a library made before 0.19 (one shared `_inbox`, `_read`, `_discarded` and shelf folders) into the folder per language. Without `--apply` it only lists what it would move. |
 | `novel-review serve` | Starts the web UI at http://127.0.0.1:8000. |
 | `novel-review serve --exit-with-parent` | Same as `serve`, but stops when its standard input closes. The desktop app uses this. |
 | `novel-review status` | Prints the latest run, novels per state and the inbox size. |
@@ -52,7 +52,7 @@ to change).
 | `novel-review compare-screen [--model ID] [--limit N]` | Runs an OpenRouter free model over synopses Haiku already screened and counts where they agree. Needs `OPENROUTER_API_KEY`; calls nothing from Anthropic. |
 
 The web UI has these screens: Dashboard (live run details, per-book review and download status,
-pause/resume/stop controls, recent runs with duration), New run, Manual list, Shelves, Runs, Already read, Duplicates, My
+pause/resume/stop controls, recent runs with duration), New run, Manual list, Favorites, Runs, Already read, Duplicates, My
 rules, Candidates, Novel detail, AI vs you, Add URL and Configuration (the Inbox link is hidden by
 default; set `ui.show_inbox: true` to show it, or visit `/inbox` directly).
 
@@ -79,7 +79,6 @@ a time. Each language has its own folder, and inside it one folder per batch:
       legacy/                               <- books from before batches (migrate-library)
       added by hand/                        <- books no run found (Add URL, Download now, imports)
     _read/   _discarded/                    <- flat; the database remembers each book's batch
-    <shelf>/                                <- shelves belong to one language
   ru/
     (the same)
 ```
@@ -87,20 +86,20 @@ a time. Each language has its own folder, and inside it one folder per batch:
 - The date always comes first, so batches sort in order. A name that is already taken gets ` (2)`.
 - A book keeps the batch of the run that first looked at it, wherever its file ends up later, and
   **Undo** puts it back in that batch's folder.
-- Copying a book to a shelf copies its EPUB from the batch folder so one book can sit on multiple
-  shelves while staying in its batch.
-- The Runs, Inbox, Already read and Shelves screens filter by language and batch; you can create,
+- **Favorites** marks the books you like, without copying them, in categories and subcategories you make.
+  A button checks them for new chapters and downloads those; see
+  [the library guide](docs/guide/library.md#favorites).
+- The Runs, Inbox and Already read screens filter by language and batch; you can create,
   rename, delete empty batches, and move books between batches on **Runs**.
 - The database is shared by both languages: a book already downloaded, read or discarded in any
   earlier batch is never fetched again, and a copy of it on another site counts as a duplicate.
 - English and Russian runs have separate run locks (`_run.lock`, `_run.ru.lock` in `library_dir`),
   so they can go at the same time.
-- Shelf names are unique across both languages.
 
 Upgrading from 0.18: the database changes by itself. Move the files with
 `novel-review migrate-library` (check the list) and then `novel-review migrate-library --apply`.
-Inbox books go to the `legacy` batch of their language; a shelf that mixes two languages is left
-where it is.
+Inbox books go to the `legacy` batch of their language. Upgrading from before 0.25: shelves turn into
+favorite categories by themselves.
 
 ## Free model for the synopsis screen
 

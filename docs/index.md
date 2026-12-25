@@ -7,7 +7,7 @@ judge their quality **before** anything is downloaded, and saves only the good o
 from the command line or Task Scheduler, or from a web UI on your own machine. English and Russian books have
 their own runs and settings.
 
-novel-review is MIT licensed. The current version is 0.24.0, in early development.
+novel-review is MIT licensed. The current version is 0.25.0, in early development.
 
 ## How it works
 
@@ -57,8 +57,9 @@ novel-review serve                              # the web UI at http://127.0.0.1
   ones, sent as a half-price batch.
 - **No duplicates**: the same novel on another site, or a book you already read, is never fetched again.
 - **Your own rules**: reject a book in the inbox, explain why, and the AI turns it into a rule for later reviews.
-- **A library on disk**: foldable batches (one inbox folder per run), multi-shelf copying onto plain folders, and
-  Already read and Discarded folders, one set per language.
+- **A library on disk**: foldable batches (one inbox folder per run), and Already read and Discarded folders, one
+  set per language.
+- **Favorites** in your own categories and subcategories, with a button that finds and downloads new chapters.
 - **Russian books** from author.today and free Russian sites, with FB2 converted to EPUB.
 - **A web UI** with live run monitoring (per-book review details, download status, and pause, resume, and stop
   controls), and a Windows desktop app around it.
@@ -70,7 +71,7 @@ novel-review serve                              # the web UI at http://127.0.0.1
 3. [Configuration](guide/configuration.md): every section of `config.yaml` and `config.ru.yaml`.
 4. [CLI](guide/cli.md): every command and option.
 5. [Web UI](guide/web-ui.md): every screen and what its buttons do.
-6. [Library](guide/library.md): batches, folders, shelves, read and discarded books, imports.
+6. [Library](guide/library.md): batches, folders, favorites and new chapters, read and discarded books, imports.
 7. [Russian books](guide/russian.md): the Russian sources, downloads, FB2 and the manual list.
 8. [Desktop app](desktop.md): the Windows app, its data folder, building and debugging it.
 9. [Scheduling](scheduling.md): a daily run with Windows Task Scheduler.

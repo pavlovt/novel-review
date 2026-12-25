@@ -93,7 +93,7 @@ Open http://127.0.0.1:8000. The web UI starts even without a `config.yaml`, so y
 2. **Dashboard**: follow the active run at the top with live activity, per-book review details and download status,
    and **Pause** / **Resume** / **Stop** controls.
 3. **Batches** / **Inbox**: when the books arrive, open the batch on **Batches** (or **Inbox** if enabled via
-   `ui.show_inbox`) to copy each book onto one or more shelves, mark it as already read, or reject it.
+   `ui.show_inbox`) to add the books you like to **Favorites**, mark them as already read, or reject them.
 
 A run started from the web UI runs inside the server. If you stop the server, the run stops too. It is marked
 interrupted the next time the server or `novel-review status` starts, and the lock it left does not block the
@@ -104,7 +104,7 @@ next run.
 | What | Where |
 | --- | --- |
 | Downloaded books | `<library_dir>/en/_inbox/<batch>/`, Russian ones under `ru/` |
-| Shelves, read, discarded | `<library_dir>/en/<shelf>/`, `en/_read/`, `en/_discarded/` |
+| Read, discarded | `<library_dir>/en/_read/`, `en/_discarded/` |
 | Run locks | `<library_dir>/_run.lock` (English), `_run.ru.lock` (Russian) |
 | Database | `novel_review.db` in the current folder, or the `--db` path |
 | Log | `novel_review.log` next to the database (1 MB, three old files kept) |

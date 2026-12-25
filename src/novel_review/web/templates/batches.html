@@ -14,11 +14,6 @@
   <button type="submit">Create run folder</button>
 </form>
 
-{% macro shelf_select(shelves, selected_ids=()) %}
-<select name="shelf">
-{% for s in shelves if s.id not in selected_ids %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }})</option>{% endfor %}{% for s in shelves if s.id in selected_ids %}<option value="{{ s.id }}">{{ s.name }} ({{ s.language }}) &#x2713;</option>{% endfor %}</select>
-{% endmacro %}
-
 {% macro move_form(novel_id, move_targets, back_url) %}
 {% if move_targets %}
 <form method="post" action="/batches/move" class="actions">
@@ -53,8 +48,8 @@
         {% if b.has_selectable_inbox %}
         <form id="bulk-{{ b.id }}" method="post" action="/inbox/action" class="filters">
           <input type="hidden" name="next" value="{{ b.back_url }}">
-          <strong>Selected:</strong> {{ shelf_select(b.shelves) }}
-          <button name="action" value="accept">Copy to shelf</button>
+          <strong>Selected:</strong>
+          <button name="action" value="favorite">Add to favorites</button>
           <button name="action" value="read">Already read</button>
           <button name="action" value="discard">Discard (no reason)</button>
           {% if b.move_targets %}
@@ -66,28 +61,20 @@
         {% for n in b.inbox_books %}
         <div class="card">
           <a href="/novel/{{ n.id }}"><img class="cover" src="/cover/{{ n.id }}" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>
-          {% if n.state == "inbox" %}<input type="checkbox" name="id" value="{{ n.id }}" form="bulk-{{ b.id }}">{% endif %}
+          <input type="checkbox" name="id" value="{{ n.id }}" form="bulk-{{ b.id }}">
           <a href="/novel/{{ n.id }}">{{ n.title }}</a> &middot; {{ n.site }}
           {% if n.score %}&middot; AI {{ n.score.total }}: {{ n.score.reason }}{% endif %}
-          {% if n.on_shelves %} {% for s in n.on_shelves %}<span class="state state-shelved">{{ s.name }}</span> {% endfor %}{% endif %}
+          {% if n.id in favorites %}<span class="state state-favorite">&#9733; favorite</span>{% endif %}
           <br>{{ badges(n.stages) }}
           <br><small>{{ n.file_name }}</small>
           <div class="actions">
             <form method="post" action="/inbox/action" class="actions">
               <input type="hidden" name="id" value="{{ n.id }}">
               <input type="hidden" name="next" value="{{ b.back_url }}">
-              {% if n.state == "inbox" %}
-              {{ shelf_select(b.shelves, n.on_shelf_ids) }}
-              <button name="action" value="accept">Copy to shelf</button>
+              {% if n.id in favorites %}<button name="action" value="unfavorite" class="secondary">&#9733; Remove from favorites</button>{% else %}<button name="action" value="favorite">&#9734; Add to favorites</button>{% endif %}
               <button name="action" value="read">Already read</button>
               <button name="action" value="open">Open</button>
               <a role="button" class="secondary" href="/novel/{{ n.id }}/reject">Reject&hellip;</a>
-              {% else %}
-              {% if b.shelves %}{{ shelf_select(b.shelves, n.on_shelf_ids) }}
-              <button name="action" value="accept">Copy to shelf</button>{% endif %}
-              <button name="action" value="open">Open</button>
-              <button name="action" value="read">Already read</button>
-              {% endif %}
             </form>
             {{ move_form(n.id, b.move_targets, b.back_url) }}
           </div>

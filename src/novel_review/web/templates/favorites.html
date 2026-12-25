@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}Favorites{% endblock %}
+{% block body %}
+<h1>Favorites ({{ total }})</h1>
+<p class="langbar">Language:
+{% for code, label in (("", "All"), ("en", "English"), ("ru", "Russian")) %}{% if code == lang %}<strong>{{ label }}</strong>{% else %}<a href="{{ link(code, chosen) }}">{{ label }}</a>{% endif %}{% if not loop.last %} &middot; {% endif %}{% endfor %}</p>
+
+{% set busy = job and not job.finished %}
+<form method="post" action="/favorites/check" class="actions">
+  <input type="hidden" name="next" value="{{ back }}">
+  <button type="submit"{% if busy or not total %} disabled{% endif %}>Check for new chapters</button>
+</form>
+{% include "_favorites_job.html" %}
+
+{% if checked %}
+<div class="card">
+  <h2>Last check: {{ checked[:16] | replace("T", " ") }} UTC</h2>
+  {% if report.new %}
+  <p><strong>New chapters</strong> ({{ report.new|length }} {{ "book" if report.new|length == 1 else "books" }}):</p>
+  <ul>{% for b in report.new %}<li><a href="/novel/{{ b.id }}">{{ b.title }}</a>: +{{ b.new }}{% if b.chapters is none %} since the first check{% endif %}</li>{% endfor %}</ul>
+  <form method="post" action="/favorites/update" class="actions">
+    <input type="hidden" name="next" value="{{ back }}">
+    {% for b in report.new %}<input type="hidden" name="id" value="{{ b.id }}">{% endfor %}
+    <button type="submit"{% if busy %} disabled{% endif %}>Download all new chapters</button>
+  </form>
+  {% else %}<p>No new chapters.</p>{% endif %}
+  {% if report.unknown %}
+  <p><strong>Cannot tell</strong> (how many chapters your file has is not known):</p>
+  <ul>{% for b in report.unknown %}<li><a href="/novel/{{ b.id }}">{{ b.title }}</a>: the site lists {{ b.favorite.seen }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if report.error %}
+  <p><strong>Could not be checked</strong>:</p>
+  <ul>{% for b in report.error %}<li><a href="/novel/{{ b.id }}">{{ b.title }}</a>: {{ b.favorite.error }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if report.fewer %}
+  <p><strong>The site now lists fewer chapters</strong> than you have:</p>
+  <ul>{% for b in report.fewer %}<li><a href="/novel/{{ b.id }}">{{ b.title }}</a>: {{ b.favorite.seen }} on the site, {{ b.chapters }} when you got it</li>{% endfor %}</ul>
+  {% endif %}
+  <p><small>Up to date: {{ report.current|length }}{% if report.unchecked %} &middot; not checked yet: {{ report.unchecked|length }}{% endif %}</small></p>
+</div>
+{% endif %}
+
+<h2>Categories</h2>
+<p>{% if chosen %}<a href="{{ link(lang) }}">All</a>{% else %}<strong>All</strong>{% endif %} ({{ total }})
+ &middot; {% if chosen == "none" %}<strong>No category</strong>{% else %}<a href="{{ link(lang, 'none') }}">No category</a>{% endif %} ({{ uncategorised }})</p>
+<ul class="categories">
+{% for c in tree %}
+  <li>{% if chosen == c.id|string %}<strong>{{ c.name }}</strong>{% else %}<a href="{{ link(lang, c.id|string) }}">{{ c.name }}</a>{% endif %} ({{ counts[c.id] }})
+    {% if c.children %}<ul>{% for s in c.children %}<li>{% if chosen == s.id|string %}<strong>{{ s.name }}</strong>{% else %}<a href="{{ link(lang, s.id|string) }}">{{ s.name }}</a>{% endif %} ({{ counts[s.id] }})</li>{% endfor %}</ul>{% endif %}
+  </li>
+{% endfor %}
+</ul>
+<form method="post" action="/categories/create" class="filters">
+  <input type="hidden" name="next" value="{{ back }}">
+  <input name="name" placeholder="new category name" required maxlength="80">
+  <select name="parent" aria-label="Inside">
+    <option value="">as a category</option>
+    {% for c in tree %}<option value="{{ c.id }}"{% if chosen == c.id|string %} selected{% endif %}>inside {{ c.name }}</option>{% endfor %}
+  </select>
+  <button type="submit">Create</button>
+</form>
+{% if tree %}
+<details><summary>Rename or delete categories</summary>
+  {% for top in tree %}{% for c in [top] + top.children %}
+  <div class="actions">
+    <form method="post" action="/categories/{{ c.id }}/rename" class="actions">
+      <input type="hidden" name="next" value="{{ back }}">
+      <input name="name" value="{{ c.name }}" aria-label="Name of {{ labels[c.id] }}" maxlength="80">
+      <button type="submit">Rename</button>
+    </form>
+    <form method="post" action="/categories/{{ c.id }}/delete" class="actions">
+      <input type="hidden" name="next" value="{{ back }}">
+      <button type="submit" class="secondary">Delete {{ labels[c.id] }}</button>
+    </form>
+  </div>
+  {% endfor %}{% endfor %}
+</details>
+{% endif %}
+
+<h2>Books ({{ books|length }})</h2>
+{% for b in books %}
+<div class="card">
+  <a href="/novel/{{ b.id }}"><img class="cover" src="/cover/{{ b.id }}" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>
+  <a href="/novel/{{ b.id }}">{{ b.title }}</a>{% if b.author %} &middot; {{ b.author }}{% endif %} &middot; {{ b.site }}
+  {% if b.state == "read" %}<span class="state state-read">read</span>{% endif %}
+  {% if b.kind == "new" %}<span class="state state-new">+{{ b.new }} new</span>{% endif %}
+  <br><small>{% if b.chapters is not none %}{{ b.chapters }} chapters{% endif %}{% if b.labels %}{% if b.chapters is not none %} &middot; {% endif %}{{ b.labels|join(", ") }}{% endif %}{% if not b.has_file %} &middot; no file{% endif %}</small>
+  <div class="actions">
+    {% if b.kind in ("new", "unknown") or not b.has_file %}
+    <form method="post" action="/favorites/update" class="actions">
+      <input type="hidden" name="id" value="{{ b.id }}"><input type="hidden" name="next" value="{{ back }}">
+      <button type="submit"{% if busy %} disabled{% endif %}>{{ "Download new chapters" if b.has_file else "Download" }}</button>
+    </form>
+    {% endif %}
+    {% if b.kind == "new" %}
+    <form method="post" action="/favorites/uptodate" class="actions">
+      <input type="hidden" name="id" value="{{ b.id }}"><input type="hidden" name="next" value="{{ back }}">
+      <button type="submit" class="secondary" title="Use this if your file already has these chapters">I already have them</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/inbox/action" class="actions">
+      <input type="hidden" name="id" value="{{ b.id }}"><input type="hidden" name="next" value="{{ back }}">
+      {% if b.has_file %}<button name="action" value="open">Open</button>{% endif %}
+      <button name="action" value="unfavorite" class="secondary">Remove from favorites</button>
+      {% if b.has_file %}<button name="action" value="discard" class="secondary">Delete book&hellip;</button>{% endif %}
+    </form>
+  </div>
+  {% if tree %}
+  <details><summary>Categories</summary>
+    <form method="post" action="/favorites/categories">
+      <input type="hidden" name="id" value="{{ b.id }}"><input type="hidden" name="next" value="{{ back }}">
+      {% for c in tree %}
+      <label><input type="checkbox" name="category" value="{{ c.id }}"{% if c.id in b.category_ids %} checked{% endif %}> {{ c.name }}</label>
+      {% for s in c.children %}<label class="sub"><input type="checkbox" name="category" value="{{ s.id }}"{% if s.id in b.category_ids %} checked{% endif %}> {{ s.name }}</label>{% endfor %}
+      {% endfor %}
+      <button type="submit">Save categories</button>
+    </form>
+  </details>
+  {% endif %}
+</div>
+{% else %}
+<p>{% if total %}No books here.{% else %}No favorites yet. Use "Add to favorites" on a book in the inbox, in a run or under Already read.{% endif %}</p>
+{% endfor %}
+{% endblock %}

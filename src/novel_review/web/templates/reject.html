@@ -11,6 +11,10 @@ the next reviews can avoid books like this.</p>
 {% endfor %}</fieldset>
 <label>Explain in your own words (the more precise, the better the rule)
 <textarea name="note" rows="4" placeholder="e.g. the hero collects a harem from chapter 10 on"></textarea></label>
+{% if favorite %}
+<p class="err">This book is in Favorites. Rejecting removes it from Favorites.</p>
+<label><input type="checkbox" name="drop_favorite" value="yes" required> Yes, delete this favorite</label>
+{% endif %}
 <button type="submit">Reject and continue</button> <a href="/inbox">Cancel</a>
 </form>
 {% endblock %}

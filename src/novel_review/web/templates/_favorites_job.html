@@ -1,0 +1,13 @@
+{# progress of the running check or download; polled every 2s until it is done #}
+{% if job %}
+<div id="job" class="card"{% if not job.finished %} hx-get="/favorites/job" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  {% if not job.finished %}
+  <p><strong>{{ "Checking for new chapters" if job.kind == "check" else "Downloading new chapters" }}&hellip;</strong>
+    {{ job.done }} of {{ job.total }} done &middot; {{ job.elapsed }} s{% if job.current %}<br>Now: {{ job.current }}{% endif %}</p>
+  <progress value="{{ job.done }}" max="{{ job.total or 1 }}"></progress>
+  {% else %}
+  <p><strong>{{ "Check" if job.kind == "check" else "Download" }} finished</strong>: {{ job.done }} of {{ job.total }} books in {{ job.elapsed }} s.</p>
+  {% endif %}
+  {% for ok, text in job.messages %}<p class="{{ 'msg' if ok else 'err' }}">{{ text }}</p>{% endfor %}
+</div>
+{% endif %}

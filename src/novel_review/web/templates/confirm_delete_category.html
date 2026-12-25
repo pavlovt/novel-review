@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Delete category{% endblock %}
+{% block body %}
+<h1>Delete the category "{{ category.name }}"?</h1>
+<p>{% if subcategories %}Its subcategories ({{ subcategories|map(attribute="name")|join(", ") }}) are deleted with it. {% endif %}
+{% if held %}{{ held }} {{ "book is" if held == 1 else "books are" }} in it. {% endif %}No book is deleted, and every book stays a favorite.</p>
+<form method="post" action="/categories/{{ category.id }}/delete">
+  <input type="hidden" name="next" value="{{ back }}">
+  <input type="hidden" name="confirm" value="yes">
+  <button type="submit">Delete category</button> <a href="{{ back }}">Cancel</a>
+</form>
+{% endblock %}

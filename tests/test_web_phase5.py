@@ -43,24 +43,20 @@ def env(tmp_path):
     return Env(tmp_path)
 
 
-def test_inbox_card_and_accept(env):
+def test_inbox_card_and_favorite(env):
     with State(env.db) as st:
         nid, f = env.inbox_book(st, title="Tale <b>x</b>")
         st.add_score(nid, "haiku", {}, 8.5, "great <i>prose</i>")
     r = env.client.get("/inbox")
     assert "book1.epub" in r.text and "8.5" in r.text and "x.com" in r.text
     assert "<b>x</b>" not in r.text and "&lt;i&gt;prose" in r.text
-    env.post("/shelves/create", name="Fav")
+    r = env.post("/inbox/action", action="favorite", id=nid)
+    assert "added to favorites: 1 done" in r.text
+    # no copy is made: the book stays where it is, in the inbox, with a mark
+    assert f.is_file() and list(env.lib.rglob("*.epub")) == [f]
+    assert "state-favorite" in r.text and "book1.epub" in r.text
     with State(env.db) as st:
-        sid = st.shelves()[0]["id"]
-    r = env.post("/inbox/action", action="accept", id=nid, shelf=sid)
-    assert "accept: 1 done" in r.text
-    # Book stays in its batch folder AND in the inbox UI with a shelf badge.
-    assert f.is_file() and (env.lib / "en" / "Fav" / "book1.epub").is_file()
-    assert "Fav" in r.text and "book1.epub" in r.text
-    with State(env.db) as st:
-        assert st.get_novel(nid)["state"] == "inbox"
-        assert [e["shelf_id"] for e in st.novel_shelves(novel_id=nid)] == [sid]
+        assert st.get_novel(nid)["state"] == "inbox" and st.favorite_ids() == {nid}
 
 
 def test_discard_bulk_undo_and_delete_needs_confirm(env):
@@ -77,75 +73,12 @@ def test_discard_bulk_undo_and_delete_needs_confirm(env):
     assert "deleted 1" in r.text and not (env.lib / "en" / "_discarded" / "book2.epub").exists()
 
 
-def test_accept_without_shelf_and_open(env):
+def test_open_and_unknown_book(env):
     with State(env.db) as st:
         nid, f = env.inbox_book(st)
-    assert "choose a shelf" in env.post("/inbox/action", action="accept", id=nid).text
     env.post("/inbox/action", action="open", id=nid)
     assert env.opened == [str(f)]
     assert "no novel with id 99" in env.post("/inbox/action", action="discard", id=99).text
-
-
-def test_shelves_crud_and_errors(env):
-    assert "Fav" in env.post("/shelves/create", name="Fav").text
-    assert "already exists" in env.post("/shelves/create", name="fav").text
-    assert "must not be empty" in env.post("/shelves/create", name="_x").text
-    with State(env.db) as st:
-        sid = st.shelves()[0]["id"]
-        nid, f = env.inbox_book(st)
-    env.post("/shelves/create", name="Other")
-    with State(env.db) as st:
-        other = next(s["id"] for s in st.shelves() if s["name"] == "Other")
-    env.post("/inbox/action", action="accept", id=nid, shelf=sid)
-    assert "Book 1" in env.client.get("/shelves").text
-    assert "is not empty" in env.post(f"/shelves/{sid}/delete").text
-    assert "book moved" in env.post("/shelves/move", id=nid, shelf=other, from_shelf=sid).text
-    assert (env.lib / "en" / "Other" / "book1.epub").is_file()
-    assert f.is_file()
-    assert "shelf renamed" in env.post(f"/shelves/{other}/rename", name="Renamed").text
-    assert (env.lib / "en" / "Renamed" / "book1.epub").is_file()
-    assert "shelf deleted" in env.post(f"/shelves/{sid}/delete").text
-    assert "no shelf" in env.post("/shelves/999/delete").text
-
-
-def test_multi_shelf_copy_and_remove_in_web(env):
-    env.post("/shelves/create", name="First")
-    env.post("/shelves/create", name="Second")
-    with State(env.db) as st:
-        shelves = {s["name"]: s["id"] for s in st.shelves()}
-        nid, f = env.inbox_book(st, title="Dual Tale")
-        bid = st.add_batch("en", "", "2026-12-20 dual")
-        st.set_novel_batch(nid, bid)
-
-    r1 = env.post("/inbox/action", action="accept", id=nid, shelf=shelves["First"])
-    assert "accept: 1 done" in r1.text
-    r2 = env.post("/inbox/action", action="accept", id=nid, shelf=shelves["Second"])
-    assert "accept: 1 done" in r2.text
-    r_dup = env.post("/inbox/action", action="accept", id=nid, shelf=shelves["First"])
-    assert "already on shelf" in r_dup.text
-
-    # Batch file and both shelf copies exist.
-    assert f.is_file()
-    assert (env.lib / "en" / "First" / "book1.epub").is_file()
-    assert (env.lib / "en" / "Second" / "book1.epub").is_file()
-
-    # Inbox shows both shelf badges.
-    inbox_html = env.client.get("/inbox").text
-    assert "Dual Tale" in inbox_html
-    assert '<span class="state state-shelved">First</span>' in inbox_html
-    assert '<span class="state state-shelved">Second</span>' in inbox_html
-
-    # Shelves page lists the book under both shelves and batch bar counts it once.
-    shelves_html = env.client.get("/shelves").text
-    assert shelves_html.count("Dual Tale") == 2
-    assert "2026-12-20 dual (1)" in shelves_html
-
-    # Remove from First deletes only First's copy.
-    rem = env.post("/shelves/remove", id=nid, shelf=shelves["First"])
-    assert "removed from shelf" in rem.text
-    assert not (env.lib / "en" / "First" / "book1.epub").exists()
-    assert (env.lib / "en" / "Second" / "book1.epub").is_file()
-    assert f.is_file()
 
 
 def test_duplicates_same_and_different(env):
@@ -207,7 +140,7 @@ def test_missing_config_is_message_not_500(tmp_path):
     db = tmp_path / "t.db"
     c = TestClient(create_app(db, tmp_path / "nope.yaml"))
     assert c.get("/run").status_code == 200
-    r = c.post("/shelves/create", content="name=A", headers=H)
+    r = c.post("/favorites/check", content="", headers=H)
     assert r.status_code == 200 and "cannot load config" in r.text
 
 

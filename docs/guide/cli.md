@@ -124,12 +124,12 @@ It reads every `*.epub` under the folder, including subfolders, and takes the ti
 skips files in a `_discarded` folder, files already known, files it cannot read, and duplicates of known books. A
 file that matches a book waiting on the manual list by title and author fills that book's row instead.
 The books join the "added by hand" batch of the config's language, so use `config.ru.yaml` for Russian books. A
-file in an `_inbox` folder goes to the inbox; any other is counted as shelved. It prints
+file goes to the inbox. It prints
 `imported N, skipped M`.
 
 ## migrate-library
 
-Moves a library made before 0.19, with one `_inbox`, `_read`, `_discarded` and set of shelves for both languages,
+Moves a library made before 0.19, with one `_inbox`, `_read`, `_discarded` and set of shelf folders for both languages,
 into the folder per language. Without `--apply` it only lists what it would move.
 
 ```powershell
@@ -137,7 +137,7 @@ novel-review migrate-library            # check the list
 novel-review migrate-library --apply    # move the files
 ```
 
-Inbox books go to the `legacy` batch of their language. A shelf that mixes both languages is left where it is.
+Inbox books go to the `legacy` batch of their language.
 
 ## calibrate
 

@@ -203,7 +203,6 @@ def test_inbox_and_detail_actions_redirect_back_to_batches(tmp_path):
     cfg = load_config(env.cfgp)
     with State(env.db) as st:
         bid = library.create_batch(st, cfg, "Batch A", "en")
-        sid = library.create_shelf(st, cfg, "Fav", "en")
         n1 = st.add_novel(url="https://x.com/1", site="x.com", title="Book1")
         f1 = env.make_epub("en", "Batch A", "b1.epub")
         st.set_state(n1, "inbox", file_path=str(f1))
@@ -220,8 +219,8 @@ def test_inbox_and_detail_actions_redirect_back_to_batches(tmp_path):
 
     back = f"/batches?lang=en&open={bid}"
 
-    # Per-book copy to shelf
-    r = env.post("/inbox/action", follow_redirects=False, action="accept", id=n1, shelf=sid, next=back)
+    # Per-book add to favorites
+    r = env.post("/inbox/action", follow_redirects=False, action="favorite", id=n1, next=back)
     assert r.status_code == 303
     assert r.headers["location"].startswith(back + "&msg=")
 
@@ -229,8 +228,8 @@ def test_inbox_and_detail_actions_redirect_back_to_batches(tmp_path):
     r_open = env.post("/inbox/action", follow_redirects=False, action="open", id=n1, next=back)
     assert r_open.status_code == 303 and len(env.opened) == 1
 
-    # Bulk discard -> undo
-    r_disc = env.post("/inbox/action", action="discard", id=[n1, n2], next=back)
+    # Bulk discard (one of them is a favorite, so it was confirmed) -> undo
+    r_disc = env.post("/inbox/action", action="discard", id=[n1, n2], next=back, drop_favorite="yes")
     assert r_disc.status_code == 200 and f'id="batch-{bid}" open' in r_disc.text
     with State(env.db) as st:
         assert st.get_novel(n1)["state"] == "discarded"

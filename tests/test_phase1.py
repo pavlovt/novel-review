@@ -333,10 +333,12 @@ def test_state_roundtrip(tmp_path):
         st.finish_run(run, "done", "found 1 of 2")
         assert st.get_run(run)["status"] == "done"
 
-        shelf = st.add_shelf("Favourites")
-        st.set_state(a, "shelved", shelf_id=shelf)
-        with pytest.raises(ValueError):
-            st.delete_shelf(shelf)
+        assert st.add_favorite(a) and not st.add_favorite(a)
+        category = st.add_category("Best")
+        st.set_favorite_categories(a, [category])
+        assert st.categories_by_novel() == {a: {category}}
+        st.remove_favorite(a)
+        assert st.categories_by_novel() == {} and st.favorite_ids() == set()
         st.set_state(a, "discarded")
         st.add_decision(a, "discard", ai_total=7.5)
         assert st.decisions(a)[0]["decision"] == "discard"
@@ -347,7 +349,6 @@ def test_state_roundtrip(tmp_path):
         assert st.decided_pairs() == {frozenset(("novelfull.com/a", "freewebnovel.com/a")): True}
         st.set_state(a, "inbox", file_path="x.epub")
         assert Candidate.from_row(st.get_novel(a)).title == "A"
-        st.delete_shelf(shelf)
 
 
 def test_comedy_needs_a_higher_rating(cfg):

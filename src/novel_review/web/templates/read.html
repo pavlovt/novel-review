@@ -11,10 +11,11 @@ recognised as a duplicate. The file stays in the <code>_read</code> folder of it
 <br><small>{{ n.site }}{% if batch_names.get(n.batch_id) %} &middot; run: {{ batch_names[n.batch_id] }}{% endif %}{% if n.score %} &middot; AI {{ n.score.total }}{% endif %} &middot; {{ n.file_name or "file deleted" }}</small></td>
 <td><form method="post" action="/inbox/action" class="actions"><input type="hidden" name="id" value="{{ n.id }}">
 <input type="hidden" name="next" value="/read">
+{% if n.id in favorites %}<button name="action" value="unfavorite" class="secondary">&#9733; Remove from favorites</button>{% else %}<button name="action" value="favorite">&#9734; Add to favorites</button>{% endif %}
 <button name="action" value="open"{% if not n.file_name %} disabled{% endif %}>Open</button>
 <button name="action" value="unread"{% if not n.file_name %} disabled{% endif %}>Back to inbox</button></form>
-{% if not n.file_name %}<form method="post" action="/novel/{{ n.id }}/action" class="actions">
+{% if not n.file_name and n.id not in favorites %}<form method="post" action="/novel/{{ n.id }}/action" class="actions">
 <button name="action" value="unread" title="This book has no file; it goes back to the candidates and is reviewed again">Not read after all</button></form>{% endif %}</td></tr>
-{% else %}<tr><td>No books yet. Use "Already read" on a book in the inbox or on a shelf.</td></tr>{% endfor %}
+{% else %}<tr><td>No books yet. Use "Already read" on a book in the inbox.</td></tr>{% endfor %}
 </table>
 {% endblock %}

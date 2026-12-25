@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from .. import library
 from ..config import load_config
 from ..filters import Candidate, matching_categories
-from ..library import LibraryError, ShelfCopiesLeft
+from ..library import LibraryError
 from ..state import State
 from .run_screens import _back, _form, _one, configs_by_language
 
@@ -107,9 +107,10 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
     def reject_form(request: Request, novel_id: int):
         with State(db_path) as st:
             novel = st.get_novel(novel_id)
+            favorite = st.get_favorite(novel_id) is not None
         if novel is None or novel["state"] != "inbox":
             return _back("/inbox", err="only books waiting in the inbox can be rejected here")
-        return page(request, "reject.html", {"novel": novel, "reasons": REASONS})
+        return page(request, "reject.html", {"novel": novel, "reasons": REASONS, "favorite": favorite})
 
     @app.post("/novel/{novel_id}/reject")
     async def reject(request: Request, novel_id: int):
@@ -126,15 +127,13 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
                     return _back("/inbox", err="only books waiting in the inbox can be rejected here")
                 # its category is one of its own language's (a Russian book: config.ru.yaml's)
                 cats = matching_categories(Candidate.from_row(novel), book_cfg(st, novel))
-                warning = ""
-                try:
-                    rid = library.reject(st, c, novel_id, tags, note, cats[0] if cats else None)
-                except ShelfCopiesLeft as e:   # rejected all the same: the chat goes on
-                    rid, warning = e.rejection_id, str(e)
+                drop = _one(form, "drop_favorite") == "yes"
+                rid = library.reject(st, c, novel_id, tags, note, cats[0] if cats else None,
+                                     drop_favorite=drop)
                 take_turn(st, rid)
-        except LibraryError as e:
+        except (LibraryError, OSError) as e:
             return _back("/inbox", err=str(e))
-        return _back(f"/rejection/{rid}", err=warning)
+        return _back(f"/rejection/{rid}")
 
     # the chat -----------------------------------------------------------------------------------
     @app.get("/rejection/{rid}")
