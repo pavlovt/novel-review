@@ -1,5 +1,4 @@
 """Rejecting downloaded books with a reason, the chat that turns it into a rule, and the rules."""
-from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlencode
 

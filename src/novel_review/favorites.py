@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import adding, engine, library, russian_sources, runner
+from . import adding, engine, library, runner, russian_sources
 from .config import Config
 from .dedup import fetch_url
 from .library import LibraryError
@@ -154,7 +154,7 @@ class Jobs:
         def run() -> None:
             try:
                 work(job)
-            except Exception as e:  # noqa: BLE001 - shown on the page, never lost in a thread
+            except Exception as e:
                 log.exception("favorites %s failed", kind)
                 job.messages.append((False, f"the {kind} stopped: {e}"))
             finally:
@@ -237,8 +237,9 @@ def update_books(job: Job, db_path, cfgs: dict[str, Config], ids: list[int],
             try:
                 job.messages.append((True, f"{title}: {update_book(state, cfgs, nid, count_fn, download_fn)}"))
             except runner.RunLocked:
-                job.messages.append((False, f"{title}: a run is going, so nothing more was downloaded. "
-                                            "Try again when it has finished."))
+                busy = (f"{title}: a run is going, so nothing more was downloaded. "
+                        "Try again when it has finished.")
+                job.messages.append((False, busy))
                 break
             except Exception as e:  # noqa: BLE001 - one book must not stop the rest
                 log.warning("#%s: update failed: %s", nid, e)

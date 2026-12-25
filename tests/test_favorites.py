@@ -289,7 +289,7 @@ def test_chapters_already_in_the_file_are_not_reported_as_new(env):
 
 
 def test_a_failure_is_reported_in_one_short_line(env):
-    nid, _ = env.book("Cert")
+    env.book("Cert")
     env.source.listed = {"Cert": OSError("gave up; transport failure (CertificateVerifyError) [retry " * 20)}
     env.check()
     assert "certificate is not accepted" in env.client.get("/favorites").text
