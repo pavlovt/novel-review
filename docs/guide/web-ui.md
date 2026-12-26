@@ -45,7 +45,8 @@ Every downloaded book waits here, with its cover, site, AI score and reason, and
 selector and a batch selector narrow the list. For each book:
 
 - **Add to favorites** marks it as a [favorite](#favorites); the file stays where it is.
-- **Already read** moves it to the read folder. It is never fetched again.
+- **Already read** moves it to the read folder. It is never fetched again. A book that has no file yet is downloaded to
+  that folder, with live progress. Read books can be favorites too.
 - **Open** opens the EPUB in your default EPUB app (Windows).
 - **Reject…** asks what was wrong, moves the book to Discarded, and can turn your answer into a rule. See
   [Rejecting a book](#rejecting-a-book).

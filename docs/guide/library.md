@@ -82,7 +82,9 @@ later checks count the chapters added since then. If a check reports chapters yo
 
 ## Read and discarded
 
-**Already read** moves the file to `<lang>/_read/`. **Discard** and **Reject…** move it to `<lang>/_discarded/`.
+**Already read** moves the file to `<lang>/_read/`. A book marked as read before it had a file is downloaded
+straight to that folder; the Already read screen has a button for the ones still without a file (for example because a run
+was going). A run never downloads a book you already have, whichever run it came from and whether or not you have read it. **Discard** and **Reject…** move it to `<lang>/_discarded/`.
 The file is never deleted by these, so a mistake can be undone:
 
 - **Undo** on a discarded book, and **Back to inbox** on a read one, move it back to its batch's inbox folder.

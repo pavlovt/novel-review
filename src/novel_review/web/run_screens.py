@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
 
-from .. import library, progress, runner
+from .. import library, progress, read_downloads, runner
 from ..config import language_configs, load_config
 from ..library import LibraryError
 from ..runner import run_language as runner_language
@@ -501,7 +501,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
 
     @app.post("/novel/{novel_id}/import")
     async def import_book_file(request: Request, novel_id: int):
-        """Attach a manually downloaded .epub, .fb2, or .fb2.zip file to this book and move it to the inbox."""
+        """Attach a manually downloaded .epub, .fb2, or .fb2.zip file to this book and move it to the inbox;
+        a book on the read list stays there."""
         from .. import fb2
         back = f"/novel/{novel_id}"
         length = request.headers.get("content-length")
@@ -544,6 +545,10 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                                         fallback_author=novel["author"] or "")
                     else:
                         return _back(back, err="choose a valid .epub, .fb2, or .fb2.zip file")
+                    if novel["state"] == "read":
+                        library.add_read_file(st, c, novel_id, tmp_epub, cfgs=cfgs)
+                        st.clear_stages(novel_id, ["manual", "error"])
+                        return _back(back, msg="imported to the read folder")
                     if raw_batch == "hand":
                         target_batch_id = library.named_batch(st, lang, library.HAND_BATCH)["id"]
                     else:
@@ -656,14 +661,17 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
     def read_list(request: Request):
         with State(db_path) as st:
             books = [{**n, "score": (st.get_scores(n["id"]) or [None])[-1],
-                      "file_name": os.path.basename(n["file_path"] or "")}
+                      "file_name": os.path.basename(n["file_path"] or ""),
+                      "can_download": read_downloads.can_download(n),
+                      "downloading": app.state.read_jobs.waiting(n["id"])}
                      for n in st.all_novels("read")]
             favorite_ids = st.favorite_ids()
             lang, books = only_lang(request, st, books)
             chosen, bar, books = only_batch(request, st, books, lang)
             names = batch_names(st)
         return page(request, "read.html", {"books": books, "favorites": favorite_ids, "lang": lang, "batches": bar,
-                                           "batch": chosen, "batch_names": names})
+                                           "batch": chosen, "batch_names": names,
+                                           "job": app.state.read_jobs.job, "job_url": "/read/job"})
 
     @app.get("/inbox/delete-discarded")
     def delete_confirm(request: Request):

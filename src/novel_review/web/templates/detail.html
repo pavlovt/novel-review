@@ -16,10 +16,18 @@
 {% if downloading %}
 <p class="msg" hx-get="/novel/{{ novel.id }}/download-status" hx-trigger="every 2s" hx-swap="outerHTML">Download started &mdash; checking sources&hellip;</p>
 {% endif %}
+{% include "_favorites_job.html" %}
+{% if can_download_read %}
+<form method="post" action="/read/download" class="actions">
+  <input type="hidden" name="id" value="{{ novel.id }}">
+  <input type="hidden" name="next" value="/novel/{{ novel.id }}">
+  <button>Download</button>
+</form>
+{% endif %}
 {% if not novel.file_path %}
 <form method="post" action="/novel/{{ novel.id }}/import" enctype="multipart/form-data" class="actions">
   <input type="file" name="file" accept=".epub,.fb2,.zip" required>
-  <label class="batch-picker-label">Run:
+  {% if novel.state != "read" %}<label class="batch-picker-label">Run:
   <span class="batch-picker" data-batch-picker>
     <select name="batch_id" aria-label="Target run">
       {% for b in import_batches %}
@@ -27,7 +35,7 @@
       {% endfor %}
     </select>
   </span>
-  </label>
+  </label>{% endif %}
   <button type="submit">Import file</button>
 </form>
 {% endif %}

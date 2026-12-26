@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .. import library
+from .. import library, read_downloads
 from ..config import load_config
 from ..filters import Candidate, matching_categories
 from ..state import State
@@ -135,6 +135,7 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
 
     app.state.db_path = db_path
     app.state.config_path = config_path
+    app.state.read_jobs = read_downloads.ReadDownloads()
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")  # autoescape on for .html
 
@@ -168,7 +169,7 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
         """Whether a run, check or download is working (the desktop shell asks before closing)."""
         from .. import runner
         from ..config import language_configs
-        if app.state.jobs.running():
+        if app.state.jobs.running() or app.state.read_jobs.running():
             return {"active": True}
         try:   # a run of any language counts
             cfgs = language_configs(config_path or "config.yaml").values()
@@ -259,6 +260,9 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
             ctx["batch"] = st.get_batch(novel.get("batch_id"))
         downloading = _is_downloading(novel_id)
         ctx["downloading"] = downloading
+        ctx["job"] = app.state.read_jobs.job if app.state.read_jobs.waiting(novel_id) else None
+        ctx["job_url"] = "/read/job"
+        ctx["can_download_read"] = read_downloads.can_download(novel) and not ctx["job"]
         ctx["msg"] = "" if downloading else request.query_params.get("msg", "")
         ctx["err"] = request.query_params.get("err", "")
         return templates.TemplateResponse(request, "detail.html", ctx)
@@ -333,12 +337,17 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
                     st.set_stage(novel_id, "error", "hold", f"#{novel_id} download: {e}")
                 return _back(back, err=f"Download failed to start: {e}")
             return _back(back, msg="Download started — checking sources...")
+        if (act == "read" and read_downloads.can_download({**novel, "state": "read"})   # kept too
+                and (err := app.state.download_read([novel_id]))):
+            return _back(back, err=f"Marked as read, but not downloaded: {err}")
         return RedirectResponse(back, status_code=303)
 
     from .run_screens import register
     register(app, templates, db_path, config_path, run_starter, opener)
     from .favorite_screens import register as register_favorites
     register_favorites(app, templates, db_path, config_path, source_count, book_download)
+    from .read_screens import register as register_read
+    register_read(app, templates, db_path, config_path, book_download)
     from .config_screens import register6
     register6(app, templates, config_path, db_path, fetch)
     from .insight_screens import register7

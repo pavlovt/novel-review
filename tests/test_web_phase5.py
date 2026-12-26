@@ -23,7 +23,11 @@ class Env:
         self.started, self.opened = [], []
         self.client = TestClient(create_app(
             self.db, cfgp, run_starter=lambda *a: self.started.append(a),
-            opener=self.opened.append))
+            opener=self.opened.append, book_download=self.download))
+
+    @staticmethod
+    def download(url, out_dir, **kw):
+        raise RuntimeError("no network in tests")
 
     def post(self, path, **data):
         body = urlencode(data, doseq=True)

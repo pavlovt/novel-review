@@ -433,6 +433,17 @@ def mark_read(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
     return target
 
 
+def add_read_file(state: State, cfg: Config, nid: int, epub_path: str | Path, *, cfgs=()) -> Path:
+    """File the download of a book that was marked as read before it had a file. It stays read."""
+    novel = _book(state, nid)
+    if novel["state"] != "read" or novel["file_path"]:   # changed while the download ran
+        raise LibraryError(f"'{novel['title']}' is no longer a read book without a file")
+    target = _unique(read_dir(cfg, book_language(state, novel, cfgs or (cfg,))), _filename(novel))
+    _move_file(Path(epub_path), target)
+    state.set_file_path(nid, str(target))
+    return target
+
+
 def undo_read(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
     """Take a book off the read list: back to the inbox."""
     novel = _book(state, nid)
