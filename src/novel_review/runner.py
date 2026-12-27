@@ -19,7 +19,7 @@ from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import adding, discovery, engine, library, russian_sources, samlib
+from . import adding, discovery, engine, library, redirect, russian_sources, samlib
 from .ai_review import AIFatal
 from .config import Config
 from .dedup import check_duplicate, fetch_url, normalize_url, pick_balanced, pick_preferred
@@ -341,7 +341,7 @@ def novel_language(row: dict, cfgs=()) -> str:
     author.today family and English for the rest. (No column: the site tells.)"""
     host = host_of(row["url"])
     for c in cfgs:
-        if host in {host_of(h) for h in c.sites}:
+        if host in {host_of(h) for h in (*c.sites, *c.off_sites)}:
             return getattr(c, "language", "en")
     return "ru" if host in russian_sources.RU_HOSTS else "en"
 
@@ -725,6 +725,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     health = SiteHealth()
     later: list[tuple[str, Candidate, int]] = []   # to try (again) at the end: failed books, sites left alone
     retried: set[int] = set()                      # failed once in this run and put on `later`
+    looked_for: set[int] = set()                   # books of dead sites that were looked for elsewhere
     passed_over: dict[str, set[int]] = {}          # given-up site -> its books this run did not try
     memos: dict[str, discovery.Memo] = {}   # per site: pages fetched so far and the pacing clock, for the whole run
     ru_manual_mode = getattr(cfg, "language", "en") == "ru"
@@ -776,12 +777,28 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         """False when the book's site is left alone: the book then waits, or is left to a later run."""
         host = host_of(c.url)
         if host in health.dead:
-            passed_over.setdefault(host, set()).add(nid)
+            if not redirected(cat, nid):
+                passed_over.setdefault(host, set()).add(nid)
             return False
         if health.wait_left(host) > 0:
             try_later(cat, c, nid)
             return False
         return True
+
+    def redirected(cat: str, nid: int) -> bool:
+        """An accepted book of a site that is gone: look for it on the other sites, once per run, and
+        put it back in line from there."""
+        row = state.get_novel(nid)
+        if row is None or row["state"] != "approved" or nid in looked_for or ru_manual_mode:
+            return False
+        looked_for.add(nid)
+        ctrl.set_activity(f"Looking for \u201c{row['title']}\u201d on another site\u2026", category=cat)
+        ok, what = redirect.redirect(state, cfg, row, skip=set(health.dead) | set(health.paused), only=only)
+        event(what)
+        if ok:
+            later[:] = [x for x in later if x[2] != nid]
+            try_later(cat, Candidate.from_row(state.get_novel(nid)), nid)
+        return ok
 
     def checkpoint() -> None:
         ctrl.checkpoint(state, run_id, on_pause_wait=lambda: harvest(wait=False))
@@ -1268,7 +1285,10 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                     later.remove(item)
                 elif host in health.dead:
                     later.remove(item)
-                    passed_over.setdefault(host, set()).add(lid)
+                    if redirected(lcat, lid):
+                        progress = True
+                    else:
+                        passed_over.setdefault(host, set()).add(lid)
                 elif not needs(lcat):
                     if not inflight_by_cat[lcat]:   # else a download may still fail and leave room
                         later.remove(item)

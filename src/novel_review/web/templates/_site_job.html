@@ -1,0 +1,25 @@
+{# progress and results of a site search, a check or a move; polled every 2s until it is done #}
+{% if site_job %}{% set j = site_job %}
+<div id="site-job" class="card"{% if not j.finished %} hx-get="/config/sites/job" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <p><strong>{{ {"find": "Search for new sites", "check": "Check of your sites", "move": "Moving books to other sites"}[j.kind] }}{{ " finished" if j.finished else "…" }}</strong>:
+    {{ j.done }} of {{ j.total }} done &middot; {{ j.elapsed }} s{% if j.kind == "find" %} &middot; {{ j.found|length }} usable{% endif %}{% if j.current %}<br>Now: {{ j.current }}{% endif %}</p>
+  {% if not j.finished %}
+  <progress value="{{ j.done }}" max="{{ j.total or 1 }}"></progress>
+  <form method="post" action="/config/sites/stop"><input type="hidden" name="lang" value="{{ lang }}"><button type="submit" class="secondary">Stop</button></form>
+  {% endif %}
+  {% for ok, text in j.messages %}<p class="{{ 'msg' if ok else 'err' }}">{{ text }}</p>{% endfor %}
+  {% if j.found %}
+  <table>
+  <tr><th>{{ "Usable site" if j.kind == "find" else "Site" }}</th><th>Tested with</th><th></th></tr>
+  {% for r in j.found|sort(attribute="size", reverse=true) %}<tr><td><a href="https://{{ r.host }}" target="_blank" rel="noopener noreferrer">{{ r.host }}</a></td>
+  <td>{{ r.example }}{% if r.chapters %} ({{ r.chapters }} chapter{{ "" if r.chapters == 1 else "s" }}){% endif %}</td>
+  <td>{% if j.kind != "find" %}works{% elif r.host in added %}added{% else %}<form method="post" action="/config/sites/add"><input type="hidden" name="lang" value="{{ lang }}"><input type="hidden" name="host" value="{{ r.host }}"><button type="submit">Add</button></form>{% endif %}</td></tr>
+  {% endfor %}
+  </table>
+  {% elif j.finished and j.kind == "find" %}<p>No new site can be used now.</p>{% endif %}
+  {% if j.failed %}
+  <details{% if j.kind == "check" %} open{% endif %}><summary>{{ j.failed|length }} cannot be used</summary>
+  <ul>{% for r in j.failed|sort(attribute="host") %}<li>{{ r.host }}: {{ r.why }}</li>{% endfor %}</ul></details>
+  {% endif %}
+</div>
+{% endif %}

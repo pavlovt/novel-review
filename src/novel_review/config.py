@@ -13,7 +13,7 @@ CRITERIA = ("category_fit", "prose", "grammar_translation", "pacing", "character
 LANGUAGES = ("en", "ru")   # the languages the text checks and AI prompts know
 ADAPTERS = (
     "novelfull", "freewebnovel", "readnovelfull", "novelcool", "authortoday",
-    "litmarket", "litnet", "fanfics", "ficbook", "fb2top",
+    "litmarket", "litnet", "fanfics", "ficbook", "fb2top", "novelfullnet", "madara",
 )  # the site layouts in discovery.LAYOUTS
 
 
@@ -72,6 +72,7 @@ class Site:
     preferred: int | None = None
     rate_limit: float | None = None
     free_only: bool = False
+    enabled: bool = True     # false: no run uses the site, and its settings are kept
 
 
 @dataclass
@@ -117,6 +118,7 @@ class Config:
     ui: UI = field(default_factory=UI)
     lncrawl_index: str = ""  # optional path to lncrawl's sources/_index.json
     language: str = "en"     # language of the books this config looks for (config.ru.yaml: ru)
+    off_sites: dict[str, Site] = field(default_factory=dict)   # the sites with `enabled: false`
 
 
 def _num(errors: list[str], where: str, value: Any, lo: float, hi: float | None = None) -> None:
@@ -267,6 +269,8 @@ def parse_config(raw: Any) -> Config:
             _num(errors, f"sites.{host}.rate_limit", s["rate_limit"], 0.0001)
         if "free_only" in s and not isinstance(s["free_only"], bool):
             errors.append(f"sites.{host}.free_only: must be true or false")
+        if not isinstance(s.get("enabled", True), bool):
+            errors.append(f"sites.{host}.enabled: must be true or false")
 
     quota = _section(errors, raw, "default_quota")
     for name, n in quota.items():
@@ -322,8 +326,8 @@ def parse_config(raw: Any) -> Config:
 
     if errors:
         raise ConfigError("\n".join(errors))
-    return Config(categories, exclude, filters, review, sites, dict(quota), dedup, download,
-                  search=search, ui=ui, lncrawl_index=lncrawl_index, language=language)
+    return Config(categories, exclude, filters, review, {h: s for h, s in sites.items() if s.enabled}, dict(quota), dedup, download,
+                  off_sites={h: s for h, s in sites.items() if not s.enabled}, search=search, ui=ui, lncrawl_index=lncrawl_index, language=language)
 
 
 def load_config(path: str | Path = "config.yaml") -> Config:
@@ -422,3 +426,57 @@ def update_ui_yaml(text: str, show_inbox: bool) -> str:
     lines.insert(start + 1, f"  show_inbox: {val}{nl}")
     return "".join(lines)
 
+
+def _sites_block(lines: list[str]) -> tuple[int, int]:
+    """First line after `sites:` and the line after the section's last entry."""
+    start = next((i for i, ln in enumerate(lines) if re.match(r"^sites\s*:\s*(#.*)?$", ln.rstrip())), None)
+    if start is None:
+        raise ConfigError("the `sites:` section is missing, or written on one line: change it in the text below")
+    end = last = start + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t#"):
+        end += 1
+        if lines[end - 1][:1] in " \t" and not lines[end - 1].lstrip().startswith("#") and lines[end - 1].strip():
+            last = end
+    return start + 1, last
+
+
+def set_site_enabled(text: str, host: str, enabled: bool) -> str:
+    """Switch one site of a YAML config on or off, keeping comments and everything else."""
+    lines = text.splitlines(keepends=True)
+    first, end = _sites_block(lines)
+    entry = re.compile(rf"""^(\s+)["']?{re.escape(host)}["']?\s*:(.*?)(\r?\n)?$""", re.IGNORECASE)
+    at = next((i for i in range(first, end) if entry.match(lines[i])), None)
+    if at is None:
+        raise ConfigError(f"{host} is not in the `sites:` section")
+    indent, rest, nl = entry.match(lines[at]).groups()
+    nl, value = nl or "\n", "true" if enabled else "false"
+    if "{" in rest:
+        if re.search(r"\benabled\s*:", rest):
+            rest = re.sub(r"\benabled\s*:\s*[^,}\s]+", f"enabled: {value}", rest, count=1)
+        else:
+            rest = re.sub(r"\s*}", ("" if re.search(r"{\s*}", rest) else ", ") + f"enabled: {value}}}", rest, count=1)
+        head = lines[at][:lines[at].index(":", len(indent) + len(host)) + 1]
+        lines[at] = head + rest + nl
+        return "".join(lines)
+    child = at + 1
+    while child < end and (not lines[child].strip() or len(lines[child]) - len(lines[child].lstrip()) > len(indent)):
+        if re.match(r"\s+enabled\s*:", lines[child]):
+            lines[child] = re.sub(r"(enabled\s*:\s*)[^\s#]+", rf"\g<1>{value}", lines[child])
+            return "".join(lines)
+        child += 1
+    lines.insert(at + 1, f"{indent}  enabled: {value}{nl}")
+    return "".join(lines)
+
+
+def add_site(text: str, host: str, adapter: str) -> str:
+    """Add a site after the last one of a YAML config."""
+    if adapter not in ADAPTERS or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", host):
+        raise ConfigError(f"not a site that can be added: {host}")
+    nl = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    first, end = _sites_block(lines)
+    model = next((m.group(1) for ln in lines[first:end] if (m := re.match(r"^(\s+)[^\s#]", ln))), "  ")
+    if lines and not lines[end - 1].endswith("\n"):
+        lines[end - 1] += nl
+    lines.insert(end, f"{model}{host}: {{adapter: {adapter}}}{nl}")
+    return "".join(lines)

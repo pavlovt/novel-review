@@ -61,6 +61,7 @@
   {% if ctrl and ctrl.problems %}
   <h3>Sites with problems</h3>
   <ul>{% for host, why in ctrl.problems.items() %}<li class="flag-note"><strong>{{ host }}</strong>: {{ why }}</li>{% endfor %}</ul>
+  <p><small><a href="/config#sites">Turn a site off or move its books</a></small></p>
   {% endif %}
 
   {% if ctrl and ctrl.events %}

@@ -40,7 +40,7 @@ class CheckError(Exception):
 def config_for(cfgs: dict[str, Config], url: str) -> Config:
     """The config that knows the book's site (Russian sites are in config.ru.yaml), else the first."""
     host = host_of(url)
-    return next((c for c in cfgs.values() if host in c.sites), next(iter(cfgs.values())))
+    return next((c for c in cfgs.values() if host in c.sites or host in c.off_sites), next(iter(cfgs.values())))
 
 
 def source_count(cfg: Config, row: dict) -> int:

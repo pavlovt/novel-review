@@ -186,7 +186,19 @@ author.today URL goes to the Russian config. The new book opens from a link and 
 
 ## Config
 
-Shows the **Show Inbox link in the header** toggle (`ui.show_inbox`, off by default), plus the categories,
+**Sites** comes first: where your books come from, and how many of them still need each site.
+
+- **Turn off** keeps a site's settings, and no run uses it from the next one on. **Turn off and move its books** also
+  looks for its accepted and read books that have no file, and for your favorites, on your other sites: the same title
+  and author, with at least 90% of the chapters. Their reviews are kept, and the file comes from the new site. A run
+  does the same by itself for an accepted book when its site stops working.
+- **Find new sites** tests the sites the downloader knows: whether a site answers, whether one of the layouts reads its
+  book lists, and whether the first and last chapter of a book can really be downloaded. Each usable site gets an
+  **Add** button; the others are listed with the reason. **Check my sites** tests the ones you have.
+
+Moving and finding work for the English sites; a Russian book already looks for its file on several sites.
+
+The page also shows the **Show Inbox link in the header** toggle (`ui.show_inbox`, off by default), plus the categories,
 exclusions and main thresholds of `config.yaml` or `config.ru.yaml`, and an editor for the file. **Save** checks
 the YAML and the config first and refuses with the list of problems; the old file is kept as `.bak`. A Russian
 config must say `language: ru`. With `lncrawl_index` set, the page also lists every site lncrawl supports and which

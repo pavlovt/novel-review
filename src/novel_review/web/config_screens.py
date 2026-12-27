@@ -100,6 +100,12 @@ def register6(app: FastAPI, templates, config_path, db_path, fetch=None) -> None
             ctx["load_error"] = str(e)
             return ctx
         ctx["cfg"] = cfg
+        from .site_screens import site_table
+        with State(db_path) as st:
+            ctx["my_sites"] = site_table(cfg, st)
+        job = app.state.site_jobs.job
+        ctx["site_job"] = job if job and job.language == cfg.language else None
+        ctx["added"] = {*cfg.sites, *cfg.off_sites}
         ctx["sites"], ctx["sites_msg"] = site_rows(cfg)
         return ctx
 

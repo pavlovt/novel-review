@@ -111,13 +111,15 @@ sites:
   novelfull.com:      {adapter: novelfull,    preferred: 1}
   freewebnovel.com:   {adapter: freewebnovel, preferred: 2}
   readnovelfull.com:  {adapter: readnovelfull, preferred: 3}
-  novelcool.com:      {adapter: novelcool,     preferred: 5}
+  novelcool.com:      {adapter: novelcool,     preferred: 5, enabled: false}   # down in December 2026 (504, expired certificate)
   alphapolis.co.jp:   {rate_limit: 0.07}
 ```
 
 - `adapter`: how to read the site's listings. Only a site with an adapter is browsed. The adapters are
   `novelfull`, `freewebnovel`, `readnovelfull`, `novelcool`, `authortoday`, `litmarket`, `litnet`, `fanfics`,
-  `ficbook` and `fb2top`.
+  `ficbook`, `fb2top`, `novelfullnet` (novelfull's addresses with freewebnovel's pages) and `madara` (the WordPress
+  theme of many translation sites).
+- `enabled`: `false` switches a site off and keeps its settings. The **Config** page has a button for it.
 - `preferred`: 1 or more, lower is better. It breaks ties between two copies of one novel.
 - `rate_limit`: passed to lncrawl when downloading from that site. `0.07` is about one request every 15 seconds.
   A site without an adapter can still have one, for books you add by URL.

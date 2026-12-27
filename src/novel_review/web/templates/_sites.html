@@ -1,0 +1,21 @@
+<h2 id="sites">Sites</h2>
+<p>Where the books come from. A site that is off keeps its settings, and no run uses it. Moving its books looks for the
+same book (title, author and length) on your other sites and downloads it from there.</p>
+<table>
+<tr><th>Site</th><th>Used</th><th>Books that need it</th><th></th></tr>
+{% for s in my_sites %}
+<tr><td>{{ s.host }}</td><td>{% if s.on %}<span class="state state-approved">on</span>{% else %}<span class="state state-stopped">off</span>{% endif %}</td>
+<td>{{ s.books or "" }}</td><td class="site-actions">
+<form method="post" action="/config/sites/switch"><input type="hidden" name="lang" value="{{ lang }}"><input type="hidden" name="host" value="{{ s.host }}">
+{% if s.on %}<button type="submit" class="secondary">Turn off</button>{% if s.books %} <button type="submit" name="move" value="1" class="secondary">Turn off and move its books</button>{% endif %}
+{% else %}<button type="submit" name="on" value="1">Turn on</button>{% endif %}</form>
+{% if not s.on and s.books %}<form method="post" action="/config/sites/move"><input type="hidden" name="lang" value="{{ lang }}"><input type="hidden" name="host" value="{{ s.host }}"><button type="submit" class="secondary">Move its books</button></form>{% endif %}
+</td></tr>
+{% endfor %}
+</table>
+{% if lang == "en" %}
+<form method="post" action="/config/sites/find" class="filters"><input type="hidden" name="lang" value="{{ lang }}">
+<button type="submit">Find new sites</button> <button type="submit" name="mine" value="1" class="secondary">Check my sites</button></form>
+<p class="muted">Finding new sites tests every site the downloader knows: it opens the site, reads a list of books and downloads two chapters. It takes a few minutes.</p>
+{% endif %}
+{% include "_site_job.html" %}

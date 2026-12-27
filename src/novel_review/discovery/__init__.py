@@ -21,6 +21,7 @@ from . import (
     freewebnovel,
     litmarket,
     litnet,
+    madara,
     novelcool,
     novelfull,
     readnovelfull,
@@ -36,15 +37,32 @@ class Layout:
     parse_listing: object   # (html, base_url) -> list[ListItem]
     parse_novel: object     # (html, url) -> Candidate
     listing_url: object     # (base_url, genre_or_sort, page) -> str
+    search: object = None   # (scraper, base_url, title) -> html of the site's own search
+
+
+def _searching(path: str, **field):
+    """A site search at `path`; `field` names the query (get) or the form field (post)."""
+    (how, name), = field.items()
+
+    def run(scraper, base: str, title: str) -> str:
+        if how == "post":
+            return str(scraper.post_soup(base + path, data={name: title, "keyword": title}))
+        return str(scraper.get_soup(f"{base}{path}?{name}={quote(title)}"))
+    return run
 
 
 LAYOUTS = {
     "novelfull": Layout("novelfull", novelfull.parse_listing, novelfull.parse_novel,
-                        novelfull.listing_url),
+                        novelfull.listing_url, _searching("/search", get="keyword")),
+    # novelfull.net, novgo.net: novelfull's addresses with freewebnovel's pages
+    "novelfullnet": Layout("novelfullnet", freewebnovel.parse_listing, freewebnovel.parse_novel,
+                           novelfull.listing_url, _searching("/search", get="keyword")),
+    "madara": Layout("madara", madara.parse_listing, madara.parse_novel, madara.listing_url,
+                     lambda scraper, base, title: str(scraper.get_soup(madara.search_url(base, title)))),
     "freewebnovel": Layout("freewebnovel", freewebnovel.parse_listing, freewebnovel.parse_novel,
-                           freewebnovel.listing_url),
+                           freewebnovel.listing_url, _searching("/search", post="searchkey")),
     "readnovelfull": Layout("readnovelfull", readnovelfull.parse_listing, readnovelfull.parse_novel,
-                            readnovelfull.listing_url),
+                            readnovelfull.listing_url, _searching("/novel-list/search", get="keyword")),
     "novelcool": Layout("novelcool", novelcool.parse_listing, novelcool.parse_novel,
                         novelcool.listing_url),
     "authortoday": Layout("authortoday", authortoday.parse_listing, authortoday.parse_novel,
@@ -175,4 +193,13 @@ def fetch_novel(url: str, adapter: str, scraper=None) -> Candidate:
     return LAYOUTS[adapter].parse_novel(str(scraper.get_soup(url)), url)
 
 
-__all__ = ["LAYOUTS", "Memo", "discover", "fetch_novel", "quote", "urljoin"]
+def search(site: str, adapter: str, title: str, scraper=None) -> list:
+    """What the site's own search finds for a title (ListItems with url and title); [] when the
+    layout has no search."""
+    layout, base = LAYOUTS[adapter], f"https://{site}"
+    if layout.search is None:
+        return []
+    return layout.parse_listing(layout.search(scraper or make_scraper(base), base, title), base)
+
+
+__all__ = ["LAYOUTS", "Memo", "discover", "fetch_novel", "quote", "search", "urljoin"]

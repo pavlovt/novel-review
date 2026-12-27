@@ -169,7 +169,8 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
         """Whether a run, check or download is working (the desktop shell asks before closing)."""
         from .. import runner
         from ..config import language_configs
-        if app.state.jobs.running() or app.state.read_jobs.running():
+        if app.state.jobs.running() or app.state.read_jobs.running() \
+                or app.state.site_jobs.running():
             return {"active": True}
         try:   # a run of any language counts
             cfgs = language_configs(config_path or "config.yaml").values()
@@ -350,6 +351,8 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
     register_read(app, templates, db_path, config_path, book_download)
     from .config_screens import register6
     register6(app, templates, config_path, db_path, fetch)
+    from .site_screens import register_sites
+    register_sites(app, templates, db_path, config_path)
     from .insight_screens import register7
     register7(app, templates, db_path, config_path)
     from .rejection_screens import register as register_rejections

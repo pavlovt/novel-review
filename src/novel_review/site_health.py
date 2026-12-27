@@ -31,6 +31,16 @@ def plain(error: object) -> str:
         return f"the downloader (lncrawl) did not finish in {max(1, round(float(m[1]) / 60))} min"
     if "lncrawl not found" in text:
         return "the downloader (lncrawl) is not installed"
+    if "gave up after" in text:   # the page reader's own words
+        for sign, words in (("DNSError", "its address does not exist any more"),
+                            ("(Timeout)", "the site does not answer"),
+                            (r"challenge|Bot Fight|automated|rate limited", "the site blocks programs"),
+                            (r"upstream error|origin unavailable", "the site answers with an error"),
+                            (r"transport failure", "no connection to the site")):
+            if re.search(sign if "|" in sign else re.escape(sign), text):
+                return words
+    if "Failed to parse chapter list" in text:
+        return "the downloader (lncrawl) cannot read the site's chapter lists"
     if "no output file reported" in text:
         return "the downloader (lncrawl) could not get this book from the site"
     return " ".join(text.split())[:240]
