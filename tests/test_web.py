@@ -74,3 +74,23 @@ def test_only_actions_that_change_something_are_offered(client):
     with State(client.app.state.db_path) as st:
         st.set_state(2, "approved")
     assert offered() == ["Reject", "Re-review", "Download now"]
+
+
+def test_a_rejected_duplicate_links_to_the_original_book(client):
+    with State(client.app.state.db_path) as st:
+        st.set_state(2, "rejected", "duplicate of #1: same title and author")
+    page = client.get("/novel/2").text
+    assert '<a href="/novel/1">#1 Alpha &lt;b&gt;Tale&lt;/b&gt;</a> (a.com): same title and author' in page
+    assert 'class="back' in client.get("/novel/1").text
+    with State(client.app.state.db_path) as st:      # an original no longer stored: plain text
+        st.set_state(2, "rejected", "duplicate of #99: same title and author")
+    page = client.get("/novel/2").text
+    assert "duplicate of #99: same title and author" in page and "/novel/99" not in page
+
+
+def test_sample_chapters_are_shown_as_paragraphs(client):
+    with State(client.app.state.db_path) as st:
+        st.save_samples(2, [(1, "Start", "First <i>line</i>.\n\n  Second line.\n")])
+        st.set_state(2, "rejected", "weak prose")
+    page = client.get("/novel/2").text
+    assert "<p>First &lt;i&gt;line&lt;/i&gt;.</p><p>Second line.</p></div>" in page

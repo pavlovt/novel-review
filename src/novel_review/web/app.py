@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import logging
 import os
+import re
 import threading
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -53,6 +54,14 @@ def _other_stages(state: State, novel_id: int) -> list[dict]:
     """Recorded stage rows outside the fixed pipeline (calibration, errors)."""
     known = {"stage1", "stage2_keywords", "stage2_ai", "stage4", "stage5", "dedup"}
     return [r for r in _stage_results(state, novel_id) if r["stage"] not in known]
+
+
+def _original_of(state: State, novel: dict) -> dict | None:
+    """The book this one was rejected as a duplicate of, and `why`: the rest of the reason.
+    None when it was not, or when the original is no longer stored."""
+    m = re.match(r"duplicate of #(\d+)", novel["reason"] or "") if novel["state"] == "rejected" else None
+    other = state.get_novel(int(m[1])) if m else None
+    return {**other, "why": novel["reason"][m.end():]} if other else None
 
 
 def allowed_actions(novel: dict) -> list[tuple[str, str]]:
@@ -250,7 +259,8 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
                    "scores": st.get_scores(novel_id), "decisions": st.decisions(novel_id),
                    "samples": st.samples(novel_id), "batch": None,
                    "favorite": st.get_favorite(novel_id), "category_labels": [],
-                   "import_batches": [], "default_batch_id": ""}
+                   "import_batches": [], "default_batch_id": "",
+                   "original": _original_of(st, novel)}
             if ctx["favorite"]:
                 chosen = st.categories_by_novel().get(novel_id, set())
                 ctx["category_labels"] = [c["name"] for c in st.categories() if c["id"] in chosen]

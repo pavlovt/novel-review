@@ -106,3 +106,6 @@ label.sub { margin-left: 1.5rem; }
 .run-events li { list-style: none; margin-bottom: .15rem; }
 pre.log { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; padding: .75rem; }
 .site-actions form { display: inline-block; margin: 0 .4rem .2rem 0; }
+/* sample chapters: set for reading, not as code */
+.chapter-text { max-width: 46rem; margin: .75rem auto 2rem; font-size: 1.25rem; line-height: 1.7; overflow-wrap: anywhere; }
+.chapter-text p { margin-bottom: .9em; font-size: inherit; line-height: inherit; }

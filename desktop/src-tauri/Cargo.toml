@@ -1,6 +1,6 @@
 [package]
 name = "novel-review-desktop"
-version = "0.30.2"
+version = "0.31.0"
 description = "Desktop shell for Novel Review"
 edition = "2021"
 publish = false

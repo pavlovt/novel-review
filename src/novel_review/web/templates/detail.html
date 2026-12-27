@@ -5,7 +5,8 @@
 <p><a class="back secondary" role="button" href="/">&larr; Back</a></p>
 <h1>{{ novel.title }}</h1>
 <p><span class="state state-{{ novel.state }}">{{ novel.state }}</span>
-  {% if novel.reason %}{{ novel.reason }}{% endif %}</p>
+  {% if original %}duplicate of <a href="/novel/{{ original.id }}">#{{ original.id }} {{ original.title }}</a> ({{ original.site }}){{ original.why }}
+  {% elif novel.reason %}{{ novel.reason }}{% endif %}</p>
 <div class="actions">
 {% for act, label in actions %}
   <form method="post" action="/novel/{{ novel.id }}/action">
@@ -86,7 +87,7 @@
 {% if samples %}<p>The chapters the review read ({{ samples|length }}); judge them yourself{% if novel.state == "rejected" %}
 and use Approve or Download now above if you want the book after all{% endif %}.</p>
 {% for ch in samples %}<details><summary>Chapter {{ ch.serial }}{% if ch.title %}: {{ ch.title }}{% endif %}</summary>
-<pre style="white-space: pre-wrap">{{ ch.text }}</pre></details>
+<div class="chapter-text">{% for line in ch.text.splitlines() if line.strip() %}<p>{{ line.strip() }}</p>{% endfor %}</div></details>
 {% endfor %}
 {% else %}<p>None kept. {% if novel.state == "rejected" %}This book was rejected before any chapter was fetched, or before samples were kept. Re-review fetches them again.{% endif %}</p>{% endif %}
 <h2>Stage results</h2>
