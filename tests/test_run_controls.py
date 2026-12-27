@@ -417,7 +417,8 @@ def test_web_pause_resume_stop_routes_and_csrf(tmp_path):
     with State(db) as st:
         active_id = st.start_run({"fantasy": 3})
         done_id = st.start_run({"fantasy": 1})
-        st.finish_run(done_id, "short")
+        st.add_to_quota(done_id, "fantasy")
+        st.finish_run(done_id, "finished")
 
     ctrl = runner.RunControl(language="en")
     runner.register_control(active_id, ctrl)
@@ -432,7 +433,7 @@ def test_web_pause_resume_stop_routes_and_csrf(tmp_path):
         r = client.post(f"/run/{done_id}/pause", headers=H_FORM, follow_redirects=True)
         assert "not active" in r.text
         r = client.post(f"/run/{done_id}/resume", headers=H_FORM, follow_redirects=True)
-        assert "not paused" in r.text
+        assert "already has all its books" in r.text
         r = client.post(f"/run/{done_id}/stop", headers=H_FORM, follow_redirects=True)
         assert "not active" in r.text
 

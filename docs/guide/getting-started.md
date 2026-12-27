@@ -95,9 +95,8 @@ Open http://127.0.0.1:8000. The web UI starts even without a `config.yaml`, so y
 3. **Batches** / **Inbox**: when the books arrive, open the batch on **Batches** (or **Inbox** if enabled via
    `ui.show_inbox`) to add the books you like to **Favorites**, mark them as already read, or reject them.
 
-A run started from the web UI runs inside the server. If you stop the server, the run stops too. It is marked
-interrupted the next time the server or `novel-review status` starts, and the lock it left does not block the
-next run.
+A run started from the web UI runs inside the server. If you stop the server, the run stops too. It is kept
+as paused: press **Continue** on the dashboard to go on. The lock it left does not block the next run.
 
 ## Where the files go
 

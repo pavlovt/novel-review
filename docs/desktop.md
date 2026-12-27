@@ -68,7 +68,7 @@ Layers, from the outside in: the Tauri window, the shell (Rust), the frozen serv
 - Inspecting a built app: start it with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` set, then browse to http://127.0.0.1:9333/json and open the page's `devtoolsFrontendUrl`.
 - Error page: shown when the server could not be started or did not answer within 30 s. It names the log file; read the end of `desktop.log`.
 - Frozen-only problems: a missing template, data file or module appears only in the packaged server (the venv has it). Rebuild with the script and read `desktop.log` for the traceback; fix `desktop/server.spec` (hidden imports, data files).
-- Closing the window during a run stops the server and its downloads; the server marks the run interrupted and removes its lock as it exits (the next start does so too if it was killed).
+- Closing the window during a run stops the server and its downloads; the server leaves the run paused, to be continued from the dashboard, and removes its lock as it exits (the next start does so too if it was killed).
 - Shell-side failures (data folder, seed config, server did not start or answer) are also written to `desktop.log`, as lines starting `shell:`.
 
 ## Known limits

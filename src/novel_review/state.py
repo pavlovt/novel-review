@@ -142,6 +142,11 @@ MIGRATIONS = [
      " SELECT ns.novel_id, ns.shelf_id FROM novel_shelves ns"
      " JOIN favorites f ON f.novel_id = ns.novel_id;"
      " UPDATE novels SET state='inbox', shelf_id=NULL WHERE state='shelved';"),
+    # the sites a run was started for, so that it can be continued; and the last run, if closing the
+    # app had ended it, becomes the paused run it now would be
+    ("ALTER TABLE runs ADD COLUMN sites TEXT;"
+     " UPDATE runs SET status='paused', finished=NULL WHERE id=(SELECT MAX(id) FROM runs)"
+     " AND status='failed' AND summary LIKE 'interrupted:%';"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -390,14 +395,26 @@ class State:
             self.db.execute("DELETE FROM pending_reviews WHERE novel_id=?", (novel_id,))
 
     # runs and quotas -----------------------------------------------------
-    def start_run(self, quotas: dict[str, int], batch_id: int | None = None) -> int:
+    def start_run(self, quotas: dict[str, int], batch_id: int | None = None,
+                  sites: list[str] | None = None) -> int:
         with self.db:
-            run_id = self.db.execute("INSERT INTO runs (started, batch_id) VALUES (?,?)",
-                                     (_now(), batch_id)).lastrowid
+            run_id = self.db.execute("INSERT INTO runs (started, batch_id, sites) VALUES (?,?,?)",
+                                     (_now(), batch_id, json.dumps(sites) if sites else None)).lastrowid
             self.db.executemany(
                 "INSERT INTO run_quotas (run_id, category, wanted) VALUES (?,?,?)",
                 [(run_id, c, n) for c, n in quotas.items()])
         return run_id
+
+    def reopen_run(self, run_id: int, batch_id: int) -> None:
+        """A run that ended or was left paused goes on."""
+        with self.db:
+            self.db.execute("UPDATE runs SET status='running', finished=NULL, summary=NULL, batch_id=? "
+                            "WHERE id=?", (batch_id, run_id))
+
+    def run_sites(self, run_id: int) -> list[str]:
+        """The sites a run was limited to; empty for all."""
+        row = self.db.execute("SELECT sites FROM runs WHERE id=?", (run_id,)).fetchone()
+        return json.loads(row[0]) if row and row[0] else []
 
     def add_to_quota(self, run_id: int, category: str, n: int = 1) -> None:
         with self.db:
@@ -419,12 +436,6 @@ class State:
         with self.db:
             self.db.execute("UPDATE runs SET finished=?, status=?, summary=? WHERE id=?",
                             (_now(), status, summary, run_id))
-
-    def fail_running_runs(self, summary: str) -> None:
-        """Close runs that never finished. Call only while holding the run lock."""
-        with self.db:
-            self.db.execute("UPDATE runs SET finished=?, status='failed', summary=? "
-                            "WHERE status IN ('running', 'paused')", (_now(), summary))
 
     def get_run(self, run_id: int) -> dict | None:
         row = self.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()

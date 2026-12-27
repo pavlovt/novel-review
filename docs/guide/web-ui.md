@@ -33,7 +33,10 @@ What is going on now, updated live while a run is `running` or `paused`.
   failed too often back to the next run.
 - The line at the top shows when the page was last updated, and warns when the updates stop.
 - **Latest run**: read-only summary of the latest run per language — its status, times, the quota per category
-  (`got / wanted`) and the summary. Finished runs cannot be restarted; start a new one from **New run**.
+  (`got / wanted`) and the summary. A run that ended without all its
+  books (failed, stopped or short) has a **Continue** button here and under **Recent runs**: the same run goes on, in the
+  same folder and with the same sites, for the books still missing. Closing the app leaves a run paused, with
+  **Continue** in its panel. Starting a new run sets a paused one aside as stopped; it can still be continued later.
 - **Recent runs** and the number of novels in each state.
 
 ## Log

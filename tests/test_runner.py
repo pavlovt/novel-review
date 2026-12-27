@@ -213,10 +213,10 @@ def test_unreadable_lock_still_blocks(world):
         world.run({"fantasy": 1}, FakeReviewer())
 
 
-def test_interrupted_run_is_marked_failed_by_the_next_run(world):
+def test_interrupted_run_is_set_aside_by_the_next_run(world):
     old = world.state.start_run({"fantasy": 1})        # a run that died without finishing
     s = world.run({"fantasy": 1}, FakeReviewer())
-    assert world.state.get_run(old)["status"] == "failed"
+    assert world.state.get_run(old)["status"] == "stopped"
     assert "interrupted" in world.state.get_run(old)["summary"]
     assert world.state.get_run(s.run_id)["status"] == "finished"
 

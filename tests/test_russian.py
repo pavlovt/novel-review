@@ -728,9 +728,9 @@ def test_recovery_closes_only_the_runs_of_its_own_language(tmp_path):
     with State(tmp_path / "t.db") as st:
         a, b = st.start_run({"fantasy": 1}), st.start_run({"fantasy-ru": 1})
         assert runner.recover_interrupted(st, ru) is True       # no live lock: the Russian run died
-        assert st.get_run(b)["status"] == "failed" and st.get_run(a)["status"] == "running"
+        assert st.get_run(b)["status"] == "paused" and st.get_run(a)["status"] == "running"
         assert runner.recover_interrupted(st, en) is True
-        assert st.get_run(a)["status"] == "failed"
+        assert st.get_run(a)["status"] == "paused"
 
 
 def test_a_novel_belongs_to_the_language_of_its_site(ru_world):

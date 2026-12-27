@@ -104,7 +104,7 @@ def test_system_prompts_carry_no_cache_marker_they_are_too_short_to_cache():
     assert client.calls[0]["system"] == [{"type": "text", "text": client.calls[0]["system"][0]["text"]}]
 
 
-def test_interrupted_run_is_closed_when_no_process_holds_the_lock(tmp_path):
+def test_interrupted_run_is_kept_paused_when_no_process_holds_the_lock(tmp_path):
     cfg = load_config("config.yaml")
     cfg.download.library_dir = str(tmp_path)
     with State(tmp_path / "t.db") as st:
@@ -115,11 +115,11 @@ def test_interrupted_run_is_closed_when_no_process_holds_the_lock(tmp_path):
         assert st.get_run(run_id)["status"] == "running"
         lock.unlink()
         runner.recover_interrupted(st, cfg)
-        assert st.get_run(run_id)["status"] == "failed"
+        assert st.get_run(run_id)["status"] == "paused"
 
 
 @pytest.mark.parametrize("command", ["serve", "status"])
-def test_serve_and_status_close_interrupted_runs(tmp_path, monkeypatch, command):
+def test_serve_and_status_keep_interrupted_runs(tmp_path, monkeypatch, command):
     import uvicorn
 
     from novel_review import cli
@@ -132,4 +132,4 @@ def test_serve_and_status_close_interrupted_runs(tmp_path, monkeypatch, command)
     args = SimpleNamespace(db=str(db), config=str(tmp_path / "c.yaml"), host="127.0.0.1", port=1)
     getattr(cli, f"cmd_{command}")(args, cfg)
     with State(db) as st:
-        assert st.get_run(run_id)["status"] == "failed"
+        assert st.get_run(run_id)["status"] == "paused"

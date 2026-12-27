@@ -190,8 +190,8 @@ def test_default_run_starter_passes_the_ticked_sites(env, tmp_path, monkeypatch)
     cfgp = tmp_path / "config.yaml"
     screens.default_run_starter(env.db, cfgp, {"fantasy": 2}, ["x.com"])
     screens.default_run_starter(env.db, cfgp, {"fantasy": 2}, [])
-    assert calls == [({"fantasy": 2}, {"sites": ["x.com"], "batch_name": "", "batch_id": None}),
-                     ({"fantasy": 2}, {"sites": None, "batch_name": "", "batch_id": None})]
+    assert calls == [({"fantasy": 2}, {"sites": ["x.com"], "batch_name": "", "batch_id": None, "resume_id": None}),
+                     ({"fantasy": 2}, {"sites": None, "batch_name": "", "batch_id": None, "resume_id": None})]
 
 
 def test_detail_shows_the_kept_chapters_of_a_rejected_book_and_lets_you_take_it(env):

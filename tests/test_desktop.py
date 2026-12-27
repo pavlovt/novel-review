@@ -108,7 +108,7 @@ def test_release_on_exit_frees_our_own_lock_and_closes_running_runs(tmp_path):
         assert runner.release_on_exit(st, cfg) is True
         run = st.get_run(rid)
     assert not (lib / "_run.lock").exists()
-    assert run["status"] == "failed" and "interrupted" in run["summary"]
+    assert run["status"] == "paused" and run["finished"] is None and "interrupted" in run["summary"]
     assert runner.run_active(cfg) is False
 
 
@@ -157,7 +157,7 @@ def test_serve_with_exit_with_parent_releases_the_lock_when_the_server_stops(tmp
     assert cli.cmd_serve(args, cfg) == 0
     assert not (lib / "_run.lock").exists()
     with State(db) as st:
-        assert st.get_run(rid)["status"] == "failed"
+        assert st.get_run(rid)["status"] == "paused"
 
 
 def test_serve_exits_when_its_stdin_closes(tmp_path):

@@ -108,9 +108,10 @@ def configs_by_language(config_path) -> dict:
 
 
 def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: list[str],
-                        batch_name: str = "", batch_id: int | None = None) -> None:
+                        batch_name: str = "", batch_id: int | None = None,
+                        resume_id: int | None = None) -> None:
     """Start a run in a background thread (a batch of its own, named `batch_name` if you gave a
-    name, or the existing batch `batch_id`). runner/anthropic are imported lazily."""
+    name, or the existing batch `batch_id`; or the earlier run `resume_id`, continued). runner/anthropic are imported lazily."""
     import anthropic
 
     from .. import runner
@@ -125,11 +126,17 @@ def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: lis
         try:
             with State(db_path) as st:
                 runner.run(st, cfg, quotas, reviewer, sites=sites or None,
-                           batch_name=batch_name, batch_id=batch_id)
+                           batch_name=batch_name, batch_id=batch_id, resume_id=resume_id)
         except Exception:
             log.exception("background run failed")
 
-    threading.Thread(target=work, daemon=True).start()
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    # give a continued run a moment to begin, so the page you come back to shows it running
+    for _ in range(30):
+        if resume_id is None or runner.get_control(resume_id) or not thread.is_alive():
+            break
+        time.sleep(0.1)
 
 
 def _form(body: bytes) -> dict[str, list[str]]:
@@ -301,6 +308,20 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             entries = [e for e in entries if re.match(r"\S+ \S+ (WARNING|ERROR|CRITICAL) ", e)]
         return page(request, "log.html", {"entries": entries[:-501:-1], "path": path, "problems": problems})
 
+    def run_config(st, run_id: int):
+        """(config, its path) of the language of a run; (None, path) when it cannot be loaded."""
+        main = Path(config_path or "config.yaml")
+        found = language_configs(main)
+        lang = runner_language(st, run_id, list(found.values()))
+        return found.get(lang), ru_path if lang == "ru" and ru_path.is_file() else main
+
+    def can_continue(st, r: dict) -> bool:
+        """Whether a run has books left to find and no process is working on it."""
+        if r["status"] == "running" or not runner.missing(st, r["id"]):
+            return False
+        c, _ = run_config(st, r["id"])
+        return c is not None and not runner.run_active(c, runner.lock_file(c))
+
     def dashboard_ctx() -> dict:
         with State(db_path) as st:
             ids = [r[0] for r in st.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 10")]
@@ -309,7 +330,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                 r["duration"] = progress.duration(r["started"], r["finished"])
                 # pause/resume only for a run this server controls and is not stopping
                 ctrl = runner.live_info(r["id"]) if r["finished"] is None else None
-                r["action"] = ""
+                r["action"] = "continue" if ctrl is None and can_continue(st, r) else ""
                 if ctrl and not ctrl["stopping"] and r["status"] in ACTIVE_RUN_STATUSES:
                     r["action"] = "resume" if r["status"] == "paused" or ctrl["paused"] else "pause"
             active_ids = [r[0] for r in st.db.execute(
@@ -331,6 +352,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                     "live": progress.snapshot(st, r["id"], cfgs=cfgs),
                     "control": ctrl,
                     "controllable": ctrl is not None,
+                    "left": ctrl is None and can_continue(st, r),   # paused, and nothing runs it now
+                    "sites": (ctrl or {}).get("sites") or st.run_sites(r["id"]),
                     "batch": st.get_batch(r.get("batch_id")),
                 })
             # one block per language that has had a run: an English and a Russian run can go together
@@ -493,11 +516,24 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             r = st.get_run(run_id)
             if r is None:
                 return _back("/dashboard", err=f"run #{run_id} not found")
-            if r["finished"] is not None or r["status"] != "paused":
-                return _back("/dashboard", err=f"run #{run_id} is not paused")
-            if not runner.resume_run(run_id, st):
-                return _back("/dashboard", err=f"run #{run_id} cannot be resumed (not controlled by this server)")
-        return _back("/dashboard", msg=f"resumed run #{run_id}")
+            if runner.get_control(run_id) is not None:
+                if r["status"] != "paused" or not runner.resume_run(run_id, st):
+                    return _back("/dashboard", err=f"run #{run_id} is not paused")
+                return _back("/dashboard", msg=f"resumed run #{run_id}")
+            # nothing runs it any more: it ended, or the app was closed
+            c, path = run_config(st, run_id)
+            left, sites = runner.missing(st, run_id), st.run_sites(run_id)
+            if not left:
+                return _back("/dashboard", err=f"run #{run_id} already has all its books")
+            if not can_continue(st, r):
+                return _back("/dashboard", err=f"run #{run_id} cannot be continued now: "
+                             + ("its config cannot be loaded" if c is None else "another run is going"))
+        try:
+            run_starter(db_path, path, left, sites, resume_id=run_id)
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            return _back("/dashboard", err=f"could not continue run #{run_id}: {e}")
+        return _back("/dashboard", msg=f"run #{run_id} continues: "
+                     + ", ".join(f"{n} more {cat}" for cat, n in left.items()))
 
     @app.post("/run/{run_id}/stop")
     def stop_run_route(run_id: int):
@@ -507,6 +543,9 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                 return _back("/dashboard", err=f"run #{run_id} not found")
             if r["finished"] is not None or r["status"] not in ACTIVE_RUN_STATUSES:
                 return _back("/dashboard", err=f"run #{run_id} is not active")
+            if runner.get_control(run_id) is None and can_continue(st, r):
+                st.finish_run(run_id, "stopped", "stopped while it was paused")
+                return _back("/dashboard", msg=f"stopped run #{run_id}")
             if not runner.stop_run(run_id, st):
                 return _back("/dashboard", err=f"run #{run_id} cannot be stopped (not controlled by this server)")
         return _back("/dashboard", msg=f"stop requested for run #{run_id}")

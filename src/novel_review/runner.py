@@ -356,8 +356,8 @@ def run_language(state: State, run_id: int, cfgs=()) -> str:
     return "ru" if cats and all(c.endswith("-ru") for c in cats) else "en"
 
 
-def _own_running(state: State, cfg: Config) -> list[int]:
-    """Ids of the runs marked 'running' that belong to this config: every category they were
+def _own_unfinished(state: State, cfg: Config) -> list[int]:
+    """Ids of the runs marked 'running' or 'paused' that belong to this config: every category they were
     started for is one of its own (a run with no category belongs to everyone)."""
     own = set(cfg.categories)
     ids = []
@@ -368,30 +368,41 @@ def _own_running(state: State, cfg: Config) -> list[int]:
     return ids
 
 
-def _fail_own_runs(state: State, cfg: Config, summary: str) -> int:
-    """Close the unfinished runs of this config only (the other language may be mid-run)."""
-    ids = _own_running(state, cfg)
+INTERRUPTED = "interrupted: the app was closed before the run finished"
+
+
+def _keep_own_runs(state: State, cfg: Config) -> int:
+    """Runs of this config whose process is gone are left paused, to be continued with `resume_id`
+    (the other language may be mid-run). Returns how many were still marked 'running'."""
+    ids = [i for i in _own_unfinished(state, cfg) if state.get_run(i)["status"] == "running"]
     with state.db:
-        state.db.executemany("UPDATE runs SET finished=?, status='failed', summary=? WHERE id=?",
-                             [(_now(), summary, i) for i in ids])
+        state.db.executemany("UPDATE runs SET status='paused', summary=? WHERE id=?",
+                             [(INTERRUPTED, i) for i in ids])
     return len(ids)
 
 
+def _set_aside(state: State, cfg: Config, keep: int | None) -> None:
+    """Another run starts: the unfinished ones of this config are closed. They can still be continued."""
+    for i in _own_unfinished(state, cfg):
+        if i != keep:
+            state.finish_run(i, "stopped", "interrupted: another run was started; this one can be continued")
+
+
 def recover_interrupted(state: State, cfg: Config, lock_path: str | Path | None = None) -> bool:
-    """Close this config's runs still marked 'running' when no live process holds its lock (a crash,
-    a reboot, a killed task). Returns True when it closed any."""
+    """Leave this config's runs still marked 'running' as paused when no live process holds its lock
+    (a crash, a reboot, a killed task). Returns True when there were any."""
     lock = Path(lock_path) if lock_path else lock_file(cfg)
     try:
         if _pid_alive(int(lock.read_text().strip())):
             return False
     except (OSError, ValueError):
         pass  # no lock, or an unreadable one: nothing is running that we can see
-    return bool(_fail_own_runs(state, cfg, "interrupted: the run stopped before it finished"))
+    return bool(_keep_own_runs(state, cfg))
 
 
 def release_on_exit(state: State, cfg: Config, lock_path: str | Path | None = None) -> bool:
     """For a process about to exit: if this process holds the run lock (a run or download on one of
-    its threads is about to die with it), close the runs still marked 'running' and drop the lock, so
+    its threads is about to die with it), leave its run paused and drop the lock, so
     a reused pid cannot make the stale lock look alive. A lock held by another process is left alone."""
     lock = Path(lock_path) if lock_path else lock_file(cfg)
     try:
@@ -399,7 +410,7 @@ def release_on_exit(state: State, cfg: Config, lock_path: str | Path | None = No
             return False
     except (OSError, ValueError):
         return False
-    _fail_own_runs(state, cfg, "interrupted: the run stopped before it finished")
+    _keep_own_runs(state, cfg)
     lock.unlink(missing_ok=True)
     return True
 
@@ -423,7 +434,7 @@ def manual_books(state: State) -> list[dict]:
 
 
 def missing(state: State, run_id: int) -> dict[str, int]:
-    """Category -> how many books the run is short of (for a 'top up' run)."""
+    """Category -> how many books the run is short of (what continuing it would look for)."""
     return {c: w - g for c, (g, w) in state.quota_status(run_id).items() if g < w}
 
 
@@ -635,9 +646,17 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
         pages: int = 5, limit: int | None = 30, sites: list[str] | None = None,
         search_fn: Callable = lncrawl_search.search_candidates,
         batch_name: str = "", batch_id: int | None = None,
-        control: RunControl | None = None) -> RunSummary:
+        control: RunControl | None = None, resume_id: int | None = None) -> RunSummary:
     """Every run is a batch: its books are kept together in their own folder of the inbox. Pass
-    `batch_name` to name it yourself, or `batch_id` to carry on an earlier run's batch (a top-up)."""
+    `batch_name` to name it yourself, or `batch_id` to carry on an earlier run's batch (a top-up). `resume_id` continues a run that ended
+    or was interrupted before it had all its books: the same run, folder, sites and numbers."""
+    if resume_id is not None:
+        old = state.get_run(resume_id)
+        if old is None or not missing(state, resume_id):
+            raise ValueError(f"run #{resume_id} has nothing left to do")
+        quotas = {c: wanted for c, (_, wanted) in state.quota_status(resume_id).items()}
+        sites = state.run_sites(resume_id) or None
+        batch_id = old["batch_id"]
     unknown = [c for c in quotas if c not in cfg.categories]
     if unknown:
         raise ValueError(f"unknown categories: {', '.join(unknown)}")
@@ -648,20 +667,25 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
     lock = Path(lock_path) if lock_path else lock_file(cfg)
     _acquire(lock)
     try:
-        # we hold this language's lock, so a run of it still marked 'running' died without finishing
-        _fail_own_runs(state, cfg, "interrupted: the run stopped before it finished")
+        # we hold this language's lock, so no unfinished run of it is alive
+        _set_aside(state, cfg, resume_id)
         library.sweep_tmp(cfg)   # ... and no live download of it owns a temp folder in its inbox
         return _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
-                    pages, limit, sites, search_fn, batch_name, batch_id, control)
+                    pages, limit, sites, search_fn, batch_name, batch_id, control, resume_id)
     finally:
         lock.unlink(missing_ok=True)
 
 
 def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg, pages, limit, sites=None,
-         search_fn=lncrawl_search.search_candidates, batch_name="", batch_id=None, control=None):
+         search_fn=lncrawl_search.search_candidates, batch_name="", batch_id=None, control=None,
+         resume_id=None):
     if batch_id is None:
         batch_id = library.new_batch(state, cfg, quotas, batch_name)
-    run_id = state.start_run(quotas, batch_id)
+    if resume_id is not None:
+        run_id = resume_id
+        state.reopen_run(run_id, batch_id)
+    else:
+        run_id = state.start_run(quotas, batch_id, sites)
     ctrl = control if control is not None else RunControl(
         language=getattr(cfg, "language", "en"), sites=list(sites or []))
     if not ctrl.sites and sites:
@@ -669,13 +693,13 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     register_control(run_id, ctrl)
     try:
         return _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
-                         pages, limit, sites, search_fn, batch_id, run_id, ctrl)
+                         pages, limit, sites, search_fn, batch_id, run_id, ctrl, resume_id is not None)
     finally:
         unregister_control(run_id, ctrl)
 
 
 def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg, pages, limit,
-              sites, search_fn, batch_id, run_id, ctrl: RunControl):
+              sites, search_fn, batch_id, run_id, ctrl: RunControl, resumed=False):
     sm = RunSummary(run_id)
     this_run: set[int] = set()
     order = [c for c in cfg.categories if c in quotas]
@@ -1274,7 +1298,9 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 _pause(min(left, 0.25))
 
     fatal = False
-    event(f"started: {', '.join(f'{c} {n}' for c, n in quotas.items())}; sites: "
+    had = state.quota_status(run_id)
+    event(f"{'continued' if resumed else 'started'}: "
+          + ", ".join(f"{c} {had[c][0]} of {n}" if resumed else f"{c} {n}" for c, n in quotas.items()) + "; sites: "
           f"{', '.join(sites) if sites else 'all'}")
     try:
         collect_batches()

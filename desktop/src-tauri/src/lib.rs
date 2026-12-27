@@ -461,8 +461,8 @@ fn request_close(window: tauri::Window) {
             || window
                 .dialog()
                 .message(
-                    "A run is in progress. Closing will stop it; it will be marked as interrupted \
-                     on the next start. Close anyway?",
+                    "A run is in progress. Closing pauses it; press Continue on the dashboard to go on \
+                     the next time. Close anyway?",
                 )
                 .title("Novel Review")
                 .kind(MessageDialogKind::Warning)

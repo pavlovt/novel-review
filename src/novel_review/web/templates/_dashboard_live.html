@@ -19,14 +19,20 @@
       {% endif %}
       <form method="post" action="/run/{{ r.id }}/stop"><button type="submit" class="secondary">Stop</button></form>
     </div>
+    {% elif item.left %}
+    <div class="run-controls">
+      <form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Continue</button></form>
+      <form method="post" action="/run/{{ r.id }}/stop"><button type="submit" class="secondary">Stop</button></form>
+    </div>
     {% endif %}
   </div>
 
   <p class="run-meta">
+    {% if item.left %}<strong>Now:</strong> not working, because the app was closed. Press <strong>Continue</strong> to go on where it was.<br>{% endif %}
     {% if ctrl and ctrl.activity %}<strong>Now:</strong> {{ ctrl.activity }} <small class="muted">(for <span data-since="{{ ctrl.activity_since }}">&hellip;</span>)</small><br>{% endif %}
     <strong>Started:</strong> {{ r.started | localtime }}{% if snap.elapsed %} ({{ snap.elapsed }} ago){% endif %}
     {% if item.batch %} &middot; <strong>Folder:</strong> <a href="/batches?open={{ item.batch.id }}">{{ item.batch.folder }}</a>{% endif %}
-    &middot; <strong>Sites:</strong> {% if ctrl and ctrl.sites %}{{ ctrl.sites | join(", ") }}{% else %}All sites{% endif %}
+    &middot; <strong>Sites:</strong> {% if item.sites %}{{ item.sites | join(", ") }}{% else %}All sites{% endif %}
   </p>
 
   {% if snap.quotas %}
@@ -137,6 +143,7 @@
 {% for g in groups %}{% set latest = g.latest %}
 <h2>Latest run{% if groups|length > 1 %} &middot; {{ g.label }}{% endif %}</h2>
 <p>Run #{{ latest.id }} &middot; <span class="state state-{{ latest.status }}">{{ latest.status }}</span> &middot; started {{ latest.started | localtime }}{% if latest.finished %}, finished {{ latest.finished | localtime }}{% endif %}</p>
+{% if latest.action == "continue" %}<form method="post" action="/run/{{ latest.id }}/resume"><button type="submit">Continue</button></form>{% endif %}
 <ul>{% for cat, q in latest.quotas.items() %}<li>{{ cat }} {{ q[0] }} / {{ q[1] }}</li>{% endfor %}</ul>
 {% if latest.summary %}<pre>{{ latest.summary }}</pre>{% endif %}
 {% else %}<p>No runs yet. <a href="/run">Start one</a>.</p>{% endfor %}
@@ -150,7 +157,7 @@
 <table><tr><th>#</th><th>Status</th><th>Started</th><th>Duration</th><th>Progress</th><th>Action</th></tr>
 {% for r in runs %}<tr><td>{{ r.id }}</td><td><span class="state state-{{ r.status }}">{{ r.status }}</span></td><td>{{ r.started | localtime }}</td><td>{{ r.duration }}</td>
 <td>{% for cat, q in r.quotas.items() %}{{ cat }} {{ q[0] }} / {{ q[1] }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
-<td>{% if r.action == "pause" %}<form method="post" action="/run/{{ r.id }}/pause"><button type="submit" class="secondary">Pause</button></form>{% elif r.action == "resume" %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Resume</button></form>{% endif %}</td></tr>
+<td>{% if r.action == "pause" %}<form method="post" action="/run/{{ r.id }}/pause"><button type="submit" class="secondary">Pause</button></form>{% elif r.action == "resume" %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Resume</button></form>{% elif r.action == "continue" %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Continue</button></form>{% endif %}</td></tr>
 {% endfor %}</table>
 <h2>Novels per state</h2>
 <table>{% for s, n in counts if show_inbox or s != "inbox" %}<tr><td><span class="state state-{{ s }}">{{ s }}</span></td><td>{{ n }}</td></tr>
