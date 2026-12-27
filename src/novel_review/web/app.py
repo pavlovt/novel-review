@@ -175,7 +175,7 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
             return {"active": True}
         try:   # a run of any language counts
             cfgs = language_configs(config_path or "config.yaml").values()
-            return {"active": any(runner.run_active(c) for c in cfgs)}
+            return {"active": any(runner.closing_interrupts(c) for c in cfgs)}
         except Exception:  # noqa: BLE001 - no usable config means no run can be going
             return {"active": False}
 

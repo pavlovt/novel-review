@@ -68,6 +68,30 @@ def test_run_active_endpoint(tmp_path):
     assert client.get("/run-active", headers={"sec-fetch-site": "cross-site"}).status_code == 200
 
 
+def test_a_paused_run_does_not_ask_before_closing(tmp_path):
+    path, lib = _cfg(tmp_path)
+    client = TestClient(create_app(tmp_path / "t.db", path))
+    (lib / "_run.lock").write_text(str(os.getpid()))
+    ctrl = runner.RunControl()
+    runner.register_control(1, ctrl)
+
+    def asks():
+        return client.get("/run-active").json()["active"]
+    try:
+        assert asks()
+        ctrl.mark_download_started(5)
+        ctrl.pause()
+        assert asks()                                  # not at a checkpoint yet
+        ctrl._paused_entered = True
+        assert asks()                                  # a book is still coming in
+        ctrl.mark_download_finished(5)
+        assert not asks()
+        ctrl.resume()
+        assert asks()
+    finally:
+        runner.unregister_control(1, ctrl)
+
+
 def test_run_active_endpoint_without_config(tmp_path):
     client = TestClient(create_app(tmp_path / "t.db", tmp_path / "missing.yaml"))
     assert client.get("/run-active").json() == {"active": False}

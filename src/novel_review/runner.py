@@ -438,6 +438,16 @@ def run_active(cfg: Config, lock_path: str | Path | None = None) -> bool:
     return False
 
 
+def closing_interrupts(cfg: Config) -> bool:
+    """Whether closing the app would cut off work of this config's run. A run that is paused, with no
+    download still going, loses nothing: it is continued the next time."""
+    if not run_active(cfg, lock_file(cfg)):
+        return False
+    with _ACTIVE_LOCK:
+        here = [c.snapshot() for c in _ACTIVE_RUNS.values() if c.language == getattr(cfg, "language", "en")]
+    return not here or any(not s["paused"] or s["pausing"] or s["active_downloads"] for s in here)
+
+
 def manual_books(state: State) -> list[dict]:
     """Books the AI accepted whose file has to be fetched by hand (newest first)."""
     return [n for n in reversed(state.all_novels("approved"))
