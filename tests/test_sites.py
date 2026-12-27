@@ -157,6 +157,33 @@ def test_a_run_moves_an_accepted_book_when_its_site_dies(tmp_path, monkeypatch):
     assert any("now from novelfull.com" in t for _, t in ctrl.snapshot()["events"])
 
 
+def test_a_run_never_opens_a_site_that_is_off(tmp_path, monkeypatch):
+    w = World(tmp_path, [])
+    w.cfg.off_sites["off.com"] = Site(adapter="novelcool", enabled=False)
+    ids = []
+    for i, state in enumerate(("candidate", "approved")):
+        ids.append(w.state.add_novel(url=f"off.com/{i}.html", source_url=f"https://off.com/{i}.html", site="off.com",
+                                     title=FANTASY[i], genres=["Fantasy"]))
+        w.state.set_state(ids[i], state)
+    monkeypatch.setattr(redirect, "find_copy", lambda *a, **k: cand(FANTASY[1], "Fantasy"))
+    real_sample, real_download, urls = w.sample, w.download, []
+
+    def sample(url, *a, **k):
+        urls.append(url)
+        return real_sample(url, *a, **k)
+
+    def download(url, *a, **k):
+        urls.append(url)
+        return real_download(url, *a, **k)
+
+    ctrl = runner.RunControl()
+    w.sample = sample
+    s = w.run({"fantasy": 2}, FakeReviewer(), download=download, control=ctrl)
+    assert s.downloaded == [FANTASY[1]] and urls and not any("off.com" in u for u in urls)
+    assert w.state.get_novel(ids[0])["state"] == "candidate" and not w.state.get_stage(ids[0], "error")
+    assert not ctrl.snapshot()["problems"]
+
+
 # finding sites -------------------------------------------------------------------------------
 LISTING = "".join(f'<div class="c-tabs-item__content"><div class="post-title"><h3><a href="/novel/b{i}/">Book {i}</a></h3></div></div>'
                   for i in range(4))

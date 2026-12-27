@@ -723,6 +723,9 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     held: list[tuple[str, Candidate, int]] = []   # skipped for now: their site's download queue is full
     aborted = threading.Event()
     health = SiteHealth()
+    # a site that is switched off is as good as gone, also for the books stored from it earlier
+    switched_off = {host_of(h) for h in cfg.off_sites}
+    health.dead.update({h: "it is switched off in the configuration" for h in switched_off})
     later: list[tuple[str, Candidate, int]] = []   # to try (again) at the end: failed books, sites left alone
     retried: set[int] = set()                      # failed once in this run and put on `later`
     looked_for: set[int] = set()                   # books of dead sites that were looked for elsewhere
@@ -740,7 +743,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
 
     def site_changed(decision: str) -> None:
         ctrl.set_problems({**{h: f"left alone for now: {why}" for h, why in health.paused.items()},
-                           **{h: f"not used any more in this run: {why}" for h, why in health.dead.items()}})
+                           **{h: f"not used any more in this run: {why}" for h, why in health.dead.items() if h not in switched_off}})
         if decision:
             event(decision, logging.WARNING)
 
@@ -1455,6 +1458,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         checkpoint()
         for host, why in health.dead.items():
             n = len(passed_over.get(host, ()))
+            if host in switched_off and not n:
+                continue
             sm.errors.append(f"{host} was not used: {why}" + (f"; {n} of its books left for a later run" if n else ""))
     except RunStopped:
         return finish_stopped()

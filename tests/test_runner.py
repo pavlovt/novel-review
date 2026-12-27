@@ -53,6 +53,7 @@ class World:
         self.cfg.review.accept_at, self.cfg.review.reject_at = 7.0, 5.0   # likewise
         self.cfg.download.library_dir = str(tmp_path / "lib")
         self.cfg.sites = {"novelfull.com": Site(adapter="novelfull")}
+        self.cfg.off_sites = {}
         self.books, self.downloads, self.discovered = books, [], []
         self.state = State(tmp_path / "s.db")
         self.lock = tmp_path / "run.lock"
