@@ -5,6 +5,7 @@ h2 { --pico-font-size: 1.2rem; margin-top: 1.5rem; }
 nav.top { display: block; margin: 1rem 0; }
 nav.top a { margin-right: 1rem; }
 th, td { vertical-align: top; }
+td.why { overflow-wrap: anywhere; min-width: 12rem; }
 /* Pico makes form controls full width; these forms are rows of small controls */
 button[type=submit] { width: auto; }
 form.filters, .actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-bottom: 1rem; }

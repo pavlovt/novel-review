@@ -109,7 +109,7 @@ def configs_by_language(config_path) -> dict:
 
 def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: list[str],
                         batch_name: str = "", batch_id: int | None = None,
-                        resume_id: int | None = None) -> None:
+                        resume_id: int | None = None, retry: list[int] | None = None) -> None:
     """Start a run in a background thread (a batch of its own, named `batch_name` if you gave a
     name, or the existing batch `batch_id`; or the earlier run `resume_id`, continued). runner/anthropic are imported lazily."""
     import anthropic
@@ -126,7 +126,7 @@ def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: lis
         try:
             with State(db_path) as st:
                 runner.run(st, cfg, quotas, reviewer, sites=sites or None,
-                           batch_name=batch_name, batch_id=batch_id, resume_id=resume_id)
+                           batch_name=batch_name, batch_id=batch_id, resume_id=resume_id, retry=retry)
         except Exception:
             log.exception("background run failed")
 
@@ -535,6 +535,30 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return _back("/dashboard", msg=f"run #{run_id} continues: "
                      + ", ".join(f"{n} more {cat}" for cat, n in left.items()))
 
+    @app.post("/run/{run_id}/retry-failed")
+    def retry_failed(run_id: int):
+        """Put the failed books back into a run, on top of its numbers, whether it is going or over."""
+        with State(db_path) as st:
+            if st.get_run(run_id) is None:
+                return _back("/dashboard", err=f"run #{run_id} not found")
+            c, path = run_config(st, run_id)
+            ctrl = runner.get_control(run_id)
+            if c is None or (ctrl is None and runner.run_active(c, runner.lock_file(c))):
+                return _back("/dashboard", err="the failed books cannot be tried now: "
+                             + ("the config cannot be loaded" if c is None else "another run is going"))
+            ids, sites, left = runner.failed_books(st, c, run_id), st.run_sites(run_id), runner.missing(st, run_id)
+        if not ids:
+            return _back("/dashboard", err=f"run #{run_id} has no failed books that can be tried again now")
+        books = f"{len(ids)} failed book{'s' if len(ids) > 1 else ''}"
+        if ctrl is not None:
+            ctrl.request_retry(ids)
+            return _back("/dashboard", msg=f"run #{run_id} tries {books} again when its other books are done")
+        try:
+            run_starter(db_path, path, left, sites, resume_id=run_id, retry=ids)
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            return _back("/dashboard", err=f"could not continue run #{run_id}: {e}")
+        return _back("/dashboard", msg=f"run #{run_id} goes on and tries {books} again")
+
     @app.post("/run/{run_id}/stop")
     def stop_run_route(run_id: int):
         with State(db_path) as st:
@@ -875,6 +899,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                     "discarded_books": g["discarded"],
                     "other_books": g["other"],
                     "total": total,
+                    "busy": runner.batch_busy(st, b["id"]),
                     "move_targets": [t for t in batches_by_lang.get(b["language"], []) if t["id"] != b["id"]],
                     "back_url": _batches_url(lang, b["id"]),
                 })
@@ -909,6 +934,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         back = safe_next(_one(form, "next"), default="/batches")
         try:
             with State(db_path) as st:
+                if runner.batch_busy(st, batch_id):
+                    raise LibraryError("this run is still working; rename it when it has finished")
                 library.rename_batch(st, cfg(), batch_id, _one(form, "name"))
         except (LibraryError, OSError) as e:
             return _back(back, err=str(e))

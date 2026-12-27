@@ -20,15 +20,18 @@ What is going on now, updated live while a run is `running` or `paused`.
   - **Pause**, **Resume** and **Stop** buttons for runs controlled by this server. **Pause** holds the run at
     checkpoints and stops queued downloads from starting; **Stop** finishes the run with status `stopped`, releases
     the lock, keeps already downloaded books, and does not record cancelled queued downloads as errors;
-  - **Books in this run** (in-progress candidates and accepted books) and **Rejected** books, each with a status
+  - **Books in this run** (what is being reviewed or downloaded first, what is done last), **Failed** books (when and
+    why each one failed, and when it is tried again) and **Rejected** books, each with a status
     badge, review details when available (AI score, model, review text, criteria, red flags, or stage reason /
     current reviewing stage), and unambiguous download status (`Downloaded (in inbox)`, `Downloading` with a
     chapter progress bar when available, `Queued (not started)`, `Waiting`, `Only if accepted`, `manual list`,
-    `Failed`, or `Not downloaded`). A book that failed says why in plain words, and whether it will be tried again;
+    or `Not downloaded`);
   - **Sites with problems** (a site the run leaves alone, and why) and **What happened last**, the latest events.
 - **When something fails**: a book that fails is tried once more at the end of the run, and again by the next runs, six
-  times in all. After three failures in a row a site is left alone for 10 minutes, then for 20, and then for the rest of
+  times in all. Books that failed earlier are taken up before new ones. After three failures in a row a site is left alone for 10 minutes, then for 20, and then for the rest of
   the run; its books keep their tries. A site whose security certificate is not valid is not used at all in that run.
+- **Try the failed books again in this run** puts them back into the run they belong to, on top of its numbers, whether
+  the run is going or over: they are reviewed first, and the accepted ones are downloaded.
 - **Failed books**: how many wait for another try, with the reasons counted, and a button that gives the ones that
   failed too often back to the next run.
 - The line at the top shows when the page was last updated, and warns when the updates stop.
@@ -121,7 +124,7 @@ Each batch lists all books assigned to it **except** manual-list books and **Alr
 - **Rejected & other**: AI-rejected and other non-manual books with their state, AI score, reason, detail-page
   actions (**Approve**, **Reject**, **Re-review**, **Already read**, **Download now**), and **Move**.
 
-You can also **Create batch**, **Rename** a batch (renaming its inbox folder and updating stored file paths),
+You can also **Create batch**, **Rename** a batch (renaming its inbox folder and updating stored file paths; not while its run is working),
 and **Delete** an empty batch (no books assigned, no files in its folder, and no active (`running` or `paused`) run using it).
 
 ## Already read
@@ -145,7 +148,7 @@ too. Your answers are remembered for later checks.
 ## Candidates
 
 Every novel in the database, 200 to a page, with its state and the verdicts of the stages it reached. Filter by
-state, site, category, the last stage reached, its verdict, or a word in the title.
+run (`legacy` also has the books from before runs were kept), state, site, category, the last stage reached, its verdict, or a word in the title.
 
 ## Novel detail
 

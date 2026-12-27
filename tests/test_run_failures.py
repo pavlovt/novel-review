@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from novel_review import discovery, engine, runner, site_health
 from novel_review.config import Site
+from novel_review.dedup import normalize_url
 from novel_review.discovery import Memo
 from novel_review.site_health import SiteHealth, plain
 from novel_review.state import State
@@ -195,7 +196,7 @@ def test_dashboard_says_what_failed_and_the_log_page_shows_the_log(tmp_path):
         page = client.get("/dashboard").text
     finally:
         runner.unregister_control(rid, ctrl)
-    assert "Failed, will be tried again" in page and "Review failed (1&times;)" in page
+    assert "Failed: 1</h3>" in page and "Review failed (1&times;)" in page and "later in this run, or in the next one" in page
     assert "did not finish in 10 min" in page and "approved earlier" not in page
     assert "something &lt;b&gt;happened" in page and "Sites with problems" in page
     assert "Failed books: 1" in page and 'sse-swap="tick"' in page
@@ -231,3 +232,31 @@ def test_a_busy_lncrawl_database_is_tried_again_and_frames_are_not_shown(monkeyp
     with pytest.raises(engine.EngineError, match="no such book") as e:
         engine._run_full(["x"], None, 5)
     assert "\u2500" not in str(e.value) and not said
+
+
+def test_a_book_that_failed_before_is_tried_first(tmp_path):
+    books = [cand(t, "Fantasy") for t in FANTASY[:3]]
+    for b, rating in zip(books, (9.5, 9.0, 8.5), strict=True):
+        b.rating, b.votes = rating, 900
+    w = World(tmp_path, books)
+    nid = w.state.add_novel(url=normalize_url(books[2].url), source_url=books[2].url, site=books[2].site, title=books[2].title, author=books[2].author,
+                            genres=["Fantasy"], rating=8.5, votes=900, chapters=200, status="completed",
+                            synopsis=books[2].synopsis)
+    w.state.set_stage(nid, "error", "hold", "lncrawl timed out after 600s", {"attempts": 1, "stage": "review"})
+    s = w.run({"fantasy": 1}, FakeReviewer())
+    assert s.downloaded == [FANTASY[2]] and not w.state.get_stage(nid, "error")
+
+
+def test_the_page_says_when_a_failed_book_is_tried_again():
+    from novel_review.progress import _next_try
+    b = {"gave_up": False, "site": "a.com", "category": "fantasy"}
+    assert _next_try(b, {"fantasy": (33, 33)}, set(), False) == "in the next run: fantasy already has its 33 books"
+    assert "later in this run" in _next_try(b, {"fantasy": (3, 33)}, set(), False)
+    assert _next_try(b, {}, set(), True) == "in the next run"
+    assert "turned on" in _next_try(b, {}, {"a.com"}, False)
+    assert "allow" in _next_try({**b, "gave_up": True}, {}, set(), False)
+
+
+def test_errors_are_shown_without_frames_and_program_words():
+    assert plain("lncrawl failed (1): " + "\u2500" * 200 + "\u256e") == "lncrawl failed (1):"
+    assert "garbled" in plain("1 validation error for ReviewResult Invalid JSON")

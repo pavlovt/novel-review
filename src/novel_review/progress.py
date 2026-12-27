@@ -15,7 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .dedup import fetch_url
+from .filters import Candidate, matching_categories
 from .site_health import plain
+from .sources_index import host_of
 from .state import State
 
 ACCEPTED = ("approved", "downloaded", "inbox")
@@ -133,6 +135,27 @@ def _status_badge(n: dict, dl_status: str, manual: bool, err_stage: dict | None,
     return n["state"].capitalize(), "hold"
 
 
+def _next_try(b: dict, quotas: dict[str, tuple[int, int]], off: set[str], finished: bool) -> str:
+    """When a book that failed is tried again."""
+    if b["gave_up"]:
+        return "failed too often: only when you allow it, below"
+    if host_of(b["site"]) in off:
+        return f"when {b['site']} is turned on again"
+    got, wanted = quotas.get(b["category"], (0, 0))
+    if wanted and got >= wanted:
+        return f"in the next run: {b['category']} already has its {wanted} books"
+    return "in the next run" if finished else "later in this run, or in the next one"
+
+
+def _list_order(b: dict) -> int:
+    """What is being worked on first, what is done last."""
+    if b["is_reviewing"]:
+        return 0
+    if b["state"] == "candidate" and not b["pending_batch"]:
+        return 4
+    return {"started": 1, "queued": 2, "not_started": 3, "downloaded": 5}.get(b["download_status"], 4)
+
+
 def _enrich_item(state: State, n: dict, run: dict, live: dict | None,
                  progress: dict | None = None) -> dict:
     nid = n["id"]
@@ -194,6 +217,8 @@ def _enrich_item(state: State, n: dict, run: dict, live: dict | None,
         "error_plain": plain(err_stage["reason"] or "unknown error") if err_stage else "",
         "error_attempts": err_stage["data"].get("attempts", 1) if err_stage else 0,
         "error_step": err_stage["data"].get("stage", "") if err_stage else "",
+        "error_when": err_stage["ts"] if err_stage else "",
+        "gave_up": bool(err_stage and _gave_up(err_stage)),
         "pending_batch": pending_batch,
         "is_reviewing": is_reviewing,
         "review_stage": review_stage,
@@ -225,6 +250,8 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
         "accepted": [],
         "rejected": [],
         "in_progress": [],
+        "active": [],     # both of the above without the failed ones, in the order the page shows
+        "failed": [],     # latest first
         "reviewed": 0,
         "live": None,
         "batch": None,
@@ -325,7 +352,22 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
     pending = sum(bool(x["pending_batch"]) for x in [*in_progress, *accepted])
     errors = sum(bool(x["error_reason"]) for x in [*in_progress, *accepted])
 
+    everything = [*in_progress, *accepted]
+    failed = [b for b in everything if b["status_class"] == "failed"]
+    off = {host_of(h) for c in (cfgs.values() if isinstance(cfgs, dict) else cfgs) for h in c.off_sites}
+    quotas = state.quota_status(run_id)
+    configs = list(cfgs.values() if isinstance(cfgs, dict) else cfgs)
+    for b in failed:
+        row = Candidate.from_row(state.get_novel(b["id"]))
+        fits = [c for cfg in configs for c in matching_categories(row, cfg) if c in quotas]
+        # a category with room, if it fits one; else one that is full
+        b["category"] = next((c for c in fits if quotas[c][0] < quotas[c][1]), fits[0] if fits else "")
+        b["next_try"] = _next_try(b, quotas, off, bool(run["finished"]))
+    failed.sort(key=lambda b: b["error_when"], reverse=True)
+
     out.update(
+        active=sorted((b for b in everything if b["status_class"] != "failed"), key=_list_order),
+        failed=failed,
         accepted=accepted,
         rejected=rejected,
         in_progress=in_progress,

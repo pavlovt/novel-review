@@ -18,7 +18,7 @@
   <a href="/novel/{{ n.id }}"><img class="cover" src="/cover/{{ n.id }}" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>
   <input type="checkbox" name="id" value="{{ n.id }}" form="bulk">
   <a href="/novel/{{ n.id }}">{{ n.title }}</a> &middot; {{ n.site }}
-  {% if n.score %}&middot; AI {{ n.score.total }}: {{ n.score.reason }}{% endif %}
+  {% if n.score %}&middot; AI {{ "%.1f"|format(n.score.total) }}: {{ n.score.reason }}{% endif %}
   {% if n.id in favorites %}<span class="state state-favorite">&#9733; favorite</span>{% endif %}
   <br>{{ badges(n.stages) }}
   <br><small>{{ n.file_name }}{% if batch_names.get(n.batch_id) %} &middot; run: {{ batch_names[n.batch_id] }}{% if not lang and batch_langs.get(n.batch_id) %} ({{ batch_langs[n.batch_id] }}){% endif %}{% endif %}</small>

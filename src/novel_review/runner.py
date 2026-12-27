@@ -86,6 +86,17 @@ class RunControl:
         self._touched_books: list[int] = []
         self._touched_set: set[int] = set()
         self._version = 0
+        self._retry: list[int] = []   # failed books you asked this run to try again
+
+    def request_retry(self, ids: list[int]) -> None:
+        """Have the run try these failed books again, on top of its numbers, when its other books are done."""
+        with self._lock:
+            self._retry += [i for i in ids if i not in self._retry]
+
+    def take_retries(self) -> list[int]:
+        with self._lock:
+            ids, self._retry = self._retry, []
+            return ids
 
     def pause(self) -> bool:
         with self._lock:
@@ -433,6 +444,27 @@ def manual_books(state: State) -> list[dict]:
             if not n["file_path"] and state.get_stage(n["id"], "manual")]
 
 
+def failed_books(state: State, cfg: Config, run_id: int) -> list[int]:
+    """The books a run can be asked to try again: those of its language and categories whose review or
+    download failed, not for good, on a site that is in use."""
+    lang, cats = getattr(cfg, "language", "en"), set(state.quota_status(run_id))
+    off = {host_of(h) for h in cfg.off_sites}
+    sites = {host_of(h) for h in state.run_sites(run_id)}
+    return [r["id"] for r in state.all_novels("candidate") + state.all_novels("approved")
+            if state.get_stage(r["id"], "error") and not _error_exhausted(state, r["id"])
+            and not state.get_stage(r["id"], "manual")
+            and host_of(r["url"]) not in off and (not sites or host_of(r["url"]) in sites)
+            and library.book_language(state, r, [cfg]) == lang
+            and cats & set(matching_categories(Candidate.from_row(r), cfg))]
+
+
+def batch_busy(state: State, batch_id: int) -> bool:
+    """Whether a run is working on this batch, or is paused in a live process (one left paused by a
+    closed app is not: nothing writes to its folder)."""
+    return any(status == "running" or get_control(rid) is not None for rid, status in state.db.execute(
+        "SELECT id, status FROM runs WHERE batch_id=? AND finished IS NULL", (batch_id,)).fetchall())
+
+
 def missing(state: State, run_id: int) -> dict[str, int]:
     """Category -> how many books the run is short of (what continuing it would look for)."""
     return {c: w - g for c, (g, w) in state.quota_status(run_id).items() if g < w}
@@ -646,13 +678,15 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
         pages: int = 5, limit: int | None = 30, sites: list[str] | None = None,
         search_fn: Callable = lncrawl_search.search_candidates,
         batch_name: str = "", batch_id: int | None = None,
-        control: RunControl | None = None, resume_id: int | None = None) -> RunSummary:
+        control: RunControl | None = None, resume_id: int | None = None,
+        retry: list[int] | None = None) -> RunSummary:
     """Every run is a batch: its books are kept together in their own folder of the inbox. Pass
     `batch_name` to name it yourself, or `batch_id` to carry on an earlier run's batch (a top-up). `resume_id` continues a run that ended
-    or was interrupted before it had all its books: the same run, folder, sites and numbers."""
+    or was interrupted before it had all its books: the same run, folder, sites and numbers.
+    `retry`: failed books to try again on top of the numbers."""
     if resume_id is not None:
         old = state.get_run(resume_id)
-        if old is None or not missing(state, resume_id):
+        if old is None or not (missing(state, resume_id) or retry):
             raise ValueError(f"run #{resume_id} has nothing left to do")
         quotas = {c: wanted for c, (_, wanted) in state.quota_status(resume_id).items()}
         sites = state.run_sites(resume_id) or None
@@ -664,6 +698,9 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
         batch = state.get_batch(batch_id)
         if batch is None or batch["language"] != cfg.language:
             raise ValueError(f"batch {batch_id} is not a {cfg.language} batch")
+    if retry:
+        control = control or RunControl(language=getattr(cfg, "language", "en"), sites=list(sites or []))
+        control.request_retry(retry)
     lock = Path(lock_path) if lock_path else lock_file(cfg)
     _acquire(lock)
     try:
@@ -728,6 +765,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     health.dead.update({h: "it is switched off in the configuration" for h in switched_off})
     later: list[tuple[str, Candidate, int]] = []   # to try (again) at the end: failed books, sites left alone
     retried: set[int] = set()                      # failed once in this run and put on `later`
+    extras: dict[int, str] = {}                     # failed books you asked for again -> category; above the quota
     looked_for: set[int] = set()                   # books of dead sites that were looked for elsewhere
     passed_over: dict[str, set[int]] = {}          # given-up site -> its books this run did not try
     memos: dict[str, discovery.Memo] = {}   # per site: pages fetched so far and the pacing clock, for the whole run
@@ -1232,10 +1270,36 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             ctrl.mark_download_finished(nid)
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def take_retries() -> None:
+        """Put the failed books you asked for back in line, each with a place of its own."""
+        taken = 0
+        for nid in ctrl.take_retries():
+            row = state.get_novel(nid)
+            if row is None or row["state"] not in ("candidate", "approved") or nid in extras:
+                continue
+            c = Candidate.from_row(row)
+            cat = next((k for k in order if k in matching_categories(c, cfg)), None)
+            if cat is None:
+                continue
+            extras[nid] = cat
+            state.raise_quota(run_id, cat)
+            try_later(cat, c, nid)
+            taken += 1
+        if taken:
+            event(f"trying {taken} failed book{'s' if taken > 1 else ''} again")
+
+    def settle_extras() -> None:
+        """The places of the asked-for books that were not accepted after all are given back."""
+        for nid, cat in extras.items():
+            if (state.get_novel(nid) or {}).get("state") not in _TAKEN and not state.is_pending(nid):
+                state.raise_quota(run_id, cat, -1)
+        extras.clear()
+
     def finish_stopped() -> RunSummary:
         """The user pressed Stop: file what has arrived, drop the rest, close the run."""
         harvest()   # before `aborted` is set: from then on a worker deletes the file it just fetched
         drop_downloads()
+        settle_extras()
         sm.quotas = state.quota_status(run_id)
         sm.usage = getattr(reviewer, "usage_text", lambda: "")()
         summary = sm.text()
@@ -1257,7 +1321,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 checkpoint()
                 hcat, hc, hid = item
                 r = state.get_novel(hid)
-                if r is None or not manual_room(hcat, r["url"], hid) or not needs(hcat):
+                if r is None or not manual_room(hcat, r["url"], hid) or (hid not in extras and not needs(hcat)):
                     held.remove(item)
                 elif not site_full(r):
                     held.remove(item)
@@ -1292,7 +1356,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                         progress = True
                     else:
                         passed_over.setdefault(host, set()).add(lid)
-                elif not needs(lcat):
+                elif lid not in extras and not needs(lcat):
                     if not inflight_by_cat[lcat]:   # else a download may still fail and leave room
                         later.remove(item)
                 elif not manual_room(lcat, lc.url, lid):
@@ -1427,7 +1491,10 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                             passed_over.setdefault(host_of(c.url), set()).add(nid)
                         del found[url]
                 load = Counter(host_of(r["url"]) for r in state.novels_in_states(_TAKEN))
-                ordered = spread_copies(sorted(found.values(), key=lambda x: best(x[0]), reverse=True),
+                # a book that failed before comes first, else better rated ones fill the quota and it never gets its turn
+                failed_before = {r["url"] for r in state.all_novels("candidate") if state.get_stage(r["id"], "error")}
+                ordered = spread_copies(sorted(found.values(), key=lambda x: (normalize_url(x[0].url) in failed_before, best(x[0])),
+                                               reverse=True),
                                         cfg, state.decided_pairs(), load)
                 if ru_manual_mode:
                     ordered = interleave_russian(ordered, paid_hosts_set)
@@ -1449,10 +1516,13 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                     break  # quota filled, or every listing has run out of novels
         while True:
             drain_held()
+            take_retries()
             drain_later()
             harvest(wait=True)   # the last downloads: the run is not over until they are filed
+            take_retries()
             if not later:        # ... and one that failed gets its second try
                 break
+        settle_extras()
         checkpoint()
         submit_batches()
         checkpoint()

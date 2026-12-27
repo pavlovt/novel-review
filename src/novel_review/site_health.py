@@ -23,6 +23,7 @@ def plain(error: object) -> str:
     """A failure in words that say what happened; the full text stays in the log and the stage."""
     text = str(error) or type(error).__name__
     text = re.sub(r"^#\d+ (review|download): ", "", text)
+    text = re.sub("[\u2500-\u257f]+|-{6,}", " ", text)   # the frame lncrawl draws around an error
     if is_certificate_error(text):
         return "the site's security certificate is not valid (it may have expired)"
     if m := re.search(r"gave no output for (\d+)s", text):
@@ -41,8 +42,12 @@ def plain(error: object) -> str:
                 return words
     if "Failed to parse chapter list" in text:
         return "the downloader (lncrawl) cannot read the site's chapter lists"
+    if "OperationalError" in text:
+        return "the downloader's (lncrawl's) database was busy"
     if "no output file reported" in text:
         return "the downloader (lncrawl) could not get this book from the site"
+    if "validation error for" in text:
+        return "the AI's answer was cut off or garbled"
     return " ".join(text.split())[:240]
 
 

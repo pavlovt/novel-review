@@ -421,6 +421,12 @@ class State:
             self.db.execute("UPDATE run_quotas SET got=got+? WHERE run_id=? AND category=?",
                             (n, run_id, category))
 
+    def raise_quota(self, run_id: int, category: str, n: int = 1) -> None:
+        """Let a run take `n` more books of a category (fewer when negative, never below what it has)."""
+        with self.db:
+            self.db.execute("UPDATE run_quotas SET wanted=MAX(got, wanted+?) WHERE run_id=? AND category=?",
+                            (n, run_id, category))
+
     def quota_status(self, run_id: int) -> dict[str, tuple[int, int]]:
         """category -> (got, wanted)."""
         rows = self.db.execute("SELECT category, got, wanted FROM run_quotas WHERE run_id=?",

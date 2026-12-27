@@ -70,7 +70,7 @@
   <p><a href="/log">Full log</a></p>
   {% endif %}
 
-  {% set active_books = snap.in_progress + snap.accepted %}
+  {% set active_books = snap.active %}
   {% if active_books %}
   <h3>Books in this run</h3>
   <table>
@@ -82,7 +82,7 @@
         <br><small class="muted">{{ b.site }}{% if b.author %} &middot; {{ b.author }}{% endif %}</small>
       </td>
       <td><span class="state state-{{ b.status_class }}">{{ b.status_label }}</span></td>
-      <td>
+      <td class="why">
         {% if b.error_plain and not b.is_reviewing %}<strong class="flag-note">{{ "Download" if b.error_step == "download" else "Review" }} failed ({{ b.error_attempts }}&times;): {{ b.error_plain }}</strong><br>{% endif %}
         {% if b.score is not none %}<strong>AI {{ "%.2f"|format(b.score) }}</strong>{% if b.model %} <small>({{ b.model }})</small>{% endif %}{% endif %}
         {% if b.review_text %}{% if b.score is not none %}<br>{% endif %}{{ b.review_text }}{% elif b.is_reviewing and b.review_stage %}<small>{{ b.review_stage }}&hellip;</small>{% elif b.score is none and not b.error_plain %}<small class="muted">Not reviewed yet</small>{% endif %}
@@ -102,6 +102,23 @@
         {% elif b.download_status == "skipped" %}<small class="muted">Not downloaded</small>
         {% else %}<small class="muted">{{ "Waiting" if b.state == "approved" else "Only if accepted" }}</small>{% endif %}
       </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  {% if snap.failed %}
+  <h3>Failed: {{ snap.failed|length }}</h3>
+  <p><form method="post" action="/run/{{ r.id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>
+  <small class="muted">They are reviewed first; the accepted ones are downloaded on top of the numbers above.</small></p>
+  <table>
+    <tr><th>Book</th><th>Failed at</th><th>Why</th><th>Tried again</th></tr>
+    {% for b in snap.failed %}
+    <tr>
+      <td><a href="/novel/{{ b.id }}">{{ b.title }}</a><br><small class="muted">{{ b.site }}</small></td>
+      <td>{{ b.error_when | localtime }}</td>
+      <td class="why"><strong class="flag-note">{{ "Download" if b.error_step == "download" else "Review" }} failed ({{ b.error_attempts }}&times;): {{ b.error_plain }}</strong></td>
+      <td>{{ b.next_try }}</td>
     </tr>
     {% endfor %}
   </table>
@@ -131,7 +148,7 @@
   </table>
   {% endif %}
 
-  {% if not active_books and not snap.rejected %}
+  {% if not active_books and not snap.rejected and not snap.failed %}
   <p class="muted">No books reviewed or queued yet in this run.</p>
   {% endif %}
 </article>
@@ -146,6 +163,7 @@
 <p>Run #{{ latest.id }} &middot; <span class="state state-{{ latest.status }}">{{ latest.status }}</span> &middot; started {{ latest.started | localtime }}{% if latest.finished %}, finished {{ latest.finished | localtime }}{% endif %}</p>
 {% if latest.action == "continue" %}<form method="post" action="/run/{{ latest.id }}/resume"><button type="submit">Continue</button></form>{% endif %}
 <ul>{% for cat, q in latest.quotas.items() %}<li>{{ cat }} {{ q[0] }} / {{ q[1] }}</li>{% endfor %}</ul>
+{% if failed_books and latest.finished %}<form method="post" action="/run/{{ latest.id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>{% endif %}
 {% if latest.summary %}<pre>{{ latest.summary }}</pre>{% endif %}
 {% else %}<p>No runs yet. <a href="/run">Start one</a>.</p>{% endfor %}
 {% if failed_books %}

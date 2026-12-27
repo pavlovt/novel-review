@@ -17,6 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .. import library, read_downloads
 from ..config import load_config
 from ..filters import Candidate, matching_categories
+from ..site_health import plain
 from ..state import State
 from .run_screens import _back, configs_by_language, pipeline_stages, safe_next
 
@@ -180,16 +181,27 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
 
     @app.get("/")
     def candidates(request: Request, state: str = "", site: str = "", q: str = "",
-                   category: str = "", stage: str = "", verdict: str = "", page: int = 1):
+                   category: str = "", stage: str = "", verdict: str = "", run: str = "", page: int = 1):
         # the categories of every language's config (their names differ: Russian ones end in -ru);
         # a category is matched with the config it belongs to. No config: no category filter.
-        owner = {cat: c for c in configs_by_language(config_path).values() for cat in c.categories}
+        cfgs = configs_by_language(config_path)
+        owner = {cat: c for c in cfgs.values() for cat in c.categories}
         cfg = owner.get(category)
         with State(db_path) as st:
             novels = st.all_novels(state or None)
             sites = sorted({n["site"] for n in st.all_novels()})
             stage_names = [r[0] for r in st.db.execute(
                 "SELECT DISTINCT stage FROM stage_results ORDER BY stage")]
+            runs = st.batches()
+            chosen = next((b for b in runs if str(b["id"]) == run), None)
+            if chosen:
+                # books from before runs were kept have no run of their own: they are "legacy" too
+                old = chosen["folder"] == library.LEGACY_BATCH
+                novels = [n for n in novels if n["batch_id"] == chosen["id"] or (
+                    old and n["batch_id"] is None
+                    and library.book_language(st, n, cfgs.values()) == chosen["language"])]
+            elif run:
+                novels = []
             if site:
                 novels = [n for n in novels if n["site"] == site]
             if q:
@@ -206,7 +218,8 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
                 if (stage and last["stage"] != stage) or (verdict and last["verdict"] != verdict):
                     continue
                 n["stage_reason"] = "; ".join(
-                    f"{s['stage']}: {s['verdict']}" + (f" ({s['reason']})" if s["reason"] else "")
+                    f"{s['stage']}: {s['verdict']}" + (
+                        f" ({plain(s['reason']) if s['stage'] == 'error' else s['reason']})" if s["reason"] else "")
                     for s in stages)
                 shown.append(n)
         total = len(shown)                  # matches after every filter, before the page slice
@@ -220,7 +233,7 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
             "next_url": link(page + 1) if page < pages else None,
             "novels": shown, "states": STATES, "sites": sites, "stages": stage_names,
             "categories": list(owner), "verdicts": VERDICTS,
-            "f_state": state, "f_site": site, "q": q, "f_category": category,
+            "runs": runs, "f_run": run, "f_state": state, "f_site": site, "q": q, "f_category": category,
             "f_stage": stage, "f_verdict": verdict})
 
     @app.get("/novel/{novel_id}")

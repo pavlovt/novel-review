@@ -32,13 +32,14 @@
     <div class="actions">
       <form method="post" action="/batches/{{ b.id }}/rename" class="actions">
         <input type="hidden" name="next" value="{{ b.back_url }}">
-        <input name="name" value="{{ b.folder }}" aria-label="Run name">
-        <button type="submit">Rename</button>
+        <input name="name" value="{{ b.folder }}" aria-label="Run name"{% if b.busy %} disabled{% endif %}>
+        <button type="submit"{% if b.busy %} disabled{% endif %}>Rename</button>
       </form>
       <form method="post" action="/batches/{{ b.id }}/delete" class="actions">
         <input type="hidden" name="next" value="{{ b.back_url }}">
-        <button type="submit" class="secondary">Delete</button>
+        <button type="submit" class="secondary"{% if b.busy %} disabled{% endif %}>Delete</button>
       </form>
+      {% if b.busy %}<small class="muted">This run is still working: it can be renamed when it has finished.</small>{% endif %}
     </div>
 
     {% if b.total == 0 %}
@@ -63,7 +64,7 @@
           <a href="/novel/{{ n.id }}"><img class="cover" src="/cover/{{ n.id }}" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>
           <input type="checkbox" name="id" value="{{ n.id }}" form="bulk-{{ b.id }}">
           <a href="/novel/{{ n.id }}">{{ n.title }}</a> &middot; {{ n.site }}
-          {% if n.score %}&middot; AI {{ n.score.total }}: {{ n.score.reason }}{% endif %}
+          {% if n.score %}&middot; AI {{ "%.1f"|format(n.score.total) }}: {{ n.score.reason }}{% endif %}
           {% if n.id in favorites %}<span class="state state-favorite">&#9733; favorite</span>{% endif %}
           <br>{{ badges(n.stages) }}
           <br><small>{{ n.file_name }}</small>
