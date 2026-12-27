@@ -147,7 +147,7 @@ too. Your answers are remembered for later checks.
 
 ## Candidates
 
-Every novel in the database, 200 to a page, with its state and the verdicts of the stages it reached. Filter by
+Every novel in the database, 200 to a page, with its state, its rating on the site and the verdicts of the stages it reached. Filter by
 run (`legacy` also has the books from before runs were kept), state, site, category, the last stage reached, its verdict, or a word in the title.
 A book you decided on yourself is marked **confirmed rejected** or **confirmed approved** (the latter also after its
 download). The state filter can list those, or the rejected books you have not confirmed yet. Re-review clears the mark.

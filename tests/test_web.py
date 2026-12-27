@@ -159,3 +159,12 @@ def test_the_list_shows_what_you_approved_yourself_also_after_the_download(clien
     with State(db) as st:
         st.set_state(2, "discarded")
         assert st.get_novel(2)["confirmed"] is None
+
+
+def test_the_list_shows_the_rating_between_state_and_why(client):
+    with State(client.app.state.db_path) as st:
+        st.add_novel(url="https://c.com/z", site="c.com", title="Gamma", rating=4.5, rating_scale=5.0, votes=110)
+    page = client.get("/").text
+    assert "<th>State</th><th>Rating</th><th>Why</th>" in page
+    assert '<td class="rating">4.5 / 5<br><small class="muted">110 votes</small></td>' in page
+    assert page.count('<td class="rating">&ndash;</td>') == 2       # the site gave no rating

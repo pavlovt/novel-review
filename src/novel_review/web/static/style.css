@@ -99,6 +99,7 @@ summary.batch-summary:hover .batch-title { text-decoration: underline; }
 .state-stopped, .state-short { background: #e8e0cc; color: #4a3d1c; }
 .state-failed { background: #f0cccc; color: #4a1c1c; }
 .state-finished { background: #cfe8cf; color: #1d3b1d; }
+.rating { white-space: nowrap; }
 .muted { color: var(--pico-muted-color); }
 .flag-note { color: #e08b8b; }
 ul.categories { margin-bottom: .5rem; }
