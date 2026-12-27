@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .dedup import fetch_url
+from .site_health import plain
 from .state import State
 
 ACCEPTED = ("approved", "downloaded", "inbox")
@@ -100,6 +101,13 @@ def _download_info(n: dict, manual: bool, err_stage: dict | None, progress: dict
     return "not_started", "Not started"
 
 
+def _gave_up(err_stage: dict) -> bool:
+    """No run tries the book again by itself (see runner._error_exhausted)."""
+    from .runner import MAX_ERROR_ATTEMPTS
+    data = err_stage["data"]
+    return bool(data.get("permanent") or data.get("attempts", 0) >= MAX_ERROR_ATTEMPTS)
+
+
 def _status_badge(n: dict, dl_status: str, manual: bool, err_stage: dict | None,
                   pending_batch: bool, is_reviewing: bool, review_stage: str) -> tuple[str, str]:
     if is_reviewing:
@@ -119,7 +127,7 @@ def _status_badge(n: dict, dl_status: str, manual: bool, err_stage: dict | None,
     if pending_batch:
         return "Pending batch", "hold"
     if err_stage:
-        return "Error", "hold"
+        return ("Failed, gave up" if _gave_up(err_stage) else "Failed, will be tried again"), "failed"
     if n["state"] == "approved":
         return "Approved", "approved"
     return n["state"].capitalize(), "hold"
@@ -183,6 +191,9 @@ def _enrich_item(state: State, n: dict, run: dict, live: dict | None,
         "manual": manual,
         "manual_reason": (manual_stage["reason"] or "") if manual_stage else "",
         "error_reason": (err_stage["reason"] or "") if err_stage else "",
+        "error_plain": plain(err_stage["reason"] or "unknown error") if err_stage else "",
+        "error_attempts": err_stage["data"].get("attempts", 1) if err_stage else 0,
+        "error_step": err_stage["data"].get("stage", "") if err_stage else "",
         "pending_batch": pending_batch,
         "is_reviewing": is_reviewing,
         "review_stage": review_stage,
@@ -263,6 +274,8 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
             if not a["is_reviewing"]:
                 a["status_label"] = "Downloading"
                 a["status_class"] = "running"
+
+    accepted.sort(key=lambda a: a["download_status"] != "started")   # what is downloading comes first
 
     in_progress: list[dict] = []
     cand_rows: list[dict] = []

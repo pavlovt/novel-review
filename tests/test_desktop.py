@@ -80,7 +80,7 @@ def test_lncrawl_runs_without_console_window_on_windows(monkeypatch):
         seen.update(kw)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
-    monkeypatch.setattr(engine.subprocess, "run", run)
+    monkeypatch.setattr(engine, "_execute", run)
     monkeypatch.setattr(engine, "_NO_WINDOW", {"creationflags": 0x08000000})
     engine._run(["info"], "lncrawl", 5)
     assert seen["creationflags"] == 0x08000000

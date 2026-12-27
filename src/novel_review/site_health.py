@@ -1,0 +1,75 @@
+"""Failures in plain words, and which sites a run should leave alone for a while."""
+from __future__ import annotations
+
+import re
+import time
+
+_monotonic = time.monotonic   # tests replace this
+FAILURES = 3                  # this many failures in a row and the site is left alone ...
+WAITS = (600, 1200)           # ... for so many seconds, then tried again; after the last wait: given up
+
+
+def is_certificate_error(error: object) -> bool:
+    """The site's TLS certificate is not valid: trying again soon cannot help."""
+    return "CertificateVerifyError" in str(error) or "CERTIFICATE_VERIFY_FAILED" in str(error)
+
+
+def is_book_problem(error: object) -> bool:
+    """The site answered; it is this one book that is not complete there."""
+    return str(error).startswith(("truncated download", "incomplete download"))
+
+
+def plain(error: object) -> str:
+    """A failure in words that say what happened; the full text stays in the log and the stage."""
+    text = str(error) or type(error).__name__
+    text = re.sub(r"^#\d+ (review|download): ", "", text)
+    if is_certificate_error(text):
+        return "the site's security certificate is not valid (it may have expired)"
+    if m := re.search(r"gave no output for (\d+)s", text):
+        return f"the downloader (lncrawl) stopped responding: nothing for {int(m[1]) // 60} min"
+    if m := re.search(r"lncrawl timed out after ([\d.]+)s", text):
+        return f"the downloader (lncrawl) did not finish in {max(1, round(float(m[1]) / 60))} min"
+    if "lncrawl not found" in text:
+        return "the downloader (lncrawl) is not installed"
+    if "no output file reported" in text:
+        return "the downloader (lncrawl) could not get this book from the site"
+    return " ".join(text.split())[:240]
+
+
+class SiteHealth:
+    """Counts each site's failures in a row. Used by a run's main thread only."""
+
+    def __init__(self) -> None:
+        self._fails: dict[str, int] = {}
+        self._strikes: dict[str, int] = {}
+        self._until: dict[str, float] = {}
+        self.dead: dict[str, str] = {}       # site -> why it is not used any more in this run
+        self.paused: dict[str, str] = {}     # site -> why it is left alone for now
+
+    def ok(self, host: str) -> None:
+        for d in (self._fails, self._strikes, self._until, self.paused):
+            d.pop(host, None)
+
+    def failed(self, host: str, error: object) -> str:
+        """Record a failure. Returns what was decided about the site, or '' when nothing was."""
+        if host in self.dead:
+            return ""
+        if is_certificate_error(error):
+            return self.give_up(host, plain(error))
+        self._fails[host] = self._fails.get(host, 0) + 1
+        if self._fails[host] < FAILURES:
+            return ""
+        strike = self._strikes[host] = self._strikes.get(host, 0) + 1
+        if strike > len(WAITS):
+            return self.give_up(host, f"it kept failing: {plain(error)}")
+        self._until[host] = _monotonic() + WAITS[strike - 1]
+        self.paused[host] = f"{self._fails[host]} failures in a row, the last one: {plain(error)}"
+        return f"{host}: {self.paused[host]}. Its books wait; trying it again in {WAITS[strike - 1] // 60} min."
+
+    def give_up(self, host: str, why: str) -> str:
+        self.ok(host)
+        self.dead[host] = why
+        return f"{host} is not used any more in this run: {why}"
+
+    def wait_left(self, host: str) -> float:
+        return max(0.0, self._until.get(host, 0.0) - _monotonic())

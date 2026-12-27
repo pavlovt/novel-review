@@ -25,13 +25,13 @@ log = logging.getLogger(__name__)
 
 
 def setup_logging(db: str) -> Path:
-    """Log to novel_review.log next to the database (1 MB, three old files kept)."""
+    """Log to novel_review.log next to the database (5 MB, three old files kept)."""
     path = Path(db).resolve().with_name("novel_review.log")
     logger = logging.getLogger("novel_review")
     logger.setLevel(logging.INFO)
     if not any(isinstance(h, RotatingFileHandler) and h.baseFilename == str(path)
                for h in logger.handlers):
-        handler = RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+        handler = RotatingFileHandler(path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         logger.addHandler(handler)
     return path

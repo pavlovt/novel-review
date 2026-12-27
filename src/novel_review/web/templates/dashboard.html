@@ -2,6 +2,10 @@
 {% block title %}Dashboard{% endblock %}
 {% block body %}
 <h1>Dashboard</h1>
-<div hx-ext="sse" sse-connect="/dashboard/events" sse-swap="dashboard">
-{% include "_dashboard_live.html" %}</div>
+<div hx-ext="sse" sse-connect="/dashboard/events">
+<p class="muted" id="live-line"><small>This page updates by itself. Last update: <span id="live-tick" sse-swap="tick">{{ now }}</span>
+<strong id="live-lost" class="flag-note" hidden>No update for a while: the app may have stopped. Reload the page.</strong></small></p>
+<div sse-swap="dashboard">
+{% include "_dashboard_live.html" %}</div></div>
+<script src="/static/live.js"></script>
 {% endblock %}

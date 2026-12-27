@@ -1,0 +1,221 @@
+"""What a run does when books and sites fail, what it tells you, and the lncrawl call that hung."""
+import logging
+import subprocess
+import sys
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+
+from novel_review import discovery, engine, runner, site_health
+from novel_review.config import Site
+from novel_review.discovery import Memo
+from novel_review.site_health import SiteHealth, plain
+from novel_review.state import State
+from novel_review.web import create_app
+from tests.test_runner import FANTASY, FakeReviewer, World, cand
+
+CERT = "transport failure (CertificateVerifyError) [retry -> direct]"
+
+
+class Clock:
+    def __init__(self, monkeypatch):
+        self.now = 1000.0
+        monkeypatch.setattr(site_health, "_monotonic", lambda: self.now)
+        monkeypatch.setattr(runner, "_pause", self.pause)
+
+    def pause(self, seconds):
+        self.now += max(seconds, 60)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    return Clock(monkeypatch)
+
+
+def run(w, n, **kw):
+    ctrl = runner.RunControl()
+    s = w.run({"fantasy": n}, FakeReviewer(), control=ctrl, **kw)
+    return s, [text for _, text in ctrl.snapshot()["events"]]
+
+
+# the hang ------------------------------------------------------------------
+CHILD = """
+import sys, threading, time
+from novel_review import engine
+threading.Thread(target=sys.stdin.read, daemon=True).start()   # what serve --exit-with-parent does
+time.sleep(.3)
+print(engine._execute([sys.executable, "-c", "print('ran')"], timeout=20, stall=20, env=None).stdout)
+"""
+
+
+def test_a_program_started_while_our_stdin_is_being_read_does_not_hang():
+    p = subprocess.Popen([sys.executable, "-c", CHILD], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        killer = threading.Timer(60, p.kill)
+        killer.start()
+        assert "ran" in p.stdout.read()
+        killer.cancel()
+    finally:
+        p.kill()
+        p.stdin.close()
+        p.stdout.close()
+        p.wait()
+
+
+def test_a_silent_program_is_stopped_and_what_it_said_is_kept(monkeypatch, caplog):
+    monkeypatch.setattr(engine, "find_lncrawl", lambda exe: sys.executable)
+    code = "import sys,time; print('connecting', file=sys.stderr, flush=True); time.sleep(60)"
+    with caplog.at_level(logging.INFO, "novel_review"), \
+            pytest.raises(engine.EngineError, match="gave no output for 2s.*connecting"):
+        engine._run_full(["-c", code], None, 30, stall=2)
+    assert "started" in caplog.text and "connecting" in caplog.text
+
+
+# retries -------------------------------------------------------------------
+def test_a_book_whose_sample_fails_once_is_tried_again_in_the_same_run(tmp_path, clock):
+    w = World(tmp_path, [cand(FANTASY[0], "Fantasy")])
+    real, calls = w.sample, []
+
+    def sample(url, **kw):
+        calls.append(url)
+        if len(calls) == 1:
+            raise engine.EngineError("lncrawl gave no output for 180s and was stopped")
+        return real(url, **kw)
+
+    w.sample = sample
+    s, events = run(w, 1)
+    assert len(calls) == 2 and s.downloaded == [FANTASY[0]]
+    assert any("stopped responding: nothing for 3 min" in e for e in events)
+    assert any(e.startswith("Trying") and "again" in e for e in events)
+    assert w.state.db.execute("SELECT COUNT(*) FROM stage_results WHERE stage='error'").fetchone()[0] == 0
+
+
+def test_a_failed_download_is_tried_again_in_the_same_run(tmp_path, clock):
+    w = World(tmp_path, [cand(FANTASY[0], "Fantasy")])
+    real, calls = w.download, []
+
+    def download(url, out_dir, rate_limit=None):
+        calls.append(url)
+        if len(calls) == 1:
+            raise engine.EngineError("lncrawl failed (1): boom")
+        return real(url, out_dir, rate_limit)
+
+    w.download = download
+    s, _ = run(w, 1)
+    assert len(calls) == 2 and s.downloaded == [FANTASY[0]]
+
+
+def test_a_site_that_fails_three_times_is_left_alone_and_its_books_are_not_spent(tmp_path, clock):
+    w = World(tmp_path, [cand(t, "Fantasy") for t in FANTASY])
+    calls = []
+
+    def sample(url, **kw):
+        calls.append(url)
+        raise engine.EngineError("lncrawl timed out after 600s")
+
+    w.sample = sample
+    s, events = run(w, 5)
+    # three failures, then one try after each of the two waits
+    assert len(calls) == 5
+    assert sum("trying it again in" in e for e in events) == 2
+    assert any("not used any more in this run" in e for e in events)
+    assert any("novelfull.com was not used" in e for e in s.errors)
+
+
+def test_a_site_that_recovers_gets_all_its_books_done(tmp_path, clock):
+    w = World(tmp_path, [cand(t, "Fantasy") for t in FANTASY])
+    real, calls = w.sample, []
+
+    def sample(url, **kw):
+        calls.append(url)
+        if len(calls) <= 3:
+            raise engine.EngineError("lncrawl timed out after 600s")
+        return real(url, **kw)
+
+    w.sample = sample
+    s, events = run(w, 5)
+    assert sorted(s.downloaded) == sorted(FANTASY) and "novelfull.com works again" in events
+
+
+def test_an_expired_certificate_gives_up_the_site_and_uses_the_others(tmp_path, clock):
+    w = World(tmp_path, [])
+    w.cfg.sites = {"novelcool.com": Site(adapter="novelcool"), "novelfull.com": Site(adapter="novelfull")}
+    asked = []
+
+    def discover(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None, memo=None):
+        asked.append(host)
+        if host == "novelcool.com":
+            memo.dead = plain(CERT)
+            return []
+        return [cand(t, "Fantasy") for t in FANTASY[:2]] if start_page == 1 else []
+
+    s, _ = run(w, 3, discover=discover)
+    assert asked.count("novelcool.com") == 1 and len(s.downloaded) == 2
+    assert "novelcool.com was not used: the site's security certificate is not valid" in s.text()
+
+
+def test_discovery_stops_at_the_first_certificate_error():
+    class Scraper:
+        n = 0
+
+        def get_soup(self, url):
+            self.n += 1
+            raise RuntimeError(CERT)
+
+    sc, memo = Scraper(), Memo()
+    assert list(discovery.discover("novelcool.com", "novelcool", ["Fantasy", "Wuxia"], scraper=sc, memo=memo)) == []
+    assert list(discovery.discover("novelcool.com", "novelcool", ["Xianxia"], scraper=sc, memo=memo)) == []
+    assert sc.n == 1 and "certificate" in memo.dead and "'Fantasy'" in memo.failures[0]
+
+
+def test_site_health_success_forgets_failures(clock):
+    h = SiteHealth()
+    assert [bool(h.failed("a", "x")) for _ in range(2)] == [False, False]
+    h.ok("a")
+    assert not h.failed("a", "x") and h.wait_left("a") == 0
+
+
+# what you see ----------------------------------------------------------------
+def test_dashboard_says_what_failed_and_the_log_page_shows_the_log(tmp_path):
+    db = tmp_path / "t.db"
+    client = TestClient(create_app(db, tmp_path / "none.yaml"))
+    with State(db) as st:
+        rid = st.start_run({"fantasy": 2})
+        nid = st.add_novel(url="https://novelfull.com/a.html", site="novelfull.com", title="Stuck Book")
+        st.set_stage(nid, "error", "hold", f"#{nid} review: lncrawl timed out after 600s",
+                     {"attempts": 1, "stage": "review"})
+        st.db.execute("UPDATE novels SET updated='2999-01-01T00:00:00+00:00' WHERE id=?", (nid,))
+        st.db.commit()
+        ctrl = runner.RunControl()
+        ctrl.add_event("something <b>happened</b>")
+        ctrl.set_problems({"novelcool.com": "not used any more in this run: certificate"})
+        runner.register_control(rid, ctrl)
+    try:
+        page = client.get("/dashboard").text
+    finally:
+        runner.unregister_control(rid, ctrl)
+    assert "Failed, will be tried again" in page and "Review failed (1&times;)" in page
+    assert "did not finish in 10 min" in page and "approved earlier" not in page
+    assert "something &lt;b&gt;happened" in page and "Sites with problems" in page
+    assert "Failed books: 1" in page and 'sse-swap="tick"' in page
+
+    assert "Nothing yet" in client.get("/log").text
+    (tmp_path / "novel_review.log").write_text(
+        "2026-12-27 10:00:00,000 INFO novel_review.runner: all good\n"
+        "2026-12-27 10:00:01,000 ERROR novel_review.engine: it <hung>\nTraceback line\n", encoding="utf-8")
+    text = client.get("/log").text
+    assert text.index("it &lt;hung&gt;") < text.index("Traceback line") < text.index("all good")
+    assert "all good" not in client.get("/log?problems=1").text
+
+
+def test_failed_books_can_be_given_back_to_the_next_run(tmp_path):
+    db = tmp_path / "t.db"
+    client = TestClient(create_app(db, tmp_path / "none.yaml"))
+    with State(db) as st:
+        nid = st.add_novel(url="https://novelfull.com/a.html", site="novelfull.com", title="Gave Up")
+        st.set_stage(nid, "error", "hold", "x", {"attempts": runner.MAX_ERROR_ATTEMPTS, "stage": "review"})
+    assert "1 failed too often" in client.get("/dashboard").text
+    assert "will try 1 failed books again" in client.post("/errors/clear").text
+    with State(db) as st:
+        assert st.get_stage(nid, "error") is None

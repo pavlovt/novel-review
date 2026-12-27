@@ -100,3 +100,7 @@ summary.batch-summary:hover .batch-title { text-decoration: underline; }
 .flag-note { color: #e08b8b; }
 ul.categories { margin-bottom: .5rem; }
 label.sub { margin-left: 1.5rem; }
+
+.run-events { list-style: none; padding-left: 0; }
+.run-events li { list-style: none; margin-bottom: .15rem; }
+pre.log { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; padding: .75rem; }

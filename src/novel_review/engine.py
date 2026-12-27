@@ -9,14 +9,20 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .site_health import is_certificate_error
+
+log = logging.getLogger(__name__)
 
 # lncrawl's last line: "json (48 KB): <path>.json.zip" for samples, "epub (59 KB): <path>.epub" for books
 _ZIP_RE = re.compile(r"^\w+ \([^)]*\):\s*(.+\.(?:zip|epub))\s*$", re.MULTILINE)
@@ -29,6 +35,8 @@ _BANNER_RE = re.compile(r"(\d+) volumes?, (\d+) chapters?")
 MIN_COMPLETE = 0.95
 # ... and at least this share of the chapters the site's own page lists (see check_against_site)
 MIN_VS_SITE = 0.4
+# silence after which a download counts as hung; binding a book of thousands of chapters is silent
+DOWNLOAD_STALL = 900
 
 
 class EngineError(RuntimeError):
@@ -84,6 +92,63 @@ def find_lncrawl(path: str | os.PathLike | None = None) -> str:
     return found
 
 
+class Stalled(subprocess.TimeoutExpired):
+    """The program gave no output for too long (`timeout` is how long)."""
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """lncrawl.exe is a launcher: the crawl itself is a child process of it."""
+    if os.name == "nt":
+        subprocess.call(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_NO_WINDOW)
+    proc.kill()
+
+
+def _execute(cmd: list[str], *, timeout: float, stall: float, env: dict, **popen
+             ) -> subprocess.CompletedProcess:
+    """Run `cmd` and collect its output. lncrawl reports every chapter it fetches, so silence for
+    `stall` seconds means it hangs: it is then killed instead of being waited for until `timeout`.
+
+    stdin must be closed: the desktop app's server keeps a thread blocked reading its own stdin,
+    and a Python child that inherits that pipe hangs on Windows before it runs any code."""
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=env, **popen)
+    got: tuple[list[bytes], list[bytes]] = ([], [])
+    started = last = time.monotonic()
+
+    def read(stream, chunks: list[bytes]) -> None:
+        nonlocal last
+        while data := stream.read1(65536):
+            chunks.append(data)
+            last = time.monotonic()
+
+    readers = [threading.Thread(target=read, args=a, daemon=True)
+               for a in ((proc.stdout, got[0]), (proc.stderr, got[1]))]
+    for t in readers:
+        t.start()
+
+    def text(i: int) -> str:
+        return b"".join(got[i]).decode("utf-8", "replace").replace("\r\n", "\n")
+
+    while True:
+        try:
+            proc.wait(0.5)
+            break
+        except subprocess.TimeoutExpired:
+            now = time.monotonic()
+            if now - started < timeout and now - last < stall:
+                continue
+        _kill_tree(proc)
+        for t in readers:
+            t.join(5)
+        if now - started >= timeout:
+            raise subprocess.TimeoutExpired(cmd, timeout, text(0), text(1))
+        raise Stalled(cmd, stall, text(0), text(1))
+    for t in readers:
+        t.join(30)
+    return subprocess.CompletedProcess(cmd, proc.returncode, text(0), text(1))
+
+
 def _run(args: list[str], exe: str | os.PathLike | None, timeout: float) -> str:
     return _run_full(args, exe, timeout)[0]
 
@@ -95,30 +160,40 @@ def _err_text(stderr: str) -> str:
     return " | ".join(lines)[-500:]
 
 
-def _run_full(args: list[str], exe: str | os.PathLike | None, timeout: float) -> tuple[str, str]:
+def _run_full(args: list[str], exe: str | os.PathLike | None, timeout: float,
+              stall: float = 180) -> tuple[str, str]:
     """(stdout, stderr) of one lncrawl run; stdout has its ANSI codes removed."""
     # COLUMNS stops rich from wrapping the artifact path across lines.
     env = {**os.environ, "COLUMNS": "1000", "NO_COLOR": "1"}
+    cmd = [find_lncrawl(exe), *args]
+    what, started = " ".join(args), time.monotonic()
+    log.info("lncrawl %s: started", what)
     try:
-        proc = subprocess.run(
-            [find_lncrawl(exe), *args],
-            check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, env=env, **_NO_WINDOW,
-        )
+        proc = _execute(cmd, timeout=timeout, stall=stall, env=env, **_NO_WINDOW)
     except subprocess.TimeoutExpired as e:
-        raise EngineError(f"lncrawl timed out after {timeout}s") from e
-    if proc.returncode != 0:
+        said = _err_text(e.stderr or "") or _banner_free(e.output or "")[-300:] or "nothing at all"
+        why = (f"lncrawl gave no output for {stall:.0f}s and was stopped" if isinstance(e, Stalled)
+               else f"lncrawl timed out after {timeout}s")
+        log.error("lncrawl %s: %s; it had said: %s", what, why, said)
+        raise EngineError(f"{why}; it had said: {said}") from e
+    took = time.monotonic() - started
+    if proc.returncode == 0:
+        log.info("lncrawl %s: done in %.0f s", what, took)
+    else:
+        log.error("lncrawl %s: exit code %s after %.0f s: %s", what, proc.returncode, took,
+                  _err_text(proc.stderr) or proc.stdout[-500:])
         raise EngineError(f"lncrawl failed ({proc.returncode}): {proc.stderr[-500:] or proc.stdout[-500:]}")
     return _ANSI_RE.sub("", proc.stdout), proc.stderr
 
 
-def _crawl_full(url, extra, fmt, exe, timeout) -> tuple[Path, str]:
+def _crawl_full(url, extra, fmt, exe, timeout, stall=180) -> tuple[Path, str]:
     """(output file, stdout) of one crawl."""
-    out, err = _run_full(["crawl", url, "--noin", "--format", fmt, *extra], exe, timeout)
+    out, err = _run_full(["crawl", url, "--noin", "--format", fmt, *extra], exe, timeout, stall)
     m = _ZIP_RE.search(out)
     if not m:
         # the banner box on stdout says nothing; why lncrawl gave up is on stderr
         why = _err_text(err) or "(no error output)"
+        log.error("lncrawl crawl %s: no output file: %s", url, why)
         raise NoOutputError(
             f"no output file reported by lncrawl; stderr: {why}; stdout: {_banner_free(out)[-200:]}", out)
     path = Path(m.group(1))
@@ -211,13 +286,13 @@ def check_against_site(path: Path, site_chapters: int | None) -> None:
 
 def _download_once(url: str, base: list[str], exe, timeout: float) -> Path:
     try:
-        src, out = _crawl_full(url, [*base, "--resume"], "epub", exe, timeout)
+        src, out = _crawl_full(url, [*base, "--resume"], "epub", exe, timeout, DOWNLOAD_STALL)
     except NoOutputError as e:
         if "already downloaded" not in e.out:
             raise
         # With every chapter already cached, --resume makes lncrawl name no file at all. Without
         # it, lncrawl builds the book from the cache.
-        src, out = _crawl_full(url, base, "epub", exe, timeout)
+        src, out = _crawl_full(url, base, "epub", exe, timeout, DOWNLOAD_STALL)
     m = _BANNER_RE.search(out)
     listed = int(m.group(2)) if m else 0
     have = epub_chapter_count(src)
@@ -245,8 +320,10 @@ def download(url: str, out_dir, rate_limit: float | None = None, exe=None,
             src = _download_once(url, base, exe, timeout)
             break
         except EngineError as e:
-            if attempt + 1 >= attempts or "lncrawl not found" in str(e) or "timed out" in str(e):
+            if (attempt + 1 >= attempts or "lncrawl not found" in str(e) or "timed out" in str(e)
+                    or is_certificate_error(e)):
                 raise
+            log.warning("download of %s failed, trying again in %.0f s: %s", url, retry_wait, e)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     return Path(shutil.copy2(src, out / src.name))

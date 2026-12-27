@@ -12,6 +12,7 @@ from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 
 from ..filters import Candidate
+from ..site_health import is_certificate_error, plain
 from . import (
     authortoday,
     fanfics,
@@ -86,6 +87,8 @@ class Memo:
         self.novels: dict[str, Candidate | None] = {}   # novel page url -> its candidate, None if it failed
         self.listings: dict[str, str] = {}               # listing page url -> its html
         self.last: float | None = None                   # when the previous page fetch started
+        self.dead = ""                                   # why no page of the site can be fetched at all
+        self.failures: list[str] = []                    # listings that failed, in plain words
 
 
 def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
@@ -118,6 +121,8 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
         return scraper.get_soup(url)
 
     for genre in genres or ["most-popular"]:
+        if memo.dead:
+            return
         n = 0
         for page in range(start_page, start_page + pages):
             try:
@@ -128,6 +133,9 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
                 items = _call_with_free(layout.parse_listing, html, base, free_only=free_only)
             except Exception as e:  # noqa: BLE001 - a bad listing ends this genre, not the site
                 log.warning("%s: listing %r page %s failed: %s", site, genre, page, e)
+                memo.failures.append(f"the list '{genre}' (page {page}) could not be read: {plain(e)}")
+                if is_certificate_error(e):
+                    memo.dead = plain(e)
                 break
             if not items:
                 break

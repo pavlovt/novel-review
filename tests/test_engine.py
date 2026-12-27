@@ -32,7 +32,7 @@ def fake_lncrawl(tmp_path, monkeypatch):
                     zf.writestr(arc, b"\xef\xbb\xbf" + (FIX / f"{name}.json").read_bytes())
         return subprocess.CompletedProcess(cmd, 0, f"banner\njson (1.0 KB): {out}\n", "")
 
-    monkeypatch.setattr(engine.subprocess, "run", run)
+    monkeypatch.setattr(engine, "_execute", run)
     return calls
 
 
@@ -75,7 +75,7 @@ def test_download_finds_the_epub_path_lncrawl_prints(tmp_path, monkeypatch):
     # real lncrawl 4.14 line for --format epub: the artifact is a .epub, not a .zip
     epub = make_epub(tmp_path / "Shadow Slave.epub", 3)
     out = f"banner\n3 volumes, 3 chapters\nChapters: 100%|##########| 3/3\nepub (59.3 KB): {epub}\n"
-    monkeypatch.setattr(engine.subprocess, "run",
+    monkeypatch.setattr(engine, "_execute",
                         lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, out, ""))
     got = engine.download("https://x/novel", tmp_path / "inbox", exe="lncrawl")
     assert got.name == "Shadow Slave.epub" and got.read_bytes() == epub.read_bytes()
@@ -100,7 +100,7 @@ def lncrawl_says(monkeypatch, *answers):
         out, err = queue.pop(0) if len(queue) > 1 else queue[0]
         return subprocess.CompletedProcess(cmd, 0, out, err)
 
-    monkeypatch.setattr(engine.subprocess, "run", run)
+    monkeypatch.setattr(engine, "_execute", run)
     return calls
 
 
@@ -140,7 +140,7 @@ def test_a_timeout_and_a_missing_lncrawl_are_not_retried(tmp_path, monkeypatch):
         calls.append(cmd)
         raise subprocess.TimeoutExpired(cmd, 1)
 
-    monkeypatch.setattr(engine.subprocess, "run", run)
+    monkeypatch.setattr(engine, "_execute", run)
     with pytest.raises(engine.EngineError, match="timed out"):
         engine.download("https://x/novel", tmp_path / "inbox", exe="lncrawl", retry_wait=0)
     assert len(calls) == 1
@@ -168,7 +168,7 @@ def test_an_unreadable_epub_is_an_engine_error(tmp_path, monkeypatch):
 
 
 def test_failure_raises(monkeypatch):
-    monkeypatch.setattr(engine.subprocess, "run",
+    monkeypatch.setattr(engine, "_execute",
                         lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "boom"))
     with pytest.raises(engine.EngineError, match="boom"):
         engine.sample("https://x/novel", exe="lncrawl")
@@ -182,7 +182,7 @@ def test_missing_executable(monkeypatch):
 
 def test_missing_output_line_reports_lncrawls_stderr(monkeypatch):
     err = "Chapters:  10%|#   | 3/30\rChapters: 10%|#  | 4/30\nERROR: too many failed chapters, giving up\n"
-    monkeypatch.setattr(engine.subprocess, "run",
+    monkeypatch.setattr(engine, "_execute",
                         lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "banner box\n", err))
     with pytest.raises(engine.EngineError, match="too many failed chapters") as e:
         engine.download("https://x/novel", "out", exe="lncrawl", attempts=1)

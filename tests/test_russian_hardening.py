@@ -751,10 +751,10 @@ def test_transient_error_retried_up_to_max_attempts_then_skipped(tmp_path, monke
     })
     monkeypatch.setattr(rs, "http_get", get)
     try:
-        for attempt in range(1, runner.MAX_ERROR_ATTEMPTS + 1):
+        for attempt in range(2, runner.MAX_ERROR_ATTEMPTS + 1, 2):   # each run tries it twice
             s = runner.run(w.state, w.cfg, {"fantasy-ru": 1}, FakeReviewer(), discover_fn=w.discover, hcfg=RU,
                            download_fn=_no_lncrawl, lock_path=w.lock)
-            assert len(s.errors) == 1
+            assert len(s.errors) == 2
             nid = w.state.find_by_url("litnet.com/ru/book/pustoi-b1")["id"]
             assert w.state.get_stage(nid, "error")["data"]["attempts"] == attempt
             assert not w.state.get_stage(nid, "error")["data"].get("permanent")

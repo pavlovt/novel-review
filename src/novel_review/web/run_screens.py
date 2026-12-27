@@ -8,9 +8,12 @@ import email.policy
 import logging
 import math
 import os
+import re
 import tempfile
 import threading
+import time
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -21,10 +24,12 @@ from .. import library, progress, read_downloads, runner
 from ..config import language_configs, load_config
 from ..library import LibraryError
 from ..runner import run_language as runner_language
+from ..site_health import plain
 from ..state import ACTIVE_RUN_STATUSES, State
 
 log = logging.getLogger(__name__)
 _NEWER_REJECTABLE = {"candidate", "approved", "downloaded"}
+_LOG_START = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
 MIN_POLL_SECONDS = 1.0
 MAX_POLL_SECONDS = 60.0
 
@@ -245,7 +250,57 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
     def batch_names(st: State) -> dict:
         return {b["id"]: b["folder"] for b in st.batches()}
 
+    def localtime(value: str, fmt: str = "%Y-%m-%d %H:%M") -> str:
+        """A stored UTC time in this computer's time."""
+        try:
+            return datetime.fromisoformat(value).astimezone().strftime(fmt)
+        except (TypeError, ValueError):
+            return value or ""
+
+    templates.env.filters["localtime"] = localtime
+
     # dashboard ---------------------------------------------------------------
+    def _failed_books(st: State) -> dict | None:
+        """The books whose last review or download failed, over all runs, with the reasons counted."""
+        rows = [(nid, st.get_stage(nid, "error")) for (nid,) in st.db.execute(
+            "SELECT n.id FROM novels n JOIN stage_results s ON s.novel_id = n.id AND s.stage = 'error' "
+            "WHERE n.state IN ('candidate', 'approved')")]
+        if not rows:
+            return None
+        return {"total": len(rows), "gave_up": sum(runner._error_exhausted(st, nid) for nid, _ in rows),
+                "reasons": Counter(plain(e["reason"] or "unknown error") for _, e in rows).most_common(5)}
+
+    @app.post("/errors/clear")
+    async def clear_errors():
+        with State(db_path) as st:
+            ids = [nid for (nid,) in st.db.execute(
+                "SELECT n.id FROM novels n JOIN stage_results s ON s.novel_id = n.id AND s.stage = 'error' "
+                "WHERE n.state IN ('candidate', 'approved')").fetchall()]
+            for nid in ids:
+                st.clear_stages(nid, ["error"])
+        return _back("/dashboard", msg=f"the next run will try {len(ids)} failed books again")
+
+    @app.get("/log")
+    def log_page(request: Request):
+        """The end of novel_review.log, newest first; `problems=1` leaves only warnings and errors."""
+        path = Path(db_path).resolve().with_name("novel_review.log")
+        problems = request.query_params.get("problems") == "1"
+        try:
+            with path.open("rb") as f:
+                f.seek(max(0, path.stat().st_size - 400_000))
+                text = f.read().decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        entries: list[str] = []
+        for line in text.splitlines():
+            if _LOG_START.match(line) or not entries:
+                entries.append(line)
+            else:   # a traceback or a summary belongs to the entry above it
+                entries[-1] += "\n" + line
+        if problems:
+            entries = [e for e in entries if re.match(r"\S+ \S+ (WARNING|ERROR|CRITICAL) ", e)]
+        return page(request, "log.html", {"entries": entries[:-501:-1], "path": path, "problems": problems})
+
     def dashboard_ctx() -> dict:
         with State(db_path) as st:
             ids = [r[0] for r in st.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 10")]
@@ -290,7 +345,10 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                     "latest": r,
                 })
             latest = runs[0] if runs else None
+            failed_books = _failed_books(st)
         return {
+            "failed_books": failed_books,
+            "now": time.strftime("%H:%M:%S"),
             "latest": latest,
             "runs": runs,
             "counts": sorted(counts.items()),
@@ -318,10 +376,11 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             while True:
                 ctx = await asyncio.to_thread(dashboard_ctx)
                 html = templates.get_template("_dashboard_live.html").render(ctx)
-                if html != last:
-                    last = html
-                    yield "event: dashboard\n" + "".join(
-                        f"data: {line}\n" for line in html.splitlines()) + "\n"
+                changed = "" if html == last else "event: dashboard\n" + "".join(
+                    f"data: {line}\n" for line in html.splitlines()) + "\n"
+                last = html
+                # the tick is sent also when nothing changed: it shows that the page is still live
+                yield changed + f"event: tick\ndata: {time.strftime('%H:%M:%S')}\n\n"
                 if not ctx["active_runs"]:
                     return
                 await asyncio.sleep(poll_seconds)

@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Log{% endblock %}
+{% block body %}
+<h1>Log</h1>
+<p>{% if problems %}<a href="/log">Everything</a> &middot; <strong>Only problems</strong>{% else %}<strong>Everything</strong> &middot; <a href="/log?problems=1">Only problems</a>{% endif %}
+&middot; <a href="{{ '/log?problems=1' if problems else '/log' }}">Refresh</a></p>
+<p class="muted"><small>Newest first. The file: <code>{{ path }}</code></small></p>
+{% if entries %}<pre class="log">{% for e in entries %}{{ e }}
+{% endfor %}</pre>{% else %}<p>Nothing yet.</p>{% endif %}
+{% endblock %}

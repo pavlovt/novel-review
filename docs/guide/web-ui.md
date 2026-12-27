@@ -1,7 +1,7 @@
 # Web UI
 
 `novel-review serve` starts it at http://127.0.0.1:8000. The desktop app shows the same screens in its own window.
-The menu at the top of every page: Dashboard, New run, Manual list, Favorites, Batches, Already read, Duplicates,
+The menu at the top of every page: Dashboard, New run, Log, Manual list, Favorites, Batches, Already read, Duplicates,
 My rules, Candidates, AI vs you, Add URL and Config. The **Inbox** link is hidden by default; set
 `ui.show_inbox: true` in `config.yaml` (or toggle **Show Inbox link in the header** on the **Config** page) to
 show it again. The `/inbox` URL still works directly.
@@ -23,11 +23,24 @@ What is going on now, updated live while a run is `running` or `paused`.
   - **Books in this run** (in-progress candidates and accepted books) and **Rejected** books, each with a status
     badge, review details when available (AI score, model, review text, criteria, red flags, or stage reason /
     current reviewing stage), and unambiguous download status (`Downloaded (in inbox)`, `Downloading` with a
-    chapter progress bar when available, `Queued (not started)`, `Not started`, `manual list`, `Failed`, or
-    `Not downloaded`).
+    chapter progress bar when available, `Queued (not started)`, `Waiting`, `Only if accepted`, `manual list`,
+    `Failed`, or `Not downloaded`). A book that failed says why in plain words, and whether it will be tried again;
+  - **Sites with problems** (a site the run leaves alone, and why) and **What happened last**, the latest events.
+- **When something fails**: a book that fails is tried once more at the end of the run, and again by the next runs, six
+  times in all. After three failures in a row a site is left alone for 10 minutes, then for 20, and then for the rest of
+  the run; its books keep their tries. A site whose security certificate is not valid is not used at all in that run.
+- **Failed books**: how many wait for another try, with the reasons counted, and a button that gives the ones that
+  failed too often back to the next run.
+- The line at the top shows when the page was last updated, and warns when the updates stop.
 - **Latest run**: read-only summary of the latest run per language — its status, times, the quota per category
   (`got / wanted`) and the summary. Finished runs cannot be restarted; start a new one from **New run**.
 - **Recent runs** and the number of novels in each state.
+
+## Log
+
+What the app did, newest first: every step of a run, every call of the downloader with how long it took, and every
+failure with its full text. **Only problems** leaves out the rest. It shows the end of `novel_review.log`, which is next
+to the database.
 
 ## New run
 

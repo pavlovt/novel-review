@@ -82,7 +82,7 @@ def test_dashboard_shows_the_live_state(tmp_path):
     assert "Current run" in page and "Good Book" in page and "Bad Book" in page and "6.30" in page
     assert "solid" in page and "weak prose" in page
     assert "AI 2.5 below 4.0" in page and "stage5" in page
-    assert "Not started" in page
+    assert "Waiting" in page
 
 
 def test_books_approved_by_an_earlier_run_are_not_counted_as_reviewed_now(tmp_path):
