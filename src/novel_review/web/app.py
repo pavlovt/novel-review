@@ -63,11 +63,13 @@ def _other_stages(state: State, novel_id: int) -> list[dict]:
 
 
 def _original_of(state: State, novel: dict) -> dict | None:
-    """The book this one was rejected as a duplicate of, and `why`: the rest of the reason.
-    None when it was not, or when the original is no longer stored."""
+    """The book this one was rejected as a duplicate of, its run (`batch`, if any), and
+    `why`: the rest of the reason. None when it was not, or when the original is no longer stored."""
     m = re.match(r"duplicate of #(\d+)", novel["reason"] or "") if novel["state"] == "rejected" else None
     other = state.get_novel(int(m[1])) if m else None
-    return {**other, "why": novel["reason"][m.end():]} if other else None
+    if other is None:
+        return None
+    return {**other, "batch": state.get_batch(other["batch_id"]), "why": novel["reason"][m.end():]}
 
 
 def allowed_actions(novel: dict) -> list[tuple[str, str]]:

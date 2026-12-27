@@ -168,3 +168,12 @@ def test_the_list_shows_the_rating_between_state_and_why(client):
     assert "<th>State</th><th>Rating</th><th>Why</th>" in page
     assert '<td class="rating">4.5 / 5<br><small class="muted">110 votes</small></td>' in page
     assert page.count('<td class="rating">&ndash;</td>') == 2       # the site gave no rating
+
+
+def test_a_rejected_duplicate_names_the_run_of_the_original(client):
+    with State(client.app.state.db_path) as st:
+        batch = st.add_batch("en", "", "2026-12-20 1")
+        st.assign_batch(1, batch)
+        st.set_state(2, "rejected", "duplicate of #1: same title and author")
+    page = client.get("/novel/2").text
+    assert f'(a.com, run <a href="/batches?open={batch}">2026-12-20 1</a>): same title and author' in page

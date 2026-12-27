@@ -5,7 +5,7 @@
 <p><a class="back secondary" role="button" href="/">&larr; Back</a></p>
 <h1>{{ novel.title }}</h1>
 <p>{{ state_badge(novel) }}
-  {% if original %}duplicate of <a href="/novel/{{ original.id }}">#{{ original.id }} {{ original.title }}</a> ({{ original.site }}){{ original.why }}
+  {% if original %}duplicate of <a href="/novel/{{ original.id }}">#{{ original.id }} {{ original.title }}</a> ({{ original.site }}{% if original.batch %}, run <a href="/batches?open={{ original.batch.id }}">{{ original.batch.folder }}</a>{% endif %}){{ original.why }}
   {% elif novel.reason %}{{ novel.reason }}{% endif %}</p>
 <div class="actions">
 {% for act, label in actions %}
