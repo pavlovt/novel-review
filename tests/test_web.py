@@ -94,3 +94,68 @@ def test_sample_chapters_are_shown_as_paragraphs(client):
         st.set_state(2, "rejected", "weak prose")
     page = client.get("/novel/2").text
     assert "<p>First &lt;i&gt;line&lt;/i&gt;.</p><p>Second line.</p></div>" in page
+
+
+def test_confirming_a_rejection_marks_it_as_your_own(client):
+    db = client.app.state.db_path
+    with State(db) as st:
+        st.set_state(1, "rejected", "stage5: weak prose")
+        st.set_state(2, "rejected", "stage1: too short")
+        before = st.get_novel(1)
+    assert ">Confirm rejection</button>" in client.get("/novel/1").text
+    assert client.post("/novel/1/action", content="action=confirm", headers=FORM).status_code == 200
+    with State(db) as st:
+        after = st.get_novel(1)
+        # still a rejected book, for the same reason, in the run that rejected it
+        assert {**after, "confirmed": None} == before and after["confirmed"]
+        assert st.decisions(1)[-1]["decision"] == "reject" and st.decisions(1)[-1]["ai_total"] == 7.5
+    page = client.get("/novel/1").text
+    assert "confirmed rejected</span>" in page and "weak prose" in page
+    assert ">Confirm rejection</button>" not in page and ">Approve</button>" in page
+    assert client.post("/novel/1/action", content="action=confirm", headers=FORM).status_code == 400
+
+    def listed(state):
+        text = client.get("/", params={"state": state}).text
+        return [t for t in ("Alpha", "Beta") if t in text]
+    assert listed("rejected") == ["Alpha", "Beta"]
+    assert listed("rejected-confirmed") == ["Alpha"]
+    assert listed("rejected-unconfirmed") == ["Beta"]
+
+    client.post("/novel/1/action", content="action=re-review", headers=FORM)
+    with State(db) as st:       # rejected again by a later review: yours to look at anew
+        st.set_state(1, "rejected", "stage5: weak prose")
+        assert st.get_novel(1)["confirmed"] is None
+
+
+def test_a_book_you_reject_yourself_needs_no_confirming(client):
+    assert ">Confirm rejection</button>" not in client.get("/novel/2").text      # not rejected
+    assert client.post("/novel/2/action", content="action=confirm", headers=FORM).status_code == 400
+    client.post("/novel/2/action", content="action=reject", headers=FORM)
+    page = client.get("/novel/2").text
+    assert "confirmed rejected</span>" in page and ">Confirm rejection</button>" not in page
+
+
+def test_books_rejected_by_hand_before_the_upgrade_count_as_confirmed(tmp_path):
+    with State(tmp_path / "t.db") as st:
+        for i, reason in enumerate(["reject by user", "stage1: too short"]):
+            st.set_state(st.add_novel(url=f"https://a.com/{i}", site="a.com", title=str(i)), "rejected", reason)
+        st.db.executescript("ALTER TABLE novels DROP COLUMN confirmed; PRAGMA user_version=10;")
+    with State(tmp_path / "t.db") as st:
+        assert [bool(n["confirmed"]) for n in st.all_novels()] == [True, False]
+
+
+def test_the_list_shows_what_you_approved_yourself_also_after_the_download(client):
+    db = client.app.state.db_path
+    with State(db) as st:
+        st.set_state(1, "approved", "AI 7.5 (haiku)")     # the program's own approval
+    client.post("/novel/2/action", content="action=approve", headers=FORM)
+    assert client.get("/").text.count("confirmed approved</span>") == 1
+    with State(db) as st:
+        st.set_state(1, "inbox", file_path="a.epub")
+        st.set_state(2, "inbox", file_path="b.epub")
+    page = client.get("/", params={"state": "approved-confirmed"}).text
+    assert "Beta" in page and "Alpha" not in page
+    assert ">inbox</span>" in page and "confirmed approved</span>" in page
+    with State(db) as st:
+        st.set_state(2, "discarded")
+        assert st.get_novel(2)["confirmed"] is None

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_stages.html" import badges %}
+{% from "_stages.html" import badges, state_badge %}
 {% block title %}Runs{% endblock %}
 {% block body %}
 <h1>Runs ({{ batches|length }})</h1>
@@ -113,7 +113,7 @@
         <tr>
           <td><a href="/novel/{{ n.id }}">{{ n.title }}</a></td>
           <td>{{ n.site }}</td>
-          <td><span class="state state-{{ n.state }}">{{ n.state }}</span></td>
+          <td>{{ state_badge(n) }}</td>
           <td>{% if n.score %}{{ "%.2f"|format(n.score.total) }}{% else %}&ndash;{% endif %}</td>
           <td>{{ n.stage_reason or n.reason or "" }}</td>
           <td>

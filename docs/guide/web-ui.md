@@ -149,6 +149,8 @@ too. Your answers are remembered for later checks.
 
 Every novel in the database, 200 to a page, with its state and the verdicts of the stages it reached. Filter by
 run (`legacy` also has the books from before runs were kept), state, site, category, the last stage reached, its verdict, or a word in the title.
+A book you decided on yourself is marked **confirmed rejected** or **confirmed approved** (the latter also after its
+download). The state filter can list those, or the rejected books you have not confirmed yet. Re-review clears the mark.
 
 ## Novel detail
 
@@ -161,6 +163,7 @@ The buttons depend on the state. Before a book has a file:
 | --- | --- | --- |
 | Approve | candidate, rejected | marks it approved; the next run that wants its category downloads it |
 | Reject | candidate, approved | marks it rejected |
+| Confirm rejection | rejected, not yet confirmed | records that you agree. The book stays rejected in every way and is marked **confirmed rejected**, so you know you have already looked at it |
 | Re-review | rejected, approved | clears the stage results and makes it a candidate again, to be reviewed afresh by a run or `novel-review review` |
 | Already read | candidate, approved, rejected | marks it read, so it is never fetched |
 | Not read after all | read | back to the candidates |

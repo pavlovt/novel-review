@@ -92,6 +92,8 @@ summary.batch-summary:hover .batch-title { text-decoration: underline; }
 .run-quotas-live { display: flex; flex-direction: column; gap: .35rem; max-width: 30rem; margin: .5rem 0 .75rem; }
 .run-quota-live-row { display: grid; grid-template-columns: 11rem 1fr; align-items: center; gap: .6rem; }
 .run-quota-live-row progress { margin: 0; }
+.state-rejected.state-confirmed { background: #8f2b2b; color: #fff; }
+.state-approved.state-confirmed { background: #24692a; color: #fff; }
 .state-running { background: #cfe0f5; color: #153457; }
 .state-paused, .state-hold { background: #f3e6b8; color: #4a3b0c; }
 .state-stopped, .state-short { background: #e8e0cc; color: #4a3d1c; }

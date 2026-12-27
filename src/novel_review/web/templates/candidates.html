@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_stages.html" import state_badge %}
 {% block title %}Candidates{% endblock %}
 {% block body %}
 <h1>Candidates ({{ total }})</h1>
@@ -11,6 +12,7 @@ filter that is stricter than you want. Open a title for its details and actions.
   </select>
   <select name="state"><option value="">any state</option>
     {% for s in states %}<option value="{{ s }}" {% if s == f_state %}selected{% endif %}>{{ s }}</option>{% endfor %}
+    {% for v, label in confirmed_filters.items() %}<option value="{{ v }}" {% if v == f_state %}selected{% endif %}>{{ label }}</option>{% endfor %}
   </select>
   <select name="site"><option value="">any site</option>
     {% for s in sites %}<option value="{{ s }}" {% if s == f_site %}selected{% endif %}>{{ s }}</option>{% endfor %}
@@ -33,7 +35,7 @@ filter that is stricter than you want. Open a title for its details and actions.
 <tr>
   <td><a href="/novel/{{ n.id }}">{{ n.title }}</a></td>
   <td>{{ n.site }}</td>
-  <td><span class="state state-{{ n.state }}">{{ n.state }}</span></td>
+  <td>{{ state_badge(n) }}</td>
   <td class="why">{{ n.stage_reason or n.reason or "" }}</td>
 </tr>
 {% else %}

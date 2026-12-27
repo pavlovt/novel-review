@@ -598,7 +598,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             for nid in ids:
                 n = st.get_novel(nid)
                 if n and n["state"] == "approved" and not n["file_path"] and st.get_stage(nid, "manual"):
-                    st.set_state(nid, "rejected", "manual list: dismissed by user")
+                    st.set_state(nid, "rejected", "manual list: dismissed by user", by_user=True)
                     done += 1
         return _back("/manual", msg=f"dismissed: {done}")
 
@@ -1014,7 +1014,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                         cfgs = list(configs_by_language(config_path).values()) or [c]
                         library.discard(st, c, newer, cfgs=cfgs)
                     elif novel["state"] in _NEWER_REJECTABLE:
-                        st.set_state(newer, "rejected", reason=f"duplicate of #{older}")
+                        st.set_state(newer, "rejected", reason=f"duplicate of #{older}", by_user=True)
         except (LibraryError, OSError) as e:
             return _back("/duplicates", err=str(e))
         return _back("/duplicates", msg=f"recorded: {answer}")

@@ -1,3 +1,6 @@
+{# the state, and whether you decided it yourself (an approval stays with the downloaded book) #}
+{% macro state_badge(n) %}{% if n.confirmed and n.state in ("rejected", "approved") %}<span class="state state-{{ n.state }} state-confirmed">&#10003; confirmed {{ n.state }}</span>
+{%- else %}<span class="state state-{{ n.state }}">{{ n.state }}</span>{% if n.confirmed %} <span class="state state-approved state-confirmed">&#10003; confirmed approved</span>{% endif %}{% endif %}{% endmacro %}
 {% macro badges(stages) %}
 <span class="stages">{% for s in stages %}<span class="stage stage-{{ s.verdict }}" title="{{ s.label }}: {{ s.verdict }}{% if s.reason %} - {{ s.reason }}{% endif %}{% if s.flags %} (red flags: {{ s.flags|join(", ") }}){% endif %}">{{ s.label }}</span>{% endfor %}</span>
 {% endmacro %}

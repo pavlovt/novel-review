@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% from "_stages.html" import details %}
+{% from "_stages.html" import details, state_badge %}
 {% block title %}{{ novel.title }}{% endblock %}
 {% block body %}
 <p><a class="back secondary" role="button" href="/">&larr; Back</a></p>
 <h1>{{ novel.title }}</h1>
-<p><span class="state state-{{ novel.state }}">{{ novel.state }}</span>
+<p>{{ state_badge(novel) }}
   {% if original %}duplicate of <a href="/novel/{{ original.id }}">#{{ original.id }} {{ original.title }}</a> ({{ original.site }}){{ original.why }}
   {% elif novel.reason %}{{ novel.reason }}{% endif %}</p>
 <div class="actions">

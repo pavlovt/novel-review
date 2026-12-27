@@ -27,6 +27,7 @@ HERE = Path(__file__).parent
 STATES = ["candidate", "rejected", "approved", "downloaded", "inbox", "discarded", "read"]
 # action -> (new state, decision recorded)
 ACTIONS = {"approve": ("approved", "approve"), "reject": ("rejected", "reject"),
+           "confirm": ("rejected", "reject"),   # you agree with the program's rejection
            "re-review": ("candidate", None),
            "read": ("read", "read"),
            "unread": ("candidate", None),   # a book marked read that has no file: back to review
@@ -36,10 +37,15 @@ ACTIONS = {"approve": ("approved", "approve"), "reject": ("rejected", "reject"),
 # file: from then on it is handled in the inbox and on the read list.
 ALLOWED = {"approve": ("Approve", ("candidate", "rejected")),
            "reject": ("Reject", ("candidate", "approved")),
+           "confirm": ("Confirm rejection", ("rejected",)),
            "re-review": ("Re-review", ("rejected", "approved")),
            "read": ("Already read", ("candidate", "approved", "rejected")),
            "unread": ("Not read after all", ("read",)),
            "download": ("Download now", ("candidate", "approved", "rejected"))}
+# extra choices of the state filter: who decided. "rejected" itself is every rejected book.
+CONFIRMED_FILTERS = {"rejected-unconfirmed": "rejected, not confirmed by you",
+                     "rejected-confirmed": "confirmed rejected",
+                     "approved-confirmed": "confirmed approved"}
 VERDICTS = ["pass", "reject", "hold"]
 PAGE_SIZE = 200
 
@@ -68,7 +74,8 @@ def allowed_actions(novel: dict) -> list[tuple[str, str]]:
     """(action, label) pairs that make sense for the novel's state."""
     if novel["file_path"]:
         return []
-    return [(act, label) for act, (label, states) in ALLOWED.items() if novel["state"] in states]
+    return [(act, label) for act, (label, states) in ALLOWED.items() if novel["state"] in states
+            and not (act == "confirm" and novel["confirmed"])]
 
 
 _DOWNLOADING: set[int] = set()
@@ -197,7 +204,13 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
         owner = {cat: c for c in cfgs.values() for cat in c.categories}
         cfg = owner.get(category)
         with State(db_path) as st:
-            novels = st.all_novels(state or None)
+            if state in CONFIRMED_FILTERS:
+                verdict_wanted, confirmed = state.split("-")
+                novels = [n for n in st.all_novels()     # an approved book may be downloaded by now
+                          if (n["state"] == "rejected") == (verdict_wanted == "rejected")
+                          and bool(n["confirmed"]) == (confirmed == "confirmed")]
+            else:
+                novels = st.all_novels(state or None)
             sites = sorted({n["site"] for n in st.all_novels()})
             stage_names = [r[0] for r in st.db.execute(
                 "SELECT DISTINCT stage FROM stage_results ORDER BY stage")]
@@ -240,7 +253,7 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
             "page": page, "pages": pages, "total": total,
             "prev_url": link(page - 1) if page > 1 else None,
             "next_url": link(page + 1) if page < pages else None,
-            "novels": shown, "states": STATES, "sites": sites, "stages": stage_names,
+            "novels": shown, "states": STATES, "confirmed_filters": CONFIRMED_FILTERS, "sites": sites, "stages": stage_names,
             "categories": list(owner), "verdicts": VERDICTS,
             "runs": runs, "f_run": run, "f_state": state, "f_site": site, "q": q, "f_category": category,
             "f_stage": stage, "f_verdict": verdict})
@@ -349,7 +362,10 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
                 st.drop_pending(novel_id)
             elif decision == "approve":
                 st.clear_stages(novel_id, ["manual", "error"])   # else the fetch skips the book
-            st.set_state(novel_id, new_state, reason=f"{act} by user")
+            if act == "confirm":
+                st.confirm_rejection(novel_id)
+            else:
+                st.set_state(novel_id, new_state, reason=f"{act} by user", by_user=True)
             if decision:
                 st.add_decision(novel_id, decision, ai_total=scores[-1]["total"] if scores else None)
         back = safe_next((form.get("next") or [""])[0], default=f"/novel/{novel_id}")

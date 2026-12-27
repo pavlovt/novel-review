@@ -3,7 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from novel_review import runner
-from novel_review.state import MIGRATIONS, State
+from novel_review.state import State
 from novel_review.web import create_app
 from tests.test_runner import FANTASY, FakeReviewer, World, cand
 
@@ -98,7 +98,8 @@ def test_the_last_interrupted_run_becomes_paused_on_upgrade(tmp_path):
         ids = [st.start_run({"fantasy": 1}) for _ in range(2)]
         for i in ids:
             st.finish_run(i, "failed", "interrupted: the run stopped before it finished")
-        st.db.executescript(f"ALTER TABLE runs DROP COLUMN sites; PRAGMA user_version={len(MIGRATIONS) - 1};")
+        st.db.executescript("ALTER TABLE runs DROP COLUMN sites; ALTER TABLE novels DROP COLUMN confirmed;"
+                            " PRAGMA user_version=9;")
     with State(tmp_path / "t.db") as st:
         assert [st.get_run(i)["status"] for i in ids] == ["failed", "paused"]
         assert st.get_run(ids[1])["finished"] is None and runner.missing(st, ids[1]) == {"fantasy": 1}

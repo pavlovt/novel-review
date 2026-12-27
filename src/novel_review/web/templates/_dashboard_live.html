@@ -1,3 +1,4 @@
+{% from "_stages.html" import state_badge %}
 {% if active_runs %}
 {% for item in active_runs %}{% set r = item.run %}{% set snap = item.live %}{% set ctrl = item.control %}{% set c = snap.counts %}
 <article class="run-panel">
@@ -131,7 +132,7 @@
     {% for rbook in snap.rejected|reverse %}
     <tr>
       <td>
-        <a href="/novel/{{ rbook.id }}">{{ rbook.title }}</a>
+        <a href="/novel/{{ rbook.id }}">{{ rbook.title }}</a>{% if rbook.confirmed %} {{ state_badge(rbook) }}{% endif %}
         <br><small class="muted">{{ rbook.site }}{% if rbook.author %} &middot; {{ rbook.author }}{% endif %}</small>
       </td>
       <td>{% if rbook.stage_label %}{{ rbook.stage_label }} <small class="muted">({{ rbook.stage }})</small>{% elif rbook.stage %}{{ rbook.stage }}{% else %}&ndash;{% endif %}</td>

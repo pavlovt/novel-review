@@ -147,6 +147,14 @@ MIGRATIONS = [
     ("ALTER TABLE runs ADD COLUMN sites TEXT;"
      " UPDATE runs SET status='paused', finished=NULL WHERE id=(SELECT MAX(id) FROM runs)"
      " AND status='failed' AND summary LIKE 'interrupted:%';"),
+    # when you yourself confirmed that a book is rejected or approved (its state does not say who
+    # decided); the books you had rejected or approved by hand already count
+    ("ALTER TABLE novels ADD COLUMN confirmed TEXT;"
+     " UPDATE novels SET confirmed=updated WHERE state='rejected'"
+     " AND reason IN ('reject by user', 'manual list: dismissed by user');"
+     " UPDATE novels SET confirmed=updated WHERE state IN ('approved', 'downloaded', 'inbox')"
+     " AND (SELECT decision FROM decisions d WHERE d.novel_id=novels.id ORDER BY d.id DESC LIMIT 1)"
+     " = 'approve';"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -283,13 +291,26 @@ class State:
         return out
 
     def set_state(self, novel_id: int, state: str, reason: str | None = None,
-                  file_path: str | None = None) -> None:
+                  file_path: str | None = None, by_user: bool = False) -> None:
+        """`by_user`: you decided this yourself, so a rejection or approval counts as confirmed.
+        Your approval stays with the book when it is downloaded; any other change clears it."""
+        now = _now()
         with self.db:
             self.db.execute(
-                "UPDATE novels SET state=?, reason=?, updated=?, "
+                "UPDATE novels SET state=?, reason=?, updated=?, confirmed=CASE "
+                "WHEN ? IN ('downloaded', 'inbox') AND state IN ('approved', 'downloaded', 'inbox') "
+                "THEN confirmed ELSE ? END, "
                 "file_path=COALESCE(?, file_path) WHERE id=?",
-                (state, reason, _now(), file_path, novel_id),
+                (state, reason, now, state, now if by_user and state in ("rejected", "approved") else None,
+                 file_path, novel_id),
             )
+
+    def confirm_rejection(self, novel_id: int) -> None:
+        """You agree with the rejection. The reason stays, and so does `updated`: the run that
+        rejected the book still lists it. Any later change of state clears the mark."""
+        with self.db:
+            self.db.execute("UPDATE novels SET confirmed=? WHERE id=? AND state='rejected'",
+                            (_now(), novel_id))
 
     def set_file_path(self, novel_id: int, file_path: str | None) -> None:
         """Set or clear (None) the stored EPUB path; set_state cannot clear it."""
