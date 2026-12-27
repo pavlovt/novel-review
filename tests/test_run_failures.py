@@ -219,3 +219,15 @@ def test_failed_books_can_be_given_back_to_the_next_run(tmp_path):
     assert "will try 1 failed books again" in client.post("/errors/clear").text
     with State(db) as st:
         assert st.get_stage(nid, "error") is None
+
+
+def test_a_busy_lncrawl_database_is_tried_again_and_frames_are_not_shown(monkeypatch):
+    frame = "\u2500" * 300 + "\u256e\n\u2502 x = 1 \u2502\n"
+    said = [frame + "OperationalError: (sqlite3.OperationalError) disk I/O error\n", "", frame + "LNException: no such book\n"]
+    monkeypatch.setattr(engine, "find_lncrawl", lambda exe: "lncrawl")
+    monkeypatch.setattr(engine, "_execute", lambda cmd, **k: subprocess.CompletedProcess(cmd, int(bool(said[0])), "out", said.pop(0)))
+    monkeypatch.setattr(engine.time, "sleep", lambda s: None)
+    assert engine._run_full(["x"], None, 5)[0] == "out"
+    with pytest.raises(engine.EngineError, match="no such book") as e:
+        engine._run_full(["x"], None, 5)
+    assert "\u2500" not in str(e.value) and not said

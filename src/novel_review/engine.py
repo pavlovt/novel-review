@@ -26,6 +26,10 @@ log = logging.getLogger(__name__)
 
 # lncrawl's last line: "json (48 KB): <path>.json.zip" for samples, "epub (59 KB): <path>.epub" for books
 _ZIP_RE = re.compile(r"^\w+ \([^)]*\):\s*(.+\.(?:zip|epub))\s*$", re.MULTILINE)
+# lncrawl's own database was in use by another lncrawl at that moment: nothing to do with the book or site
+_BUSY_RE = re.compile(r"OperationalError\) (disk I/O error|database is locked|unable to open database file)")
+_BUSY_WAITS = (3, 10)
+_FRAME_RE = re.compile("[\u2500\u256d\u256e\u2570\u256f]+|[+]?-{5,}[+]?")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
@@ -154,14 +158,28 @@ def _run(args: list[str], exe: str | os.PathLike | None, timeout: float) -> str:
 
 
 def _err_text(stderr: str) -> str:
-    """The informative tail of lncrawl's stderr: its progress-bar lines are dropped."""
-    lines = [ln.strip() for ln in re.split(r"[\r\n]+", stderr)
-             if ln.strip() and not ln.strip().startswith("Chapters:")]
+    """The informative tail of lncrawl's stderr: its progress-bar lines and drawn frames are dropped."""
+    lines = [ln.strip(" |\u2502") for ln in re.split(r"[\r\n]+", _FRAME_RE.sub(" ", _ANSI_RE.sub("", stderr)))
+             if ln.strip(" |\u2502") and not ln.strip().startswith("Chapters:")]
     return " | ".join(lines)[-500:]
 
 
 def _run_full(args: list[str], exe: str | os.PathLike | None, timeout: float,
               stall: float = 180) -> tuple[str, str]:
+    """One lncrawl run, tried again after a moment when its database was busy."""
+    for wait in _BUSY_WAITS:
+        try:
+            return _run_once(args, exe, timeout, stall)
+        except EngineError as e:
+            if not _BUSY_RE.search(str(e)):
+                raise
+            log.warning("lncrawl's database was busy; trying again in %s s", wait)
+            time.sleep(wait)
+    return _run_once(args, exe, timeout, stall)
+
+
+def _run_once(args: list[str], exe: str | os.PathLike | None, timeout: float,
+              stall: float) -> tuple[str, str]:
     """(stdout, stderr) of one lncrawl run; stdout has its ANSI codes removed."""
     # COLUMNS stops rich from wrapping the artifact path across lines.
     env = {**os.environ, "COLUMNS": "1000", "NO_COLOR": "1"}
@@ -182,7 +200,7 @@ def _run_full(args: list[str], exe: str | os.PathLike | None, timeout: float,
     else:
         log.error("lncrawl %s: exit code %s after %.0f s: %s", what, proc.returncode, took,
                   _err_text(proc.stderr) or proc.stdout[-500:])
-        raise EngineError(f"lncrawl failed ({proc.returncode}): {proc.stderr[-500:] or proc.stdout[-500:]}")
+        raise EngineError(f"lncrawl failed ({proc.returncode}): {_err_text(proc.stderr) or proc.stdout[-500:]}")
     return _ANSI_RE.sub("", proc.stdout), proc.stderr
 
 
