@@ -7,12 +7,12 @@
 <script>try { document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem('color-scheme') ?? 'light dark'; } catch {}</script>
 <title>{% if page.url != "/" %}{{ page.title }} · {% endif %}novel-review</title>
 <meta name="description" content="{{ site.description }}">
-<link rel="stylesheet" href="/style.css?v=7">
+<link rel="stylesheet" href="/style.css?v=8">
+<link rel="stylesheet" href="/docs.css?v=1">
 <script src="/theme.js" defer></script>
 <style>
-  /* the site's stylesheet has no rules for images in text or for wide tables */
-  main img { max-width: 100%; height: auto; border-radius: 8px; }
-  main table { display: block; max-width: 100%; overflow-x: auto; }
+  /* the site's stylesheet has no rules for wide tables */
+  .docs main table { display: block; max-width: 100%; overflow-x: auto; }
 </style>
 </head>
 <body>
@@ -21,12 +21,17 @@
     <a class="brand" href="/">pavlovt</a>
     <nav>
       <a href="/">Home</a>
+      <a href="/projects/ccdv-f-handbook/">CCDV-F Handbook</a>
+      <a href="/projects/compiled-books/">Compiled Books</a>
       <a href="/projects/braceml/">BraceML</a>
       <a href="/projects/brace-cms/">brace-cms</a>
       <a href="/projects/brace-auth/">brace-auth</a>
       <a href="/projects/kvesto/">Kvesto</a>
-      <a href="/projects/novel-review/">novel-review</a>
-      <a href="https://github.com/pavlovt/novel-review">GitHub</a>
+      <a href="/projects/re-runes/">re-runes</a>
+      <a href="/projects/novel-review/" aria-current="page">novel-review</a>
+      <a href="/projects/hino/">Hino</a>
+      <a href="/projects/qa-gard/">qa-gard</a>
+      <a href="https://github.com/pavlovt">GitHub</a>
     </nav>
     <button type="button" class="theme-toggle" id="theme-toggle">
       <span class="to-dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg><span class="visually-hidden">Switch to dark theme</span></span>
@@ -35,22 +40,46 @@
   </div>
 </header>
 
-<main class="wrap">
-  <nav aria-label="Guides" style="margin-bottom: 2rem; display: flex; flex-wrap: wrap; gap: 0.4rem 1.1rem; font-size: 0.95rem;">
-    <a href="{{ site.baseurl }}/">Overview</a>
-    <a href="{{ site.baseurl }}/guide/getting-started/">Getting started</a>
-    <a href="{{ site.baseurl }}/guide/pipeline/">Pipeline</a>
-    <a href="{{ site.baseurl }}/guide/configuration/">Configuration</a>
-    <a href="{{ site.baseurl }}/guide/cli/">CLI</a>
-    <a href="{{ site.baseurl }}/guide/web-ui/">Web UI</a>
-    <a href="{{ site.baseurl }}/guide/library/">Library</a>
-    <a href="{{ site.baseurl }}/guide/russian/">Russian books</a>
-    <a href="{{ site.baseurl }}/desktop/">Desktop app</a>
-    <a href="{{ site.baseurl }}/scheduling/">Scheduling</a>
-    <a href="{{ site.baseurl }}/guide/security/">Security</a>
-  </nav>
+<div class="wrap docs">
+<details class="docs-menu">
+<summary>Documentation pages</summary>
+<nav>
+  <p>novel-review</p>
+  <ul>
+    <li><a href="{{ site.baseurl }}/"{% if page.url == "/" %} aria-current="page"{% endif %}>Overview</a></li>
+    <li><a href="{{ site.baseurl }}/guide/getting-started/"{% if page.url == "/guide/getting-started/" %} aria-current="page"{% endif %}>Getting started</a></li>
+    <li><a href="{{ site.baseurl }}/guide/pipeline/"{% if page.url == "/guide/pipeline/" %} aria-current="page"{% endif %}>Pipeline</a></li>
+    <li><a href="{{ site.baseurl }}/guide/configuration/"{% if page.url == "/guide/configuration/" %} aria-current="page"{% endif %}>Configuration</a></li>
+    <li><a href="{{ site.baseurl }}/guide/cli/"{% if page.url == "/guide/cli/" %} aria-current="page"{% endif %}>CLI</a></li>
+    <li><a href="{{ site.baseurl }}/guide/web-ui/"{% if page.url == "/guide/web-ui/" %} aria-current="page"{% endif %}>Web UI</a></li>
+    <li><a href="{{ site.baseurl }}/guide/library/"{% if page.url == "/guide/library/" %} aria-current="page"{% endif %}>Library</a></li>
+    <li><a href="{{ site.baseurl }}/guide/russian/"{% if page.url == "/guide/russian/" %} aria-current="page"{% endif %}>Russian books</a></li>
+    <li><a href="{{ site.baseurl }}/desktop/"{% if page.url == "/desktop/" %} aria-current="page"{% endif %}>Desktop app</a></li>
+    <li><a href="{{ site.baseurl }}/scheduling/"{% if page.url == "/scheduling/" %} aria-current="page"{% endif %}>Scheduling</a></li>
+    <li><a href="{{ site.baseurl }}/guide/security/"{% if page.url == "/guide/security/" %} aria-current="page"{% endif %}>Security</a></li>
+  </ul>
+</nav>
+</details>
+<nav class="docs-side" aria-label="Documentation">
+  <p>novel-review</p>
+  <ul>
+    <li><a href="{{ site.baseurl }}/"{% if page.url == "/" %} aria-current="page"{% endif %}>Overview</a></li>
+    <li><a href="{{ site.baseurl }}/guide/getting-started/"{% if page.url == "/guide/getting-started/" %} aria-current="page"{% endif %}>Getting started</a></li>
+    <li><a href="{{ site.baseurl }}/guide/pipeline/"{% if page.url == "/guide/pipeline/" %} aria-current="page"{% endif %}>Pipeline</a></li>
+    <li><a href="{{ site.baseurl }}/guide/configuration/"{% if page.url == "/guide/configuration/" %} aria-current="page"{% endif %}>Configuration</a></li>
+    <li><a href="{{ site.baseurl }}/guide/cli/"{% if page.url == "/guide/cli/" %} aria-current="page"{% endif %}>CLI</a></li>
+    <li><a href="{{ site.baseurl }}/guide/web-ui/"{% if page.url == "/guide/web-ui/" %} aria-current="page"{% endif %}>Web UI</a></li>
+    <li><a href="{{ site.baseurl }}/guide/library/"{% if page.url == "/guide/library/" %} aria-current="page"{% endif %}>Library</a></li>
+    <li><a href="{{ site.baseurl }}/guide/russian/"{% if page.url == "/guide/russian/" %} aria-current="page"{% endif %}>Russian books</a></li>
+    <li><a href="{{ site.baseurl }}/desktop/"{% if page.url == "/desktop/" %} aria-current="page"{% endif %}>Desktop app</a></li>
+    <li><a href="{{ site.baseurl }}/scheduling/"{% if page.url == "/scheduling/" %} aria-current="page"{% endif %}>Scheduling</a></li>
+    <li><a href="{{ site.baseurl }}/guide/security/"{% if page.url == "/guide/security/" %} aria-current="page"{% endif %}>Security</a></li>
+  </ul>
+</nav>
+<main>
   {{ content }}
 </main>
+</div>
 
 <footer class="site-footer">
   <div class="wrap"><a href="/projects/novel-review/">← novel-review</a></div>
