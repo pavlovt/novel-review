@@ -26,8 +26,9 @@ log = logging.getLogger(__name__)
 
 # lncrawl's last line: "json (48 KB): <path>.json.zip" for samples, "epub (59 KB): <path>.epub" for books
 _ZIP_RE = re.compile(r"^\w+ \([^)]*\):\s*(.+\.(?:zip|epub))\s*$", re.MULTILINE)
-# lncrawl's own database was in use by another lncrawl at that moment: nothing to do with the book or site
-_BUSY_RE = re.compile(r"OperationalError\) (disk I/O error|database is locked|unable to open database file)")
+# lncrawl's own database or settings file was in use by another lncrawl at that moment: nothing to do with the book or site
+_BUSY_RE = re.compile(r"OperationalError\) (disk I/O error|database is locked|unable to open database file)"
+                      r"|PermissionError: \[WinError (5|32)\][^|]*config\.json")
 _BUSY_WAITS = (3, 10)
 _FRAME_RE = re.compile("[\u2500\u256d\u256e\u2570\u256f]+|[+]?-{5,}[+]?")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -173,7 +174,7 @@ def _run_full(args: list[str], exe: str | os.PathLike | None, timeout: float,
         except EngineError as e:
             if not _BUSY_RE.search(str(e)):
                 raise
-            log.warning("lncrawl's database was busy; trying again in %s s", wait)
+            log.warning("lncrawl's database or settings file was busy; trying again in %s s", wait)
             time.sleep(wait)
     return _run_once(args, exe, timeout, stall)
 

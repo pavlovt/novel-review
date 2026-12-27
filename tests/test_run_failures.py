@@ -222,9 +222,13 @@ def test_failed_books_can_be_given_back_to_the_next_run(tmp_path):
         assert st.get_stage(nid, "error") is None
 
 
-def test_a_busy_lncrawl_database_is_tried_again_and_frames_are_not_shown(monkeypatch):
+@pytest.mark.parametrize("busy", [
+    "OperationalError: (sqlite3.OperationalError) disk I/O error",
+    ("PermissionError: [WinError 32] The process cannot access the file because it is being used by another process: "
+    "'C:\\\\LNCrawl\\\\config.json.tmp0' -> 'C:\\\\LNCrawl\\\\config.json'")])
+def test_a_busy_lncrawl_file_is_tried_again_and_frames_are_not_shown(monkeypatch, busy):
     frame = "\u2500" * 300 + "\u256e\n\u2502 x = 1 \u2502\n"
-    said = [frame + "OperationalError: (sqlite3.OperationalError) disk I/O error\n", "", frame + "LNException: no such book\n"]
+    said = [frame + busy + "\n", "", frame + "LNException: no such book\n"]
     monkeypatch.setattr(engine, "find_lncrawl", lambda exe: "lncrawl")
     monkeypatch.setattr(engine, "_execute", lambda cmd, **k: subprocess.CompletedProcess(cmd, int(bool(said[0])), "out", said.pop(0)))
     monkeypatch.setattr(engine.time, "sleep", lambda s: None)

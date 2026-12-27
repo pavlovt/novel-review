@@ -44,6 +44,8 @@ def plain(error: object) -> str:
         return "the downloader (lncrawl) cannot read the site's chapter lists"
     if "OperationalError" in text:
         return "the downloader's (lncrawl's) database was busy"
+    if "PermissionError" in text and "config.json" in text:
+        return "the downloader's (lncrawl's) settings file was busy"
     if "no output file reported" in text:
         return "the downloader (lncrawl) could not get this book from the site"
     if "validation error for" in text:
