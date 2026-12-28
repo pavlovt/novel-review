@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Change run #{{ run.id }}{% endblock %}
+{% macro row(cat) %}
+<tr>
+  <td><label for="n-{{ cat.name }}">{{ cat.name }}</label></td>
+  <td><input type="hidden" name="was_{{ cat.name }}" value="{{ cat.wanted }}">
+    <input type="number" id="n-{{ cat.name }}" name="n_{{ cat.name }}" value="{{ cat.wanted or '' }}" min="{{ cat.accepted }}" max="{{ most }}" step="1"></td>
+  <td>{% if cat.accepted %}{{ cat.accepted }} accepted{% if cat.way %} ({{ cat.got }} downloaded, {{ cat.way }} on the way){% endif %}: {{ cat.accepted }} or more{% elif cat.wanted %}none accepted yet: 0 takes it out{% endif %}</td>
+</tr>
+{% endmacro %}
+{% block body %}
+<h1>Change run #{{ run.id }}</h1>
+<p>{{ label }} run, {{ run.status }}. Set how many books it should find in each category.
+  {% if going %}The run takes the change up by itself; you need not stop it.{% else %}The change is used when you continue the run.{% endif %}</p>
+<form method="post" action="/run/{{ run.id }}/edit">
+  <h2>Categories of this run</h2>
+  <table>
+    <tr><th>Category</th><th>Books</th><th>Already there</th></tr>
+    {% for cat in chosen %}{{ row(cat) }}{% endfor %}
+  </table>
+  {% if others %}
+  <details>
+    <summary>Add categories ({{ others|length }} more)</summary>
+    <p>Enter a number for each category to add. Empty ones stay out.</p>
+    <table>
+      <tr><th>Category</th><th>Books</th><th></th></tr>
+      {% for cat in others %}{{ row(cat) }}{% endfor %}
+    </table>
+  </details>
+  {% endif %}
+  <p><button type="submit">Save</button> <a href="/dashboard">Cancel</a></p>
+</form>
+{% endblock %}

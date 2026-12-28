@@ -25,8 +25,12 @@ The shipped `config.ru.yaml` browses and reviews books on these sites:
 | fb2.top | its catalogue |
 
 author.today has likes rather than ratings, and its listing is read most liked first. Its listing does not show
-chapter counts either, so the rating and chapter filters are off (`min_bayesian_rating: 0`, `min_chapters: 0`). The Russian categories end in `-ru`: `fantasy-ru`,
-`sci-fi-ru`, `litrpg-ru`, `popadantsy-ru`, `apocalypse-ru`, `history-ru`, `detective-ru` and `horror-ru`.
+chapter counts either, so the rating and chapter filters are off (`min_bayesian_rating: 0`, `min_chapters: 0`). 
+Russian and English runs have separate categories. The 20 Russian ones are built from the Russian sites' own genres,
+and their names end in `-ru`: `fantasy-ru`, `urban-fantasy-ru`, `dark-fantasy-ru`, `academy-ru`, `sci-fi-ru`,
+`space-ru`, `litrpg-ru`, `popadantsy-ru`, `apocalypse-ru`, `action-ru`, `adventure-ru`, `history-ru`, `detective-ru`,
+`horror-ru`, `mystic-ru`, `humour-ru`, `romance-ru`, `teen-ru`, `modern-prose-ru` and `fanfic-ru`. A site that lacks a
+category's genre is passed over for it.
 
 novel-review reads the sample chapters from these sites itself. The text checks look for Russian, and the AI gets
 Russian prompts. `category_fit` has a weight of 2 here.

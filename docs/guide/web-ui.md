@@ -20,6 +20,7 @@ What is going on now, updated live while a run is `running` or `paused`.
   - **Pause**, **Resume** and **Stop** buttons for runs controlled by this server. **Pause** holds the run at
     checkpoints and stops queued downloads from starting; **Stop** finishes the run with status `stopped`, releases
     the lock, keeps already downloaded books, and does not record cancelled queued downloads as errors;
+  - **Change categories**: see below;
   - **Books in this run** (what is being reviewed or downloaded first, what is done last), **Failed** books (when and
     why each one failed, and when it is tried again) and **Rejected** books, each with a status
     badge, review details when available (AI score, model, review text, criteria, red flags, or stage reason /
@@ -27,6 +28,11 @@ What is going on now, updated live while a run is `running` or `paused`.
     chapter progress bar when available, `Queued (not started)`, `Waiting`, `Only if accepted`, `manual list`,
     or `Not downloaded`);
   - **Sites with problems** (a site the run leaves alone, and why) and **What happened last**, the latest events.
+- **Change categories** opens a page where you change how many books an unfinished run looks for, add categories of its
+  language or take some out (0). A run that is going takes the change up by itself; a stopped or paused one uses it when you
+  continue it. A number cannot be lower than the books already accepted, counting those still being downloaded, so
+  a category with accepted books cannot be taken out. When nothing is left to find, the run becomes finished. A finished run
+  cannot be changed.
 - **When something fails**: a book that fails is tried once more at the end of the run, and again by the next runs, six
   times in all. Books that failed earlier are taken up before new ones. After three failures in a row a site is left alone for 10 minutes, then for 20, and then for the rest of
   the run; its books keep their tries. A site whose security certificate is not valid is not used at all in that run.

@@ -38,6 +38,7 @@ class Layout:
     parse_novel: object     # (html, url) -> Candidate
     listing_url: object     # (base_url, genre_or_sort, page) -> str
     search: object = None   # (scraper, base_url, title) -> html of the site's own search
+    genres: frozenset[str] | None = None   # the Russian genre names it has, casefolded; None: any name is tried
 
 
 def _searching(path: str, **field):
@@ -66,17 +67,17 @@ LAYOUTS = {
     "novelcool": Layout("novelcool", novelcool.parse_listing, novelcool.parse_novel,
                         novelcool.listing_url),
     "authortoday": Layout("authortoday", authortoday.parse_listing, authortoday.parse_novel,
-                          authortoday.listing_url),
+                          authortoday.listing_url, genres=frozenset(authortoday._BY_CASE)),
     "litmarket": Layout("litmarket", litmarket.parse_listing, litmarket.parse_novel,
-                        litmarket.listing_url),
+                        litmarket.listing_url, genres=frozenset(litmarket._BY_CASE)),
     "litnet": Layout("litnet", litnet.parse_listing, litnet.parse_novel,
-                     litnet.listing_url),
+                     litnet.listing_url, genres=frozenset(litnet._BY_CASE)),
     "fanfics": Layout("fanfics", fanfics.parse_listing, fanfics.parse_novel,
-                      fanfics.listing_url),
+                      fanfics.listing_url, genres=frozenset(fanfics._BY_CASE)),
     "ficbook": Layout("ficbook", ficbook.parse_listing, ficbook.parse_novel,
                       ficbook.listing_url),
     "fb2top": Layout("fb2top", fb2top.parse_listing, fb2top.parse_novel,
-                     fb2top.listing_url),
+                     fb2top.listing_url, genres=frozenset(fb2top._BY_CASE)),
 }
 
 
@@ -141,6 +142,8 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
     for genre in genres or ["most-popular"]:
         if memo.dead:
             return
+        if layout.genres is not None and not genre.isascii() and genre.casefold() not in layout.genres:
+            continue        # a genre of another site: this one has no such list to read
         n = 0
         for page in range(start_page, start_page + pages):
             try:

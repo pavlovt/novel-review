@@ -19,10 +19,12 @@
       <form method="post" action="/run/{{ r.id }}/pause"><button type="submit" class="secondary">Pause</button></form>
       {% endif %}
       <form method="post" action="/run/{{ r.id }}/stop"><button type="submit" class="secondary">Stop</button></form>
+      <a href="/run/{{ r.id }}/edit">Change categories</a>
     </div>
-    {% elif item.left %}
+    {% elif item.left or item.idle %}
     <div class="run-controls">
-      <form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Continue</button></form>
+      {% if item.left %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Continue</button></form>{% endif %}
+      <a href="/run/{{ r.id }}/edit">Change categories</a>
       <form method="post" action="/run/{{ r.id }}/stop"><button type="submit" class="secondary">Stop</button></form>
     </div>
     {% endif %}
@@ -162,7 +164,8 @@
 {% for g in groups %}{% set latest = g.latest %}
 <h2>Latest run{% if groups|length > 1 %} &middot; {{ g.label }}{% endif %}</h2>
 <p>Run #{{ latest.id }} &middot; <span class="state state-{{ latest.status }}">{{ latest.status }}</span> &middot; started {{ latest.started | localtime }}{% if latest.finished %}, finished {{ latest.finished | localtime }}{% endif %}</p>
-{% if latest.action == "continue" %}<form method="post" action="/run/{{ latest.id }}/resume"><button type="submit">Continue</button></form>{% endif %}
+{% if latest.action == "continue" %}<form method="post" action="/run/{{ latest.id }}/resume"><button type="submit">Continue</button></form>
+<p><a href="/run/{{ latest.id }}/edit">Change categories</a></p>{% endif %}
 <ul>{% for cat, q in latest.quotas.items() %}<li>{{ cat }} {{ q[0] }} / {{ q[1] }}</li>{% endfor %}</ul>
 {% if g.retryable %}<form method="post" action="/run/{{ latest.id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>{% endif %}
 {% if latest.summary %}<pre>{{ latest.summary }}</pre>{% endif %}
@@ -179,7 +182,7 @@
 <table><tr><th>#</th><th>Status</th><th>Started</th><th>Duration</th><th>Progress</th><th>Action</th></tr>
 {% for r in runs %}<tr><td>{{ r.id }}</td><td><span class="state state-{{ r.status }}">{{ r.status }}</span></td><td>{{ r.started | localtime }}</td><td>{{ r.duration }}</td>
 <td>{% for cat, q in r.quotas.items() %}{{ cat }} {{ q[0] }} / {{ q[1] }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
-<td>{% if r.action == "pause" %}<form method="post" action="/run/{{ r.id }}/pause"><button type="submit" class="secondary">Pause</button></form>{% elif r.action == "resume" %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Resume</button></form>{% elif r.action == "continue" %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Continue</button></form>{% endif %}</td></tr>
+<td>{% if r.action == "pause" %}<form method="post" action="/run/{{ r.id }}/pause"><button type="submit" class="secondary">Pause</button></form>{% elif r.action == "resume" %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Resume</button></form>{% elif r.action == "continue" %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Continue</button></form>{% endif %}{% if r.action %} <a href="/run/{{ r.id }}/edit">Change categories</a>{% endif %}</td></tr>
 {% endfor %}</table>
 <h2>Novels per state</h2>
 <table>{% for s, n in counts if show_inbox or s != "inbox" %}<tr><td><span class="state state-{{ s }}">{{ s }}</span></td><td>{{ n }}</td></tr>

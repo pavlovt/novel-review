@@ -11,7 +11,7 @@ categories:                  # names end in -ru so they never clash with config.
     genres: [Фэнтези, Боевое фэнтези, Героическое фэнтези, Эпическое фэнтези, Бытовое фэнтези, Технофэнтези, Уся]
     describe: "Fantasy setting: magic, cultivation, other worlds."
   sci-fi-ru:
-    genres: [Фантастика, Боевая фантастика, Социальная фантастика]
+    genres: [Фантастика, Боевая фантастика, Социальная фантастика, Научная фантастика]
     describe: "Science fiction."
   litrpg-ru:
     genres: [ЛитРПГ, РеалРПГ]
@@ -20,7 +20,7 @@ categories:                  # names end in -ru so they never clash with config.
     genres: [Попаданцы, Попаданцы в магические миры, Попаданцы во времени, Назад в СССР, Бояръ-Аниме]
     describe: "Protagonist is transported into another world, body or time."
   apocalypse-ru:
-    genres: []                                  # no such genre: found by keyword among the most liked books
+    genres: [Постапокалипсис]
     keywords: [апокалипс*, постапокалипс*, зомби, "конец света", катаклизм*]
     describe: "Set during or after a civilisation-ending event."
   history-ru:
@@ -30,8 +30,44 @@ categories:                  # names end in -ru so they never clash with config.
     genres: [Детектив, Триллер]
     describe: "Investigation, crime and suspense."
   horror-ru:
-    genres: [Ужасы]
+    genres: [Ужасы, Мистика/Ужасы]
     describe: "Fear, dread and the macabre."
+  adventure-ru:
+    genres: [Приключения]
+    describe: "Journeys, exploration and quests."
+  action-ru:
+    genres: [Боевик, Боевики, Экшен]
+    describe: "Fast-moving plots built around fights and danger."
+  urban-fantasy-ru:
+    genres: [Городское фэнтези]
+    describe: "Magic hidden in a modern city."
+  dark-fantasy-ru:
+    genres: [Темное фэнтези, Тёмное фэнтези]
+    describe: "Grim fantasy with a high price for every victory."
+  academy-ru:
+    genres: [Магическая академия, Магические академии]
+    describe: "Set in a school or academy of magic."
+  space-ru:
+    genres: [Космическая фантастика]
+    describe: "Space travel, fleets and other planets."
+  mystic-ru:
+    genres: [Мистика, Мистика/Ужасы]
+    describe: "The paranormal and the unexplained."
+  humour-ru:
+    genres: [Юмор]
+    describe: "Humour is a main ingredient."
+  romance-ru:
+    genres: [Любовные романы]
+    describe: "Love story is central."
+  teen-ru:
+    genres: [Подростковая проза, Молодежная проза]
+    describe: "Written for teenagers and young adults."
+  modern-prose-ru:
+    genres: [Современная проза, Русреал]
+    describe: "Realistic stories set in the present day."
+  fanfic-ru:
+    genres: [Фанфик]
+    describe: "Fan fiction set in an existing franchise."
 
 exclude:
   genres: [Эротика]

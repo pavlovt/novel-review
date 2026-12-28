@@ -49,7 +49,7 @@ download:
   library_dir: D:/Books/novels
 ```
 
-A run refuses to start while `library_dir` is empty. The rest works as shipped: 38 categories, four English sites, and a default quota of fantasy 5, apocalypse 3 and sci-fi 3. [Configuration](configuration.md)
+A run refuses to start while `library_dir` is empty. The rest works as shipped: 44 categories, four English sites, and a default quota of fantasy 5 and sci-fi 3. [Configuration](configuration.md)
 explains every key.
 
 The config is checked when a command starts. A wrong key or value stops it with a list of the problems, one per

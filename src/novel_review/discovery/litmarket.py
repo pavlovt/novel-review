@@ -40,6 +40,19 @@ GENRES = {
     "Детективы": "detective",
     "Триллер": "thriller",
     "Ужасы": "horror",
+    "Приключения": "adventure",
+    "Боевики": "action",
+    "Юмор": "humor",
+    "Мистика": "mystic",
+    "Городское фэнтези": "urban_fantasy",
+    "Темное фэнтези": "dark_fantasy",
+    "Фанфик": "fanfic",
+    "Подростковая проза": "teenage%20prose",
+    "Молодежная проза": "youth%20prose",
+    "Современная проза": "modern_prose",
+    "Любовные романы": "love_novel",
+    "Космическая фантастика": "space_fiction",
+    "Магические академии": "magical_academies",
 }
 _BY_CASE = {k.casefold(): v for k, v in GENRES.items()}
 

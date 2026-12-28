@@ -93,6 +93,34 @@ class RunControl:
         self._version = 0
         self._retry: list[int] = []   # failed books you asked this run to try again
         self._downloads: list[int] = []   # books put back into a run, to download without a review
+        self._edited: list[str] = []      # categories whose number you changed while the run was going
+        self._on_way: dict[int, str] = {}   # accepted book -> category, from its download's start until it is counted
+        self.categories: frozenset[str] | None = None   # what the run's own config has (it is read at the start)
+
+    def request_edit(self, categories: list[str]) -> None:
+        """Tell the run that its numbers for these categories were changed in the database."""
+        with self._lock:
+            self._edited += [c for c in categories if c not in self._edited]
+
+    def take_edits(self) -> list[str]:
+        with self._lock:
+            cats, self._edited = self._edited, []
+            return cats
+
+    def edited(self) -> bool:
+        with self._lock:
+            return bool(self._edited)
+
+    def set_on_way(self, nid: int, category: str | None) -> None:
+        with self._lock:
+            if category is None:
+                self._on_way.pop(nid, None)
+            else:
+                self._on_way[nid] = category
+
+    def on_way(self) -> dict[int, str]:
+        with self._lock:
+            return dict(self._on_way)
 
     def request_retry(self, ids: list[int]) -> None:
         """Have the run try these failed books again, on top of its numbers, when its other books are done."""
@@ -408,12 +436,15 @@ def _live_run(run_id: int, language: str) -> RunControl | None:
 
 def _own_unfinished(state: State, cfg: Config) -> list[int]:
     """Ids of the runs marked 'running' or 'paused' that belong to this config: every category they were
-    started for is one of its own (a run with no category belongs to everyone)."""
+    started for is one of its own (a run with no category belongs to everyone), or, when a category
+    was taken out of the config since, the run is of its language."""
     own = set(cfg.categories)
     ids = []
     for (rid,) in state.db.execute("SELECT id FROM runs WHERE status IN ('running', 'paused')").fetchall():
         cats = {r[0] for r in state.db.execute("SELECT category FROM run_quotas WHERE run_id=?", (rid,))}
-        if cats <= own:
+        batch = state.get_batch(state.get_run(rid)["batch_id"])
+        lang = batch["language"] if batch else run_language(state, rid, [cfg])
+        if cats <= own or lang == getattr(cfg, "language", "en"):
             ids.append(rid)
     return ids
 
@@ -517,6 +548,65 @@ def batch_busy(state: State, batch_id: int) -> bool:
 def missing(state: State, run_id: int) -> dict[str, int]:
     """Category -> how many books the run is short of (what continuing it would look for)."""
     return {c: w - g for c, (g, w) in state.quota_status(run_id).items() if g < w}
+
+
+def on_the_way(state: State, cfg: Config, run_id: int) -> dict[str, int]:
+    """Per category of a run, its accepted books that are not counted yet: those being
+    downloaded, and the approved ones of its folder that still wait for their download."""
+    ctrl = get_control(run_id)
+    way = ctrl.on_way() if ctrl else {}   # read before the counts: a book landing now is then seen twice, never missed
+    status = state.quota_status(run_id)
+    run, off = state.get_run(run_id), {host_of(h) for h in cfg.off_sites}
+    waiting: Counter = Counter()
+    for r in state.all_novels("approved"):
+        if (r["id"] in way or r["file_path"] or r["run_id"] or r["batch_id"] is None
+                or r["batch_id"] != run["batch_id"] or host_of(r["url"]) in off
+                or state.get_stage(r["id"], "manual") or state.get_stage(r["id"], "error")):
+            continue
+        fits = matching_categories(Candidate.from_row(r), cfg)
+        waiting.update([c for c in cfg.categories if c in status and c in fits][:1])
+    out = {}
+    loading = Counter(way.values())
+    for cat, (got, wanted) in status.items():
+        # approved books beyond the number (it was lowered before) do not hold it up
+        room = max(0, wanted - got - loading[cat])
+        out[cat] = loading[cat] + min(waiting[cat], room)
+    return out
+
+
+def edit_run(state: State, cfg: Config, run_id: int, changes: dict[str, int]) -> str:
+    """Change how many books an unfinished run looks for, add categories to it or take some out (0).
+    A run that is going takes the change up by itself. Returns what was changed; ValueError says
+    why it cannot be."""
+    run, ctrl = state.get_run(run_id), get_control(run_id)
+    if run is None:
+        raise ValueError(f"run #{run_id} not found")
+    if run["status"] == "finished":
+        raise ValueError(f"run #{run_id} is finished: it has all its books")
+    if ctrl is not None and ctrl.is_stopped():
+        raise ValueError(f"run #{run_id} is stopping: change it when it has stopped")
+    if ctrl is None and run["status"] == "running":
+        raise ValueError(f"run #{run_id} is not controlled by this server, so it cannot be changed here")
+    before = state.quota_status(run_id)
+    changes = {c: n for c, n in changes.items() if n != before.get(c, (0, 0))[1]}
+    if not changes:
+        return ""
+    for cat, n in changes.items():
+        if n and cat not in cfg.categories:
+            raise ValueError(f"'{cat}' is not a category of this run's language")
+        if n and ctrl is not None and ctrl.categories is not None and cat not in ctrl.categories:
+            raise ValueError(f"{cat} was added to the configuration after this run started: stop the run and "
+                             "continue it to use the category")
+    state.edit_quotas(run_id, changes, on_the_way(state, cfg, run_id))
+    text = ", ".join(f"{c} removed" if not n else f"{c} {before[c][1]} to {n}" if c in before else f"{c} added ({n})"
+                     for c, n in changes.items())
+    if ctrl is not None:
+        ctrl.request_edit(list(changes))
+        ctrl.add_event(f"numbers changed: {text}")
+    elif not missing(state, run_id):   # nothing is left to continue
+        state.finish_run(run_id, "finished", RunSummary(run_id, state.quota_status(run_id)).text())
+    log.info("run #%s: numbers changed: %s", run_id, text)
+    return text
 
 
 def _pid_alive(pid: int) -> bool:
@@ -768,6 +858,10 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
         quotas = {c: wanted for c, (_, wanted) in state.quota_status(resume_id).items()}
         sites = state.run_sites(resume_id) or None
         batch_id = old["batch_id"]
+        # a category taken out of the config since keeps its books; no more are looked for
+        quotas = {c: n for c, n in quotas.items() if c in cfg.categories}
+        if not quotas:
+            raise ValueError(f"none of run #{resume_id}'s categories is in the configuration any more")
     unknown = [c for c in quotas if c not in cfg.categories]
     if unknown:
         raise ValueError(f"unknown categories: {', '.join(unknown)}")
@@ -804,6 +898,7 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         language=getattr(cfg, "language", "en"), sites=list(sites or []))
     if not ctrl.sites and sites:
         ctrl.sites = list(sites)
+    ctrl.categories = frozenset(cfg.categories)
     register_control(run_id, ctrl)
     try:
         return _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
@@ -816,7 +911,12 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
               sites, search_fn, batch_id, run_id, ctrl: RunControl, resumed=False):
     sm = RunSummary(run_id)
     this_run: set[int] = set()
-    order = [c for c in cfg.categories if c in quotas]
+    todo = [c for c in cfg.categories if c in quotas]   # categories to work through; a changed one comes back
+    aimed: dict[str, int] = dict(quotas)   # category -> its number as this run last took it up
+    passes: Counter = Counter()          # category -> how many times it was worked through
+    attempted: set[int] = set()          # books reviewed in this run: a further pass leaves them alone
+    pending_seen: set[int] = set()       # books counted in sm.pending
+    kept: set[int] = set()               # extras whose category you gave a new number, which includes them
     only = {host_of(h) for h in sites} if sites else None
     index = None
     if cfg.search.enabled:
@@ -918,6 +1018,31 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             try_later(cat, Candidate.from_row(state.get_novel(nid)), nid)
         return ok
 
+    def quota(cat: str) -> tuple[int, int]:
+        """(got, wanted) as it is now; (0, 0) for a category taken out of the run."""
+        return state.quota_status(run_id).get(cat, (0, 0))
+
+    def take_edits() -> None:
+        """You changed numbers: work through those categories (again), if they lack books."""
+        for cat in ctrl.take_edits():
+            got, wanted = quota(cat)
+            for nid in [n for n, c in extras.items() if c == cat]:
+                if wanted:
+                    kept.add(nid)
+                else:
+                    del extras[nid]
+            if not wanted and cat in todo:
+                todo.remove(cat)
+            # one still in line, or only lowered, needs no further pass
+            if wanted > max(got, aimed.get(cat, 0)) and cat not in todo and cat in cfg.categories:
+                todo.append(cat)
+            aimed[cat] = wanted
+
+    def add_pending(cat: str, nid: int) -> None:
+        if nid not in pending_seen:   # it may fit several categories, or come up in a further pass
+            pending_seen.add(nid)
+            sm.pending[cat] = sm.pending.get(cat, 0) + 1
+
     def checkpoint() -> None:
         ctrl.checkpoint(state, run_id, on_pause_wait=lambda: harvest(wait=False))
 
@@ -933,7 +1058,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         """Manual books of `cat`, with the paid ones still on their way, fill its cap. A held book
         counts only those held before it, never itself."""
         harvest()
-        _, wanted = state.quota_status(run_id)[cat]
+        _, wanted = quota(cat)
         inflight_paid = sum(1 for v in inflight.values()
                             if v[1] == cat and may_go_manual(host_of(v[2]["url"]), cat))
         ids = [h[2] for h in held]
@@ -947,7 +1072,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
 
     def cap_reached(cat: str) -> bool:
         """The manual list really has its share of `cat`, whatever is still downloading."""
-        return manual_by_cat[cat] >= state.quota_status(run_id)[cat][1]
+        return manual_by_cat[cat] >= quota(cat)[1]
 
     def may_go_manual(host: str, cat: str) -> bool:
         """Sites the manual cap of `cat` holds back: the paid ones, and a free one that had no copy
@@ -958,7 +1083,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         if missed <= files_by_host[host]:
             return False
         running = sum(1 for v in inflight.values() if host_of(v[2]["url"]) == host)
-        return missed + running >= state.quota_status(run_id)[cat][1]
+        return missed + running >= quota(cat)[1]
 
     def manual_room(cat: str, url: str, nid: int | None = None) -> bool:
         """False when the book at `url` must be passed over because `cat`'s manual cap is full. A
@@ -1006,7 +1131,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         # books waiting for their Opus answer, or still downloading, count as expected, or a big
         # job would review (and pay for) far more candidates than it needs
         harvest()
-        got, wanted = state.quota_status(run_id)[cat]
+        got, wanted = quota(cat)
         return got + sm.pending.get(cat, 0) + inflight_by_cat[cat] < wanted
 
     def wants_more(cat):
@@ -1015,7 +1140,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         no new book is reviewed (and paid for) in their place."""
         if not needs(cat):
             return False
-        got, wanted = state.quota_status(run_id)[cat]
+        got, wanted = quota(cat)
         waiting = sum(1 for hcat, _, hid in held
                       if hcat == cat and (state.get_novel(hid) or {}).get("state") == "approved")
         return got + sm.pending.get(cat, 0) + inflight_by_cat[cat] + waiting < wanted
@@ -1090,6 +1215,13 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
 
     def finish_download(fut: Future) -> None:
         """A worker is done: file the book in the inbox (or record why not). Main thread only."""
+        nid = inflight[fut][0]
+        try:
+            file_download(fut)
+        finally:
+            ctrl.set_on_way(nid, None)   # only now: until it is counted, it is on its way
+
+    def file_download(fut: Future) -> None:
         nid, cat, row, tmp = inflight.pop(fut)
         inflight_by_cat[cat] -= 1
         ctrl.mark_download_finished(nid)
@@ -1135,8 +1267,9 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             state.add_to_quota(run_id, cat)
         sm.downloaded.append(row["title"])
 
-    def harvest(wait: bool = False) -> None:
-        """File every finished download; with `wait`, first wait for all that are still running.
+    def harvest(wait: bool = False, until_edit: bool = False) -> None:
+        """File every finished download; with `wait`, first wait for all that are still running
+        (with `until_edit`, only until you change the run's numbers).
         Books put back into a run are queued here first."""
         while True:
             take_downloads()
@@ -1144,13 +1277,15 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             if wait and running and not any(f.done() for f in running):
                 ctrl.set_activity(f"Waiting for remaining downloads ({len(running)} in flight)\u2026")
                 while running and not any(f.done() for f in running):
+                    if until_edit and ctrl.edited():
+                        return
                     checkpoint()
                     wait_futures(running, timeout=0.25, return_when=FIRST_COMPLETED)
                     running = list(inflight)
             finished = [f for f in running if f.done()]
             for fut in finished:
                 finish_download(fut)
-            if not wait or not inflight:
+            if not wait or not inflight or (until_edit and ctrl.edited()):
                 return
 
     def fetch(nid, cat):
@@ -1208,6 +1343,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         event(f"\u201c{row['title']}\u201d: download queued from {host}")
         inflight[fut] = (nid, cat, row, tmp)
         inflight_by_cat[cat] += 1
+        ctrl.set_on_way(nid, cat)
 
     def when_reachable(review: Callable[[], str], cat: str) -> str:
         """`review`, tried again while the Anthropic API cannot be reached: that is no fault of the
@@ -1252,7 +1388,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         state.assign_batch(nid, batch_id)   # the batch of the run that first looked at the book
         if state.is_pending(nid):
             ctrl.mark_touched(nid)
-            sm.pending[cat] = sm.pending.get(cat, 0) + 1   # its answer comes with a batch
+            add_pending(cat, nid)   # its answer comes with a batch
             return
         cands = matching_categories(Candidate.from_row(row), cfg)
         if cands and cat not in cands:
@@ -1284,6 +1420,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 sm.held += 1
                 return
         this_run.add(nid)
+        attempted.add(nid)
 
         def on_stage(stage_label: str) -> None:
             checkpoint()
@@ -1316,9 +1453,12 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         if out == "rejected":
             sm.rejections.setdefault(cat, Counter())[_reason_key(state.get_novel(nid))] += 1
         elif out == "approved":
-            fetch(nid, cat)
+            if nid in extras or needs(cat):
+                fetch(nid, cat)
+            else:   # you lowered or removed the category during the review
+                event(f"\u201c{row['title']}\u201d is kept for a later run: {cat} needs no more books in this one")
         elif out == "pending":
-            sm.pending[cat] = sm.pending.get(cat, 0) + 1
+            add_pending(cat, nid)
         else:
             sm.held += 1
 
@@ -1333,7 +1473,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             return False
         while not wants_more(cat):
             checkpoint()
-            got, wanted = state.quota_status(run_id)[cat]
+            got, wanted = quota(cat)
             if got + sm.pending.get(cat, 0) >= wanted:
                 return False
             progressed = False
@@ -1400,7 +1540,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             if row is None or row["state"] not in ("candidate", "approved") or nid in extras:
                 continue
             c = Candidate.from_row(row)
-            cat = next((k for k in order if k in matching_categories(c, cfg)), None)
+            wants = state.quota_status(run_id)
+            cat = next((k for k in cfg.categories if k in wants and k in matching_categories(c, cfg)), None)
             if cat is None:
                 continue
             extras[nid] = cat
@@ -1413,11 +1554,14 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     def settle_extras() -> None:
         """The places of the asked-for books that were not accepted after all are given back."""
         for nid, cat in extras.items():
+            if nid in kept:
+                continue
             row = state.get_novel(nid) or {}
             elsewhere = row.get("run_id") not in (None, run_id)   # it counts for another run
             if elsewhere or (row.get("state") not in _TAKEN and not state.is_pending(nid)):
                 state.raise_quota(run_id, cat, -1)
         extras.clear()
+        kept.clear()
 
     def finish_stopped() -> RunSummary:
         """The user pressed Stop: file what has arrived, drop the rest, close the run."""
@@ -1438,7 +1582,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
 
     def drain_held() -> None:
         """Books skipped because their site was busy: take them as room frees up."""
-        while held:
+        while held and not ctrl.edited():
             checkpoint()
             progress = False
             for item in list(held):
@@ -1463,7 +1607,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
 
     def drain_later() -> None:
         """The second try of the books that failed, and the books of sites that were left alone."""
-        while later:
+        while later and not ctrl.edited():
             checkpoint()
             harvest()
             progress = False
@@ -1508,6 +1652,135 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                                   f"{time.strftime('%H:%M', time.localtime(time.time() + left))}\u2026")
                 _pause(min(left, 0.25))
 
+    def work_through(cat: str) -> None:
+        """Find the books `cat` still lacks: the approved ones first, then the sites' lists."""
+        passes[cat] += 1
+        checkpoint()
+        ctrl.set_activity(f"Checking approved books for {cat}\u2026", category=cat)
+        # approved earlier but never downloaded: no new review
+        for r in state.all_novels("approved"):
+            checkpoint()
+            if (not r["file_path"] and not r["run_id"] and ours(r)
+                    and r["id"] not in retried   # its second try comes at the end
+                    and not state.get_stage(r["id"], "manual")
+                    and not _error_exhausted(state, r["id"])
+                    and cat in matching_categories(Candidate.from_row(r), cfg)):
+                if not wait_for_capacity(cat):
+                    break
+                if not manual_room(cat, r["url"], r["id"]):
+                    continue
+                if not wait_for_capacity(cat):   # the wait above may have filled the quota
+                    break
+                if not site_ready(cat, Candidate.from_row(r), r["id"]):
+                    continue
+                if site_full(r):
+                    hold(r, cat)
+                else:
+                    fetch(r["id"], cat)
+        if not wait_for_capacity(cat):
+            return
+
+        def best(c: Candidate) -> float:
+            if c.rating is None or c.votes is None:
+                return -1.0
+            return bayesian_rating(c.rating, c.votes, c.rating_scale,
+                                   means.get(c.site, cfg.filters.default_site_mean),
+                                   cfg.filters.vote_prior)
+
+        for page in range(1, pages * passes[cat] + 1):   # a further pass looks deeper
+            checkpoint()
+            # url -> (candidate, novel id if it is already stored); a freshly discovered
+            # copy replaces the stored one, which refreshes its metadata
+            found: dict[str, tuple[Candidate, int | None]] = {}
+            if page == 1:  # queued with `add`, discovered earlier but never reviewed, re-reviews
+                for r in state.all_novels("candidate"):
+                    c = Candidate.from_row(r)
+                    if ours(r) and cat in matching_categories(c, cfg):
+                        found[c.url] = (c, r["id"])
+            listed, skipped_before = 0, skipped[0]
+            for host, site in cfg.sites.items():
+                checkpoint()
+                if not site.adapter or (only is not None and host_of(host) not in only):
+                    continue
+                if not manual_room(cat, host) or host_of(host) in health.dead:
+                    continue
+                looking, on_site = f"Looking for {cat} books on {host} (page {page})", 0
+                ctrl.set_activity(looking + "\u2026", category=cat)
+                try:
+                    extra = _accepted(discover_fn, {
+                        **({"free_only": True} if site.free_only else {}),
+                        **({"rate_limit": site.rate_limit} if site.rate_limit else {}),
+                        "memo": memos.setdefault(host, discovery.Memo())})
+                    new = discover_fn(host, site.adapter, cfg.categories[cat].genres, pages=1,
+                                      limit=limit, start_page=page, skip=skip, **extra)
+                    for c in new:
+                        checkpoint()
+                        listed += 1
+                        on_site += 1
+                        ctrl.set_activity(f"{looking}: {on_site} new so far, latest \u201c{c.title}\u201d")
+                        found[normalize_url(c.url)] = (c, None)
+                except RunStopped:
+                    raise
+                except Exception as e:  # noqa: BLE001 - one bad site must not stop the run
+                    sm.errors.append(f"discovery {host}: {e}")
+                    event(f"{host}: looking for {cat} books failed: {plain(e)}", logging.WARNING)
+                    continue
+                if on_site:
+                    event(f"{host}: {on_site} new {cat} books found on page {page}")
+                memo = memos[host]
+                for failure in memo.failures:
+                    event(f"{host}: {failure}", logging.WARNING)
+                memo.failures.clear()
+                if memo.dead:
+                    site_changed(health.give_up(host_of(host), memo.dead))
+            if page == 1 and cfg.search.enabled and only is None:
+                for kw in cfg.categories[cat].keywords:
+                    checkpoint()
+                    ctrl.set_activity(f"Searching {cat} for \u201c{kw}\u201d\u2026", category=cat)
+                    try:
+                        for c in search_fn(kw, index=index, limit=cfg.search.per_query_limit,
+                                           concurrency=cfg.search.sources_limit,
+                                           **({"language": cfg.language}
+                                              if cfg.language != "en" else {})):
+                            checkpoint()
+                            found[normalize_url(c.url)] = (c, None)
+                    except RunStopped:
+                        raise
+                    except Exception as e:  # noqa: BLE001 - a failed search must not stop the run
+                        sm.errors.append(f"search {kw!r}: {e}")
+
+            for url, (c, nid) in list(found.items()):
+                if host_of(c.url) in health.dead:   # else it could be picked over a copy that works
+                    if nid is not None:
+                        passed_over.setdefault(host_of(c.url), set()).add(nid)
+                    del found[url]
+            load = Counter(host_of(r["url"]) for r in state.novels_in_states(_TAKEN))
+            # a book that failed before comes first, else better rated ones fill the quota and it never gets its turn
+            failed_before = {r["url"] for r in state.all_novels("candidate") if state.get_stage(r["id"], "error")}
+            ordered = spread_copies(sorted(found.values(), key=lambda x: (normalize_url(x[0].url) in failed_before, best(x[0])),
+                                           reverse=True),
+                                    cfg, state.decided_pairs(), load)
+            if ru_manual_mode:
+                ordered = interleave_russian(ordered, paid_hosts_set)
+            for c, nid in ordered:
+                checkpoint()
+                if not wait_for_capacity(cat):
+                    break
+                if passes[cat] > 1 and (state.find_by_url(normalize_url(c.url)) or {}).get("id") in attempted:
+                    continue
+                if not manual_room(cat, c.url, nid):
+                    continue
+                if not wait_for_capacity(cat):   # the wait above may have filled the quota
+                    break
+                try:
+                    consider(c, cat, nid)
+                except (AIFatal, RunStopped):
+                    raise
+                except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
+                    sm.errors.append(f"{c.url}: {e}")
+            if not wait_for_capacity(cat) or (not listed and skipped[0] == skipped_before):
+                break  # quota filled, or every listing has run out of novels
+
     fatal = False
     had = state.quota_status(run_id)
     event(f"{'continued' if resumed else 'started'}: "
@@ -1519,136 +1792,17 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                     and not _error_exhausted(state, r["id"])):
                 ctrl.request_download(r["id"])
         collect_batches()
-        for cat in order:
-            checkpoint()
-            ctrl.set_activity(f"Checking approved books for {cat}\u2026", category=cat)
-            # approved earlier but never downloaded: no new review
-            for r in state.all_novels("approved"):
-                checkpoint()
-                if (not r["file_path"] and not r["run_id"] and ours(r)
-                        and not state.get_stage(r["id"], "manual")
-                        and not _error_exhausted(state, r["id"])
-                        and cat in matching_categories(Candidate.from_row(r), cfg)):
-                    if not wait_for_capacity(cat):
-                        break
-                    if not manual_room(cat, r["url"], r["id"]):
-                        continue
-                    if not wait_for_capacity(cat):   # the wait above may have filled the quota
-                        break
-                    if not site_ready(cat, Candidate.from_row(r), r["id"]):
-                        continue
-                    if site_full(r):
-                        hold(r, cat)
-                    else:
-                        fetch(r["id"], cat)
-            if not wait_for_capacity(cat):
-                continue
-
-            def best(c: Candidate) -> float:
-                if c.rating is None or c.votes is None:
-                    return -1.0
-                return bayesian_rating(c.rating, c.votes, c.rating_scale,
-                                       means.get(c.site, cfg.filters.default_site_mean),
-                                       cfg.filters.vote_prior)
-
-            for page in range(1, pages + 1):
-                checkpoint()
-                # url -> (candidate, novel id if it is already stored); a freshly discovered
-                # copy replaces the stored one, which refreshes its metadata
-                found: dict[str, tuple[Candidate, int | None]] = {}
-                if page == 1:  # queued with `add`, discovered earlier but never reviewed, re-reviews
-                    for r in state.all_novels("candidate"):
-                        c = Candidate.from_row(r)
-                        if ours(r) and cat in matching_categories(c, cfg):
-                            found[c.url] = (c, r["id"])
-                listed, skipped_before = 0, skipped[0]
-                for host, site in cfg.sites.items():
-                    checkpoint()
-                    if not site.adapter or (only is not None and host_of(host) not in only):
-                        continue
-                    if not manual_room(cat, host) or host_of(host) in health.dead:
-                        continue
-                    looking, on_site = f"Looking for {cat} books on {host} (page {page})", 0
-                    ctrl.set_activity(looking + "\u2026", category=cat)
-                    try:
-                        extra = _accepted(discover_fn, {
-                            **({"free_only": True} if site.free_only else {}),
-                            **({"rate_limit": site.rate_limit} if site.rate_limit else {}),
-                            "memo": memos.setdefault(host, discovery.Memo())})
-                        new = discover_fn(host, site.adapter, cfg.categories[cat].genres, pages=1,
-                                          limit=limit, start_page=page, skip=skip, **extra)
-                        for c in new:
-                            checkpoint()
-                            listed += 1
-                            on_site += 1
-                            ctrl.set_activity(f"{looking}: {on_site} new so far, latest \u201c{c.title}\u201d")
-                            found[normalize_url(c.url)] = (c, None)
-                    except RunStopped:
-                        raise
-                    except Exception as e:  # noqa: BLE001 - one bad site must not stop the run
-                        sm.errors.append(f"discovery {host}: {e}")
-                        event(f"{host}: looking for {cat} books failed: {plain(e)}", logging.WARNING)
-                        continue
-                    if on_site:
-                        event(f"{host}: {on_site} new {cat} books found on page {page}")
-                    memo = memos[host]
-                    for failure in memo.failures:
-                        event(f"{host}: {failure}", logging.WARNING)
-                    memo.failures.clear()
-                    if memo.dead:
-                        site_changed(health.give_up(host_of(host), memo.dead))
-                if page == 1 and cfg.search.enabled and only is None:
-                    for kw in cfg.categories[cat].keywords:
-                        checkpoint()
-                        ctrl.set_activity(f"Searching {cat} for \u201c{kw}\u201d\u2026", category=cat)
-                        try:
-                            for c in search_fn(kw, index=index, limit=cfg.search.per_query_limit,
-                                               concurrency=cfg.search.sources_limit,
-                                               **({"language": cfg.language}
-                                                  if cfg.language != "en" else {})):
-                                checkpoint()
-                                found[normalize_url(c.url)] = (c, None)
-                        except RunStopped:
-                            raise
-                        except Exception as e:  # noqa: BLE001 - a failed search must not stop the run
-                            sm.errors.append(f"search {kw!r}: {e}")
-
-                for url, (c, nid) in list(found.items()):
-                    if host_of(c.url) in health.dead:   # else it could be picked over a copy that works
-                        if nid is not None:
-                            passed_over.setdefault(host_of(c.url), set()).add(nid)
-                        del found[url]
-                load = Counter(host_of(r["url"]) for r in state.novels_in_states(_TAKEN))
-                # a book that failed before comes first, else better rated ones fill the quota and it never gets its turn
-                failed_before = {r["url"] for r in state.all_novels("candidate") if state.get_stage(r["id"], "error")}
-                ordered = spread_copies(sorted(found.values(), key=lambda x: (normalize_url(x[0].url) in failed_before, best(x[0])),
-                                               reverse=True),
-                                        cfg, state.decided_pairs(), load)
-                if ru_manual_mode:
-                    ordered = interleave_russian(ordered, paid_hosts_set)
-                for c, nid in ordered:
-                    checkpoint()
-                    if not wait_for_capacity(cat):
-                        break
-                    if not manual_room(cat, c.url, nid):
-                        continue
-                    if not wait_for_capacity(cat):   # the wait above may have filled the quota
-                        break
-                    try:
-                        consider(c, cat, nid)
-                    except (AIFatal, RunStopped):
-                        raise
-                    except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-                        sm.errors.append(f"{c.url}: {e}")
-                if not wait_for_capacity(cat) or (not listed and skipped[0] == skipped_before):
-                    break  # quota filled, or every listing has run out of novels
         while True:
+            take_edits()
+            while todo:
+                work_through(todo.pop(0))
+                take_edits()
             drain_held()
             take_retries()
             drain_later()
-            harvest(wait=True)   # the last downloads: the run is not over until they are filed
+            harvest(wait=True, until_edit=True)   # the last downloads: the run is not over until they are filed
             take_retries()
-            if not later:        # ... and one that failed gets its second try
+            if not later and not ctrl.edited():   # ... and one that failed gets its second try
                 break
         settle_extras()
         checkpoint()
@@ -1684,4 +1838,6 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     log.info("run #%s finished:\n%s", run_id, sm.text())
     short = any(g < w for g, w in sm.quotas.values())
     state.finish_run(run_id, "failed" if fatal else "short" if short else "finished", sm.text())
+    if not fatal and not short and missing(state, run_id):   # you raised a number in the very last moment
+        state.finish_run(run_id, "short", sm.text())
     return sm

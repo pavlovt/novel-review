@@ -452,15 +452,20 @@ class State:
 
     def add_to_quota(self, run_id: int, category: str, n: int = 1) -> None:
         with self.db:
-            self.db.execute("UPDATE run_quotas SET got=got+? WHERE run_id=? AND category=?",
-                            (n, run_id, category))
+            self._count(run_id, category, n)
+
+    def _count(self, run_id: int, category: str, n: int) -> None:
+        """The numbers may have been lowered, or the category removed, while the book was on its
+        way: it still counts, so `wanted` is never below `got`."""
+        self.db.execute("INSERT INTO run_quotas (run_id, category, wanted, got) VALUES (?,?,?,?) "
+                        "ON CONFLICT (run_id, category) DO UPDATE SET got=got+excluded.got, "
+                        "wanted=MAX(wanted, got+excluded.got)", (run_id, category, n, n))
 
     def count_in_run(self, run_id: int, category: str) -> None:
         """One more book for a run that was put back into it: it fills a missing place, or else
         comes on top of the numbers. A run that was short of only this is finished."""
         with self.db:
-            self.db.execute("UPDATE run_quotas SET got=got+1, wanted=MAX(wanted, got+1) "
-                            "WHERE run_id=? AND category=?", (run_id, category))
+            self._count(run_id, category, 1)
             self.db.execute("UPDATE runs SET status='finished' WHERE id=? AND status='short' AND NOT EXISTS "
                             "(SELECT 1 FROM run_quotas WHERE run_id=? AND got<wanted)", (run_id, run_id))
 
@@ -469,6 +474,31 @@ class State:
         with self.db:
             self.db.execute("UPDATE run_quotas SET wanted=MAX(got, wanted+?) WHERE run_id=? AND category=?",
                             (n, run_id, category))
+
+    def edit_quotas(self, run_id: int, changes: dict[str, int], on_way: dict[str, int]) -> None:
+        """Set how many books a run wants of these categories; 0 takes the category out. `on_way`:
+        accepted books that are not counted yet. Raises ValueError, and changes nothing, when a
+        number is below what is already accepted or no category would be left."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")   # no book may be counted between the check and the change
+            now = self.quota_status(run_id)
+            for cat, n in changes.items():
+                got, way = now.get(cat, (0, 0))[0], on_way.get(cat, 0)
+                if n < got + way:
+                    books = f"{got + way} accepted book{'s' if got + way > 1 else ''}"
+                    if way:
+                        books += f" ({got} downloaded, {way} on the way)"
+                    raise ValueError(f"{cat} cannot be removed: it already has {books}" if n == 0
+                                     else f"{cat} already has {books}: enter {got + way} or more")
+            if not any({**{c: w for c, (_, w) in now.items()}, **changes}.values()):
+                raise ValueError("keep at least one category")
+            for cat, n in changes.items():
+                if n:
+                    self.db.execute("INSERT INTO run_quotas (run_id, category, wanted) VALUES (?,?,?) "
+                                    "ON CONFLICT (run_id, category) DO UPDATE SET wanted=excluded.wanted",
+                                    (run_id, cat, n))
+                else:
+                    self.db.execute("DELETE FROM run_quotas WHERE run_id=? AND category=?", (run_id, cat))
 
     def quota_status(self, run_id: int) -> dict[str, tuple[int, int]]:
         """category -> (got, wanted)."""

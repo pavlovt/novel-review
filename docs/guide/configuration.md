@@ -19,10 +19,10 @@ categories:
     genres: [Fantasy, Xianxia, Xuanhuan, Wuxia]
     keywords: []
     describe: "Fantasy setting: magic, cultivation, other worlds."
-  apocalypse:
-    genres: []                     # no site has this genre
-    keywords: [apocalypse, post-apocalyptic, doomsday, zombie]
-    describe: "Set during or after a civilisation-ending event."
+  sci-fi:
+    genres: [Sci-fi]
+    keywords: [space, cyberpunk, interstellar]
+    describe: "Science fiction."
 ```
 
 - `genres`: the site genres to browse and to match. With none, the sites' most popular list is browsed.
@@ -133,7 +133,6 @@ How many books per category a run gets when you give no quota: a scheduled run, 
 ```yaml
 default_quota:
   fantasy: 5
-  apocalypse: 3
   sci-fi: 3
 ```
 

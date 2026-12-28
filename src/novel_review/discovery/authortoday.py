@@ -28,6 +28,9 @@ GENRES = {
     "Бояръ-Аниме": "boyar-anime", "Боевая фантастика": "sf-action", "Русреал": "rusreal",
     "Социальная фантастика": "sf-social", "Героическое фэнтези": "heroic-fantasy",
     "Исторические приключения": "historical-adventure", "Эпическое фэнтези": "epic-fantasy",
+    "Постапокалипсис": "postapocalyptic",
+    "Городское фэнтези": "urban-fantasy",
+    "Темное фэнтези": "dark-fantasy",
 }
 _BY_CASE = {k.casefold(): v for k, v in GENRES.items()}
 SORTS = ("likes", "views", "recent", "trending", "comments", "length")

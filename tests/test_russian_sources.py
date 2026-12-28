@@ -352,3 +352,24 @@ def test_samlib_latin_author_lookup(tmp_path):
     found = samlib.find_authors("John Smith", tmp_path, get)
     assert found and found[0]["slug"] == "smith_j"
     assert seen.count("http://samlib.ru/s/") == 1
+
+
+def test_every_russian_genre_is_on_a_site_and_a_site_without_it_is_not_asked():
+    from novel_review import discovery
+    from novel_review.config import load_config
+
+    ru, en = load_config("config.ru.yaml"), load_config("config.yaml")
+    assert not set(ru.categories) & set(en.categories)
+    known = set().union(*(x.genres for x in discovery.LAYOUTS.values() if x.genres))
+    assert [g for c in ru.categories.values() for g in c.genres if g.casefold() not in known] == []
+
+    asked = []
+
+    class Scraper:
+        def get_soup(self, url):
+            asked.append(url)
+            return "<html></html>"
+
+    memo = discovery.Memo()
+    list(discovery.discover("author.today", "authortoday", ["Мистика", "Юмор"], scraper=Scraper(), memo=memo))
+    assert len(asked) == 1 and "/humor/" in asked[0] and memo.failures == []

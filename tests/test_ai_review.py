@@ -117,7 +117,7 @@ def test_pipeline_approves_and_stores_scores(tmp_path):
 
 
 def test_pipeline_stage1_reject_spends_no_ai_and_no_download(tmp_path):
-    _, _, out, client, calls = run(tmp_path, {}, genres=["Harem"])
+    _, _, out, client, calls = run(tmp_path, {}, genres=["Cooking"])
     assert out == "rejected" and not client.calls and not calls
 
 
@@ -270,5 +270,5 @@ def test_the_sample_chapters_are_kept_even_when_the_book_is_rejected(tmp_path):
 
 
 def test_a_book_rejected_before_any_download_has_no_samples(tmp_path):
-    s, nid, out, _, _ = run(tmp_path, {}, genres=["Harem"])
+    s, nid, out, _, _ = run(tmp_path, {}, genres=["Cooking"])
     assert out == "rejected" and s.samples(nid) == []

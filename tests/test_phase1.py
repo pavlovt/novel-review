@@ -49,7 +49,10 @@ def cand(**kw):
 
 # config ---------------------------------------------------------------
 def test_sample_config_loads(cfg):
-    assert list(cfg.categories)[:3] == ["apocalypse", "fantasy", "sci-fi"]
+    assert list(cfg.categories)[:3] == ["fantasy", "sci-fi", "action"]
+    assert {"adult", "ecchi", "gender-bender", "harem", "hentai", "shoujo-ai", "smut", "yuri"} <= set(cfg.categories)
+    assert "apocalypse" not in cfg.categories       # no English site has that genre
+    assert "Lolicon" in _raw()["exclude"]["genres"]
     assert {"romance", "horror", "xianxia", "martial-arts"} <= set(cfg.categories)
     assert cfg.sites["novelfull.com"].preferred == 1
     assert cfg.sites["readnovelfull.com"].adapter == "readnovelfull"
@@ -119,7 +122,7 @@ def test_stage1_passes_good(cfg):
 
 
 @pytest.mark.parametrize("kw,needle", [
-    ({"genres": ["Adult"], "synopsis": "x"}, "no category"),
+    ({"genres": ["Cooking"], "synopsis": "x"}, "no category"),
     ({"genres": ["Fantasy", "Harem"]}, "excluded genre"),
     ({"chapters": 10}, "chapters"),
     ({"status": "hiatus"}, "status"),
@@ -138,8 +141,8 @@ def test_stage1_unknown_values_pass(cfg):
 
 
 def test_stage1_category_by_keyword_whole_word(cfg):
-    c = cand(genres=[], synopsis="After the doomsday, he survives.")
-    assert stage1(c, cfg, now=NOW).categories == ["apocalypse"]
+    c = cand(genres=[], synopsis="An interstellar war begins.")
+    assert stage1(c, cfg, now=NOW).categories == ["sci-fi"]
     assert not stage1(cand(genres=[], synopsis="A workspace drama."), cfg, now=NOW).passed
 
 
@@ -225,10 +228,10 @@ def test_pick_preferred(cfg):
 
 def test_uncovered_labels_lists_what_no_category_or_exclude_covers(cfg):
     a = cand(genres=["Fantasy", "Harem", "Wuxia"], tags=["Dungeons", "Cheat Systems"], url="https://a.com/1")
-    b = cand(genres=["Fantasy", "Adult", ""], tags=["cheat systems"], url="https://b.com/2")
+    b = cand(genres=["Fantasy", "Cooking", ""], tags=["cheat systems"], url="https://b.com/2")
     got = uncovered_labels([a, b], cfg)
     assert [(e["kind"], e["label"], e["novels"]) for e in got] == [
-        ("tag", "Cheat Systems", 2), ("genre", "Adult", 1), ("tag", "Dungeons", 1)]
+        ("tag", "Cheat Systems", 2), ("genre", "Cooking", 1), ("tag", "Dungeons", 1)]
     assert got[0]["sites"] == {"a.com", "b.com"}
 
 
@@ -255,11 +258,11 @@ def test_labels_add_makes_categories_of_new_genres_and_tags(tmp_path):
     db = tmp_path / "s.db"
     with State(db) as st:
         st.add_novel(url="https://a.com/1", site="a.com", title="One", author="A",
-                     genres=["Fantasy", "Adult", "Steampunk"], tags=["Dungeons", "Gore"])
+                     genres=["Fantasy", "Erotica", "Steampunk"], tags=["Dungeons", "Gore"])
     assert cli.main(["--config", str(tmp_path / "c.yaml"), "--db", str(db), "labels", "--add"]) == 0
     cats = load_config(tmp_path / "c.yaml").categories
     assert {"steampunk", "dungeons"} <= set(cats)
-    assert "adult" not in cats and "gore" not in cats                      # explicit labels stay out
+    assert "erotica" not in cats and "gore" not in cats                      # explicit labels stay out
 
 
 def test_pick_balanced_takes_the_site_with_fewer_books(cfg):

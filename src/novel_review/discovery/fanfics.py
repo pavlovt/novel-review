@@ -39,6 +39,7 @@ GENRES = {
     "Приключения": "1",
     "Экшен": "15",
     "Мистика": "34",
+    "Юмор": "4",
 }
 _BY_CASE = {k.casefold(): v for k, v in GENRES.items()}
 

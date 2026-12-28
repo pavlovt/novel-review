@@ -35,6 +35,7 @@ _LOG_START = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
 FAILED_SHOWN = 30   # failed books named on the dashboard
 MIN_POLL_SECONDS = 1.0
 MAX_POLL_SECONDS = 60.0
+MOST_BOOKS = 9999   # per category, when you change a run
 
 
 # The fixed pipeline, in order (PLAN §3): (stage key in stage_results, label).
@@ -157,7 +158,7 @@ def _batch_args(form: dict) -> tuple:
 
 
 def _int(text: str) -> int | None:
-    return int(text) if text.isdigit() else None
+    return int(text) if text.isascii() and text.isdigit() else None
 
 
 def _back(path: str, msg: str = "", err: str = "") -> RedirectResponse:
@@ -355,6 +356,13 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         c, _ = run_config(st, r["id"])
         return c is not None and not runner.run_active(c, runner.lock_file(c))
 
+    def is_idle(st, r: dict) -> bool:
+        """Paused, and nothing works on it: the app was closed."""
+        if r["status"] != "paused" or runner.get_control(r["id"]) is not None:
+            return False
+        c, _ = run_config(st, r["id"])
+        return c is None or not runner.run_active(c, runner.lock_file(c))
+
     def dashboard_ctx() -> dict:
         with State(db_path) as st:
             ids = [r[0] for r in st.db.execute("SELECT id FROM runs ORDER BY id DESC LIMIT 10")]
@@ -393,6 +401,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                     "control": ctrl,
                     "controllable": ctrl is not None,
                     "left": ctrl is None and can_continue(st, r),   # paused, and nothing runs it now
+                    "idle": is_idle(st, r),
                     "sites": (ctrl or {}).get("sites") or st.run_sites(r["id"]),
                     "retryable": retryable(r["id"], lang),
                     "batch": st.get_batch(r.get("batch_id")),
@@ -577,6 +586,55 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return _back("/dashboard", msg=f"run #{run_id} continues: "
                      + ", ".join(f"{n} more {cat}" for cat, n in left.items()))
 
+    @app.get("/run/{run_id}/edit")
+    def run_edit_form(request: Request, run_id: int):
+        with State(db_path) as st:
+            r = st.get_run(run_id)
+            if r is None:
+                return _back("/dashboard", err=f"run #{run_id} not found")
+            if r["status"] == "finished":
+                return _back("/dashboard", err=f"run #{run_id} is finished: it has all its books")
+            c, path = run_config(st, run_id)
+            if c is None:
+                return _back("/dashboard", err=f"run #{run_id} cannot be changed: {path.name} cannot be loaded")
+            way, quotas = runner.on_the_way(st, c, run_id), st.quota_status(run_id)
+            lang = runner_language(st, run_id, [c])
+        cats = [{"name": k, "got": got, "wanted": wanted, "way": way.get(k, 0), "accepted": got + way.get(k, 0)}
+                for k in dict.fromkeys([*quotas, *c.categories]) for got, wanted in [quotas.get(k, (0, 0))]]
+        return page(request, "run_edit.html", {
+            "run": r, "label": {"en": "English", "ru": "Russian"}[lang], "most": MOST_BOOKS,
+            "going": runner.get_control(run_id) is not None,
+            "chosen": [x for x in cats if x["name"] in quotas],
+            "others": [x for x in cats if x["name"] not in quotas]})
+
+    @app.post("/run/{run_id}/edit")
+    async def run_edit(request: Request, run_id: int):
+        """Change the numbers of an unfinished run, add categories to it or take some out."""
+        form = _form(await request.body())
+        back = f"/run/{run_id}/edit"
+        changes: dict[str, int] = {}
+        for key in form:
+            if not key.startswith("n_") and not key.startswith("was_"):
+                continue
+            cat = key.split("_", 1)[1]
+            text = _one(form, f"n_{cat}") or "0"
+            n = _int(text)
+            if n is None or n > MOST_BOOKS:
+                return _back(back, err=f"enter a whole number from 0 to {MOST_BOOKS} for {cat}")
+            if text != _one(form, f"was_{cat}"):   # only what you changed: the run may have moved on meanwhile
+                changes[cat] = n
+        with State(db_path) as st:
+            if st.get_run(run_id) is None:
+                return _back("/dashboard", err=f"run #{run_id} not found")
+            c, path = run_config(st, run_id)
+            if c is None:
+                return _back("/dashboard", err=f"run #{run_id} cannot be changed: {path.name} cannot be loaded")
+            try:
+                text = runner.edit_run(st, c, run_id, changes)
+            except ValueError as e:
+                return _back(back, err=str(e))
+        return _back("/dashboard", msg=f"run #{run_id} changed: {text}" if text else f"run #{run_id}: nothing was changed")
+
     @app.post("/run/{run_id}/retry-failed")
     def retry_failed(run_id: int):
         """Put the failed books back into a run, on top of its numbers, whether it is going or over."""
@@ -609,6 +667,9 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                 return _back("/dashboard", err=f"run #{run_id} not found")
             if r["finished"] is not None or r["status"] not in ACTIVE_RUN_STATUSES:
                 return _back("/dashboard", err=f"run #{run_id} is not active")
+            if is_idle(st, r) and not runner.missing(st, run_id):
+                st.finish_run(run_id, "finished", "it had all its books")
+                return _back("/dashboard", msg=f"run #{run_id} is finished: it has all its books")
             if runner.get_control(run_id) is None and can_continue(st, r):
                 st.finish_run(run_id, "stopped", "stopped while it was paused")
                 return _back("/dashboard", msg=f"stopped run #{run_id}")

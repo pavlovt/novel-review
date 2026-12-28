@@ -1,8 +1,4 @@
 categories:
-  apocalypse:
-    genres: []                                   # no such genre on any site
-    keywords: [apocalypse, post-apocalyptic, doomsday, zombie, end of the world, cataclysm]
-    describe: "Set during or after a civilisation-ending event."   # used by the AI
   fantasy:
     genres: [Fantasy, Xianxia, Xuanhuan, Wuxia]
     keywords: []
@@ -14,6 +10,9 @@ categories:
   action:
     genres: [Action]
     describe: "Fast-moving plots built around fights, danger and conflict."
+  adult:
+    genres: [Adult]
+    describe: "Written for adults, with explicit scenes."
   adventure:
     genres: [Adventure]
     describe: "Journeys, exploration and quests."
@@ -26,6 +25,9 @@ categories:
   eastern:
     genres: [Eastern]
     describe: "Eastern settings and traditions (China, Korea, Japan)."
+  ecchi:
+    genres: [Ecchi]
+    describe: "Suggestive humour and fan service."
   fan-fiction:
     genres: [Fan-fic, Fan-fiction, Fanfiction]
     describe: "Fan fiction set in an existing franchise."
@@ -35,6 +37,12 @@ categories:
   gender-bender:
     genres: [Gender Bender]
     describe: "A character's gender changes or is disguised."
+  harem:
+    genres: [Harem]
+    describe: "One lead with several romantic partners."
+  hentai:
+    genres: [Hentai]
+    describe: "Explicit erotic stories."
   historical:
     genres: [Historical, History]
     describe: "Set in a real or realistic past."
@@ -83,12 +91,18 @@ categories:
   shoujo:
     genres: [Shoujo]
     describe: "Aimed at teenage girls."
+  shoujo-ai:
+    genres: [Shoujo Ai]
+    describe: "Romance between women, without explicit scenes."
   shounen:
     genres: [Shounen]
     describe: "Aimed at teenage boys."
   slice-of-life:
     genres: [Slice of Life]
     describe: "Quiet, everyday stories."
+  smut:
+    genres: [Smut]
+    describe: "Romance with explicit scenes."
   sports:
     genres: [Sports]
     describe: "Competition and athletes."
@@ -116,9 +130,12 @@ categories:
   xuanhuan:
     genres: [Xuanhuan]
     describe: "Chinese fantasy with mixed magic systems."
+  yuri:
+    genres: [Yuri]
+    describe: "Romance between women."
 
 exclude:
-  genres: [Yaoi, Shounen Ai]                     # stage 1, free (harem, smut and mature books are fine)
+  genres: [Yaoi, Shounen Ai, Lolicon]                     # stage 1, free (harem, smut and mature books are fine)
   authors: []
   urls: []
   title_regex: []
@@ -160,7 +177,6 @@ sites:
 
 default_quota:                                   # used by scheduled runs; the UI/CLI can override
   fantasy: 5
-  apocalypse: 3
   sci-fi: 3
 
 dedup:

@@ -55,7 +55,7 @@ def test_search_candidates_use_index_and_info():
 
 
 def test_run_searches_keywords_only_when_enabled(world):
-    world.cfg.categories["apocalypse"].keywords = ["zombie"]
+    world.cfg.categories["sci-fi"].keywords = ["zombie"]
     world.cfg.sites = {}
     found = cand("Zombie Dawn", "x", rating=None, host="novelbuddy.com")
     found.rating = found.votes = None
@@ -65,11 +65,11 @@ def test_run_searches_keywords_only_when_enabled(world):
         calls.append((kw, limit, concurrency))
         return [found]
 
-    world.run({"apocalypse": 1}, FakeReviewer(), search_fn=search)
+    world.run({"sci-fi": 1}, FakeReviewer(), search_fn=search)
     assert calls == []
     world.cfg.search.enabled = True
     world.cfg.search.per_query_limit = 4
-    summary = world.run({"apocalypse": 1}, FakeReviewer(), search_fn=search)
+    summary = world.run({"sci-fi": 1}, FakeReviewer(), search_fn=search)
     assert calls == [("zombie", 4, 15)]
     assert summary.downloaded == ["Zombie Dawn"]
 
@@ -159,14 +159,14 @@ def test_run_uses_the_default_index_when_config_has_none(world, tmp_path, monkey
     idx = tmp_path / "_index.json"
     idx.write_text(json.dumps([{"base_urls": ["https://only-here.example/"]}]), encoding="utf-8")
     monkeypatch.setattr(runner, "default_index_path", lambda: idx)
-    world.cfg.categories["apocalypse"].keywords = ["zombie"]
+    world.cfg.categories["sci-fi"].keywords = ["zombie"]
     world.cfg.sites = {}
     world.cfg.search.enabled = True
     seen = []
-    summary = world.run({"apocalypse": 1}, FakeReviewer(),
+    summary = world.run({"sci-fi": 1}, FakeReviewer(),
                         search_fn=lambda kw, index=None, **k: seen.append(index) or [])
     assert seen[0].can_download("https://only-here.example/n/1") and not summary.errors
     monkeypatch.setattr(runner, "default_index_path", lambda: None)
-    summary = world.run({"apocalypse": 1}, FakeReviewer(),
+    summary = world.run({"sci-fi": 1}, FakeReviewer(),
                         search_fn=lambda kw, index=None, **k: [])
     assert any("lncrawl_index" in e for e in summary.errors)

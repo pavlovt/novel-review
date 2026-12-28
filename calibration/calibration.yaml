@@ -11,7 +11,7 @@ novels:
   - {url: "https://novelfull.com/the-divine-urban-physician.html", verdict: good, category: fantasy, note: "The Divine Urban Physician - novelfull 8.8/10, 1479 votes"}
   - {url: "https://novelfull.com/martial-dao-i-can-enhance-my-talents.html", verdict: good, category: fantasy, note: "Martial Dao: I Can Enhance My Talents - novelfull 8.7/10, 646 votes"}
   - {url: "https://novelfull.com/reborn-in-the-eighties-as-a-housewife-with-a-space.html", verdict: good, category: fantasy, note: "Reborn in the Eighties as a Housewife with a Space - novelfull 8.7/10, 673 votes"}
-  - {url: "https://novelfull.com/after-i-fully-prepared-for-the-apocalypse-the-ungrateful-cried-with-regret.html", verdict: good, category: apocalypse, note: "After I Fully Prepared for the Apocalypse, the Ungrateful Cried with Regret - novelfull 8.7/10, 641 votes"}
+  - {url: "https://novelfull.com/after-i-fully-prepared-for-the-apocalypse-the-ungrateful-cried-with-regret.html", verdict: good, category: sci-fi, note: "After I Fully Prepared for the Apocalypse, the Ungrateful Cried with Regret - novelfull 8.7/10, 641 votes"}
   - {url: "https://novelfull.com/quick-transmigration-cannon-fodders-record-of-counterattacks.html", verdict: good, category: fantasy, note: "Quick Transmigration Cannon Fodder’s Record of Counterattacks - novelfull 8.7/10, 1748 votes"}
   - {url: "https://novelfull.com/the-mech-touch.html", verdict: good, category: sci-fi, note: "The Mech Touch - novelfull 8.7/10, 15306 votes"}
   - {url: "https://novelfull.com/super-insane-doctor-of-the-goddess.html", verdict: good, category: fantasy, note: "Super Insane Doctor of the Goddess - novelfull 8.6/10, 1343 votes"}
@@ -26,7 +26,7 @@ novels:
   - {url: "https://freewebnovel.com/novel/counterfeit-hero", verdict: bad, category: sci-fi, note: "Counterfeit Hero - freewebnovel 2.7/5, 7 votes (weak signal: few votes)"}
   - {url: "https://freewebnovel.com/novel/abyss-summoner", verdict: bad, category: sci-fi, note: "Abyss Summoner - freewebnovel 2.8/5, 12 votes (weak signal: few votes)"}
   - {url: "https://freewebnovel.com/novel/rotting-land-survive", verdict: bad, category: sci-fi, note: "Rotting Land: Survive - freewebnovel 3.0/5, 6 votes (weak signal: few votes)"}
-  - {url: "https://freewebnovel.com/novel/the-world-ends-in-27-days", verdict: bad, category: apocalypse, note: "The World Ends In 27 Days - freewebnovel 3.3/5, 8 votes (weak signal: few votes)"}
+  - {url: "https://freewebnovel.com/novel/the-world-ends-in-27-days", verdict: bad, category: sci-fi, note: "The World Ends In 27 Days - freewebnovel 3.3/5, 8 votes (weak signal: few votes)"}
   - {url: "https://freewebnovel.com/novel/prodigiously-amazing-weaponsmith", verdict: good, category: fantasy, note: "Prodigiously Amazing Weaponsmith - site rating 9.2/10, 833 votes (from starter.yaml)"}
   - {url: "https://novelfull.com/release-that-witch.html", verdict: good, category: fantasy, note: "Release that Witch - site rating 8.8/10, 19659 votes (from starter.yaml)"}
   - {url: "https://novelfull.com/the-legendary-mechanic.html", verdict: good, category: sci-fi, note: "The Legendary Mechanic - site rating 8.8/10, 18663 votes (from starter.yaml)"}
