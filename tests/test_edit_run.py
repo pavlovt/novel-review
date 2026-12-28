@@ -177,14 +177,14 @@ def test_the_page_changes_a_paused_run(web):
     page = client.get(f"/run/{rid}/edit").text
     assert 'name="n_harem"' in page and "humour-ru" not in page and 'min="2"' in page
     url = f"/run/{rid}/edit"
-    assert "enter 2 or more" in client.post(url, data={"n_fantasy": "1", "was_fantasy": "3"}).text
+    assert "enter 2 or more" in client.post(url, data={"cat": "fantasy", "n_fantasy": "1", "was_fantasy": "3"}).text
     assert "cannot be removed" in client.post(url, data={"n_fantasy": "", "was_fantasy": "3"}).text
-    assert "whole number" in client.post(url, data={"n_fantasy": "\u00b2", "was_fantasy": "3"}).text
-    assert "nothing was changed" in client.post(url, data={"n_fantasy": "3", "was_fantasy": "3"}).text
-    r = client.post(url, data={"n_fantasy": "5", "was_fantasy": "3", "n_harem": "4", "was_harem": "0"})
+    assert "whole number" in client.post(url, data={"cat": "fantasy", "n_fantasy": "\u00b2", "was_fantasy": "3"}).text
+    assert "nothing was changed" in client.post(url, data={"cat": "fantasy", "n_fantasy": "3", "was_fantasy": "3"}).text
+    r = client.post(url, data={"cat": "fantasy", "n_fantasy": "5", "was_fantasy": "3", "n_harem": "4", "was_harem": "out"})
     assert "fantasy 3 to 5, harem added (4)" in r.text
     # an old page: only what you changed on it is applied
-    client.post(url, data={"n_fantasy": "3", "was_fantasy": "3", "n_harem": "", "was_harem": "4"})
+    client.post(url, data={"cat": "fantasy", "n_fantasy": "3", "was_fantasy": "3", "n_harem": "4", "was_harem": "4"})
     with State(db) as st:
         assert st.quota_status(rid) == {"fantasy": (2, 5)}
 
@@ -196,7 +196,7 @@ def test_the_page_offers_a_russian_run_its_own_categories(web):
         st.finish_run(rid, "stopped", "x")
     page = client.get(f"/run/{rid}/edit").text
     assert "humour-ru" in page and 'name="n_harem"' not in page
-    assert "not a category" in client.post(f"/run/{rid}/edit", data={"n_harem": "2", "was_harem": "0"}).text
+    assert "not a category" in client.post(f"/run/{rid}/edit", data={"n_harem": "2", "was_harem": "out"}).text
 
 
 def test_a_paused_run_with_all_its_books_can_be_closed(web):
@@ -213,7 +213,7 @@ def test_a_finished_or_uncontrolled_run_is_refused(web):
     client, db, rid = web
     with State(db) as st:
         st.set_run_status(rid, "running")
-    data = {"n_fantasy": "9", "was_fantasy": "3"}
+    data = {"cat": "fantasy", "n_fantasy": "9", "was_fantasy": "3"}
     assert "not controlled" in client.post(f"/run/{rid}/edit", data=data).text
     with State(db) as st:
         st.finish_run(rid, "finished")

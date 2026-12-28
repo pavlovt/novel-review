@@ -113,7 +113,7 @@ def configs_by_language(config_path) -> dict:
 
 def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: list[str],
                         batch_name: str = "", batch_id: int | None = None,
-                        resume_id: int | None = None, retry: list[int] | None = None) -> None:
+                        resume_id: int | None = None, retry: list[int] | None = None, shared=()) -> None:
     """Start a run in a background thread (a batch of its own, named `batch_name` if you gave a
     name, or the existing batch `batch_id`; or the earlier run `resume_id`, continued). runner/anthropic are imported lazily."""
     import anthropic
@@ -130,7 +130,7 @@ def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: lis
         try:
             with State(db_path) as st:
                 runner.run(st, cfg, quotas, reviewer, sites=sites or None,
-                           batch_name=batch_name, batch_id=batch_id, resume_id=resume_id, retry=retry)
+                           batch_name=batch_name, batch_id=batch_id, resume_id=resume_id, retry=retry, shared=shared)
         except Exception:
             log.exception("background run failed")
 
@@ -519,26 +519,39 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             lang_label = "English"
             empty_err = "tick at least one category"
             msg_prefix = "run started: "
-        quotas = {}
+        total_text = _one(form, "total")
+        total = _int(total_text)
+        if total_text and (not total or total > MOST_BOOKS):
+            return _back_run(lang, f"enter a whole number from 1 to {MOST_BOOKS} as the total")
+        quotas, shared = {}, []
         for cat in dict.fromkeys(form.get("cat", [])):
             if cat not in c.categories:
                 return _back_run(lang, f"category '{cat}' does not belong to {lang_label}")
-            n = _int(_one(form, f"n_{cat}"))
+            text = _one(form, f"n_{cat}")
+            if total and not text:
+                shared.append(cat)
+                continue
+            n = _int(text)
             if not n:
-                return _back_run(lang, f"enter a whole number above 0 for {cat}")
+                return _back_run(lang, f"enter a whole number above 0 for {cat}" + ("" if total else ", or a total"))
             quotas[cat] = n
-        if not quotas:
+        if not quotas and not shared:
             return _back_run(lang, empty_err)
+        if total:
+            try:
+                quotas = runner.share_out(total, quotas, dict.fromkeys(shared, 0))
+            except ValueError as e:
+                return _back_run(lang, str(e))
         sites = list(dict.fromkeys(form.get("site", [])))
         if c.sites:
             for site in sites:
                 if site not in c.sites:
                     return _back_run(lang, f"site '{site}' does not belong to {lang_label}")
         try:
-            run_starter(db_path, target_cfg, quotas, sites, *_batch_args(form))
+            run_starter(db_path, target_cfg, quotas, sites, *_batch_args(form), **({"shared": shared} if shared else {}))
         except Exception as e:  # noqa: BLE001 - shown to the user
             return _back_run(lang, f"could not start the run: {e}")
-        return _back("/dashboard", msg=msg_prefix + ", ".join(f"{cat} {n}" for cat, n in quotas.items()))
+        return _back("/dashboard", msg=msg_prefix + (f"{total} in all: " if shared else "") + ", ".join(f"{cat} {n}" for cat, n in quotas.items()))
 
     @app.post("/run/ru")
     async def run_start_ru(request: Request):
@@ -598,11 +611,13 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             if c is None:
                 return _back("/dashboard", err=f"run #{run_id} cannot be changed: {path.name} cannot be loaded")
             way, quotas = runner.on_the_way(st, c, run_id), st.quota_status(run_id)
-            lang = runner_language(st, run_id, [c])
-        cats = [{"name": k, "got": got, "wanted": wanted, "way": way.get(k, 0), "accepted": got + way.get(k, 0)}
+            lang, shared = runner_language(st, run_id, [c]), st.shared_categories(run_id)
+        cats = [{"name": k, "got": got, "wanted": wanted, "way": way.get(k, 0), "accepted": got + way.get(k, 0),
+                 "shared": k in shared, "in": k in quotas}
                 for k in dict.fromkeys([*quotas, *c.categories]) for got, wanted in [quotas.get(k, (0, 0))]]
         return page(request, "run_edit.html", {
             "run": r, "label": {"en": "English", "ru": "Russian"}[lang], "most": MOST_BOOKS,
+            "total": sum(w for _, w in quotas.values()) if shared else "",
             "going": runner.get_control(run_id) is not None,
             "chosen": [x for x in cats if x["name"] in quotas],
             "others": [x for x in cats if x["name"] not in quotas]})
@@ -612,17 +627,30 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         """Change the numbers of an unfinished run, add categories to it or take some out."""
         form = _form(await request.body())
         back = f"/run/{run_id}/edit"
-        changes: dict[str, int] = {}
+        changes: dict[str, int | None] = {}
+        total_text, ticked = _one(form, "total"), form.get("cat", [])
+        total = _int(total_text)
+        if total_text and (not total or total > MOST_BOOKS):
+            return _back(back, err=f"enter a whole number from 1 to {MOST_BOOKS} as the total")
         for key in form:
-            if not key.startswith("n_") and not key.startswith("was_"):
+            if not key.startswith("was_"):
                 continue
-            cat = key.split("_", 1)[1]
-            text = _one(form, f"n_{cat}") or "0"
-            n = _int(text)
-            if n is None or n > MOST_BOOKS:
+            cat, was = key[4:], _one(form, key)       # "out", "share" or its number when the page was opened
+            text = _one(form, f"n_{cat}")
+            if text and (_int(text) is None or _int(text) > MOST_BOOKS):
                 return _back(back, err=f"enter a whole number from 0 to {MOST_BOOKS} for {cat}")
-            if text != _one(form, f"was_{cat}"):   # only what you changed: the run may have moved on meanwhile
-                changes[cat] = n
+            # a number is enough to add a category; without the tick one of the run is taken out
+            if text and (cat in ticked or was == "out"):
+                now = text
+            else:
+                now = "share" if cat in ticked else "out"
+            now = "out" if now.isdigit() and not int(now) else now
+            if now == "share" and not total:
+                return _back(back, err=f"enter a number for {cat}, or a total for the run")
+            if now != was:   # only what you changed: the run may have moved on meanwhile
+                changes[cat] = {"share": None, "out": 0}.get(now, _int(now))
+        if total_text == _one(form, "was_total"):
+            total = None
         with State(db_path) as st:
             if st.get_run(run_id) is None:
                 return _back("/dashboard", err=f"run #{run_id} not found")
@@ -630,7 +658,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             if c is None:
                 return _back("/dashboard", err=f"run #{run_id} cannot be changed: {path.name} cannot be loaded")
             try:
-                text = runner.edit_run(st, c, run_id, changes)
+                text = runner.edit_run(st, c, run_id, changes, total)
             except ValueError as e:
                 return _back(back, err=str(e))
         return _back("/dashboard", msg=f"run #{run_id} changed: {text}" if text else f"run #{run_id}: nothing was changed")

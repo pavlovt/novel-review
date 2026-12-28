@@ -201,18 +201,30 @@ def cmd_run(args, cfg) -> int:
         print("download.library_dir is not set in config.yaml")
         return 2
     quotas = dict(cfg.default_quota)
+    shared: list[str] = []
     if args.want:
         quotas = {}
         for w in args.want:
-            cat, _, n = w.partition("=")
+            cat, eq, n = w.partition("=")
+            if args.total and not eq:
+                shared.append(cat)
+                continue
             if not n.isdigit():
-                print(f"--want expects category=number, got {w!r}")
+                print(f"--want expects category=number, or just a category together with --total, got {w!r}")
                 return 2
             quotas[cat] = int(n)
+    elif args.total:
+        quotas, shared = {}, list(cfg.default_quota)
+    if args.total is not None:
+        try:
+            quotas = runner.share_out(args.total, quotas, dict.fromkeys(shared, 0))
+        except ValueError as e:
+            print(e)
+            return 2
     with State(args.db) as state:
         try:
             summary = runner.run(state, cfg, quotas, _reviewer(state, cfg),
-                                sites=args.site or None, batch_name=args.name or "")
+                                sites=args.site or None, batch_name=args.name or "", shared=shared)
         except (runner.RunLocked, ValueError) as e:
             print(e)
             return 2
@@ -364,6 +376,8 @@ def main(argv: list[str] | None = None) -> int:
     ru = sub.add_parser("run", help="fill category quotas: review, then download (needs ANTHROPIC_API_KEY)")
     ru.add_argument("--want", action="append", metavar="CATEGORY=N",
                     help="quota per category (repeatable); default: default_quota from config")
+    ru.add_argument("--total", type=int, metavar="N",
+                    help="books in all: categories given to --want without a number share what the others leave")
     ru.add_argument("--site", action="append", metavar="HOST",
                     help="only discover on this host (repeatable); also skips keyword search")
     ru.add_argument("--name", help="name for this batch (default: the date and the categories)")

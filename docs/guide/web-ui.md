@@ -29,7 +29,7 @@ What is going on now, updated live while a run is `running` or `paused`.
     or `Not downloaded`);
   - **Sites with problems** (a site the run leaves alone, and why) and **What happened last**, the latest events.
 - **Change categories** opens a page where you change how many books an unfinished run looks for, add categories of its
-  language or take some out (0). A run that is going takes the change up by itself; a stopped or paused one uses it when you
+  language or take some out (remove the tick), or set a total that the categories without a number share. A run that is going takes the change up by itself; a stopped or paused one uses it when you
   continue it. A number cannot be lower than the books already accepted, counting those still being downloaded, so
   a category with accepted books cannot be taken out. When nothing is left to find, the run becomes finished. A finished run
   cannot be changed.
@@ -63,8 +63,16 @@ to the database.
 ## New run
 
 Choose a **Language** (`English` or `Russian`; changing it clears selected categories and updates available sites),
-pick one or more categories from the searchable multi-select dropdown, and set the quota for each (defaults come
-from `default_quota`). Tick sites to use only those; none ticked means all sites of that language. A batch name is
+pick one or more categories from the searchable multi-select dropdown, and say how many books you want:
+
+- **A number for each category** (the defaults come from `default_quota`). Without a total, every category needs one.
+- **A total number of books.** The categories you leave empty share it as equally as possible; the form shows the shares
+  while you type. A category that runs out of books passes the missing ones on to the others, so the end result may be
+  less equal, but reaches the total.
+- **Both**: a category you give a number keeps it, and the empty ones share what is left. No number can be higher than
+  the total, and if every category has a number, they must add up to it.
+
+Tick sites to use only those; none ticked means all sites of that language. A batch name is
 optional: without one the batch is named after the date and the categories. **Start run** starts it and opens the
 dashboard.
 

@@ -40,6 +40,9 @@
 
   {% if snap.quotas %}
   <div class="run-quotas-live">
+    {% if snap.quotas|length > 1 %}
+    <div class="run-quota-live-row"><span><strong>All categories:</strong> {{ snap.quotas.values() | sum(attribute=0) }} / {{ snap.quotas.values() | sum(attribute=1) }}</span></div>
+    {% endif %}
     {% for cat, q in snap.quotas.items() %}
     <div class="run-quota-live-row">
       <span><strong>{{ cat }}:</strong> {{ q[0] }} / {{ q[1] }}</span>

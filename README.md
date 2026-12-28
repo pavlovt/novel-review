@@ -6,7 +6,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.36.0). All build phases from the plan are coded and tested
+**Status:** early development (0.37.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -38,6 +38,7 @@ to change).
 | Command | What it does |
 | --- | --- |
 | `novel-review run --want fantasy=3 --want sci-fi=2 [--name "Winter picks"]` | Fills the quotas: discovers, filters, reviews with AI, downloads the ones that pass into the inbox, in a batch of its own (the optional name is the batch's name). Without `--want` it uses `default_quota` from the config. |
+| `novel-review run --total 20 --want fantasy=8 --want sci-fi --want comedy` | 20 books in all: 8 fantasy, and the categories without a number share the rest; one that runs out passes its missing books on. |
 | `novel-review migrate-library [--apply]` | Moves a library made before 0.19 (one shared `_inbox`, `_read`, `_discarded` and shelf folders) into the folder per language. Without `--apply` it only lists what it would move. |
 | `novel-review serve` | Starts the web UI at http://127.0.0.1:8000. |
 | `novel-review serve --exit-with-parent` | Same as `serve`, but stops when its standard input closes. The desktop app uses this. |

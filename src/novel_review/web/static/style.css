@@ -77,6 +77,11 @@ summary.batch-summary:hover .batch-title { text-decoration: underline; }
 .run-quota-row { display: contents; }
 .run-quota-row .run-quota-label { min-width: 8rem; margin: 0; overflow-wrap: anywhere; }
 .run-quota-row .run-quota-input { width: 100%; margin: 0; }
+.run-total { display: flex; align-items: center; gap: .75rem; margin: 0 0 .25rem; }
+.run-total label { margin: 0; }
+.run-total input[type=number] { width: 7rem; margin: 0; }
+.run-share { margin: .5rem 0 0; }
+.run-share:empty { display: none; }
 .run-quota-row .run-quota-remove { width: auto; margin: 0; padding: .2rem .55rem; line-height: 1.2; }
 .run-sites { display: flex; flex-direction: column; gap: .25rem; }
 .run-sites label { margin: 0; }

@@ -1,19 +1,26 @@
 {% extends "base.html" %}
 {% block title %}Change run #{{ run.id }}{% endblock %}
 {% macro row(cat) %}
+{% set number = "" if cat.shared or not cat.in else cat.wanted %}
 <tr>
-  <td><label for="n-{{ cat.name }}">{{ cat.name }}</label></td>
-  <td><input type="hidden" name="was_{{ cat.name }}" value="{{ cat.wanted }}">
-    <input type="number" id="n-{{ cat.name }}" name="n_{{ cat.name }}" value="{{ cat.wanted or '' }}" min="{{ cat.accepted }}" max="{{ most }}" step="1"></td>
-  <td>{% if cat.accepted %}{{ cat.accepted }} accepted{% if cat.way %} ({{ cat.got }} downloaded, {{ cat.way }} on the way){% endif %}: {{ cat.accepted }} or more{% elif cat.wanted %}none accepted yet: 0 takes it out{% endif %}</td>
+  <td><label><input type="checkbox" name="cat" value="{{ cat.name }}"{% if cat.in %} checked{% endif %}> {{ cat.name }}</label></td>
+  <td><input type="hidden" name="was_{{ cat.name }}" value="{{ 'share' if cat.shared else cat.wanted if cat.in else 'out' }}">
+    <input type="number" name="n_{{ cat.name }}" value="{{ number }}" min="{{ cat.accepted }}" max="{{ most }}" step="1" inputmode="numeric" aria-label="Books for {{ cat.name }}"{% if cat.shared %} placeholder="{{ cat.wanted }}"{% endif %}></td>
+  <td>{% if cat.accepted %}{{ cat.accepted }} accepted{% if cat.way %} ({{ cat.got }} downloaded, {{ cat.way }} on the way){% endif %}: {{ cat.accepted }} or more{% elif cat.in %}none accepted yet: can be taken out{% endif %}</td>
 </tr>
 {% endmacro %}
 {% block body %}
 <h1>Change run #{{ run.id }}</h1>
-<p>{{ label }} run, {{ run.status }}. Set how many books it should find in each category.
+<p>{{ label }} run, {{ run.status }}.
   {% if going %}The run takes the change up by itself; you need not stop it.{% else %}The change is used when you continue the run.{% endif %}</p>
 <form method="post" action="/run/{{ run.id }}/edit">
+  <h2>Total</h2>
+  <input type="hidden" name="was_total" value="{{ total }}">
+  <p class="run-total"><label for="run-total">Total number of books</label>
+    <input type="number" id="run-total" name="total" value="{{ total }}" min="1" max="{{ most }}" step="1" inputmode="numeric" aria-describedby="run-total-note"></p>
+  <p id="run-total-note">Optional. With a total, a ticked category without a number gets an equal share of the books that are left. Without a total, every ticked category needs a number.</p>
   <h2>Categories of this run</h2>
+  <p>Remove the tick to take a category out.</p>
   <table>
     <tr><th>Category</th><th>Books</th><th>Already there</th></tr>
     {% for cat in chosen %}{{ row(cat) }}{% endfor %}
@@ -21,7 +28,7 @@
   {% if others %}
   <details>
     <summary>Add categories ({{ others|length }} more)</summary>
-    <p>Enter a number for each category to add. Empty ones stay out.</p>
+    <p>Enter a number, or tick the category to give it a share of the total.</p>
     <table>
       <tr><th>Category</th><th>Books</th><th></th></tr>
       {% for cat in others %}{{ row(cat) }}{% endfor %}

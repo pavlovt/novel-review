@@ -157,6 +157,8 @@ MIGRATIONS = [
      " = 'approve';"),
     # the run a book was put back into when you asked for it after that run had rejected it
     "ALTER TABLE novels ADD COLUMN run_id INTEGER;",
+    # 1: you gave this category no number of its own; it has a share of the run's total
+    "ALTER TABLE run_quotas ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;",
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -430,13 +432,14 @@ class State:
 
     # runs and quotas -----------------------------------------------------
     def start_run(self, quotas: dict[str, int], batch_id: int | None = None,
-                  sites: list[str] | None = None) -> int:
+                  sites: list[str] | None = None, shared=()) -> int:
+        """`shared`: the categories whose number is only their share of a total."""
         with self.db:
             run_id = self.db.execute("INSERT INTO runs (started, batch_id, sites) VALUES (?,?,?)",
                                      (_now(), batch_id, json.dumps(sites) if sites else None)).lastrowid
             self.db.executemany(
-                "INSERT INTO run_quotas (run_id, category, wanted) VALUES (?,?,?)",
-                [(run_id, c, n) for c, n in quotas.items()])
+                "INSERT INTO run_quotas (run_id, category, wanted, shared) VALUES (?,?,?,?)",
+                [(run_id, c, n, int(c in shared)) for c, n in quotas.items()])
         return run_id
 
     def reopen_run(self, run_id: int, batch_id: int) -> None:
@@ -475,8 +478,21 @@ class State:
             self.db.execute("UPDATE run_quotas SET wanted=MAX(got, wanted+?) WHERE run_id=? AND category=?",
                             (n, run_id, category))
 
-    def edit_quotas(self, run_id: int, changes: dict[str, int], on_way: dict[str, int]) -> None:
-        """Set how many books a run wants of these categories; 0 takes the category out. `on_way`:
+    def shared_categories(self, run_id: int) -> set[str]:
+        """The categories of a run whose number is only their share of its total."""
+        return {r[0] for r in self.db.execute(
+            "SELECT category FROM run_quotas WHERE run_id=? AND shared=1", (run_id,))}
+
+    def move_shares(self, run_id: int, moves: dict[str, int]) -> None:
+        """Change the shares of categories by these amounts, never below what they have."""
+        with self.db:
+            self.db.executemany("UPDATE run_quotas SET wanted=MAX(got, wanted+?) "
+                                "WHERE run_id=? AND category=? AND shared=1",
+                                [(n, run_id, c) for c, n in moves.items()])
+
+    def edit_quotas(self, run_id: int, changes: dict[str, int], on_way: dict[str, int], shared=()) -> None:
+        """Set how many books a run wants of these categories; 0 takes the category out, unless it is
+        one of `shared` (its number is a share of the run's total, which may be too small for all). `on_way`:
         accepted books that are not counted yet. Raises ValueError, and changes nothing, when a
         number is below what is already accepted or no category would be left."""
         with self.db:
@@ -493,10 +509,10 @@ class State:
             if not any({**{c: w for c, (_, w) in now.items()}, **changes}.values()):
                 raise ValueError("keep at least one category")
             for cat, n in changes.items():
-                if n:
-                    self.db.execute("INSERT INTO run_quotas (run_id, category, wanted) VALUES (?,?,?) "
-                                    "ON CONFLICT (run_id, category) DO UPDATE SET wanted=excluded.wanted",
-                                    (run_id, cat, n))
+                if n or cat in shared:
+                    self.db.execute("INSERT INTO run_quotas (run_id, category, wanted, shared) VALUES (?,?,?,?) "
+                                    "ON CONFLICT (run_id, category) DO UPDATE SET wanted=excluded.wanted, "
+                                    "shared=excluded.shared", (run_id, cat, n, int(cat in shared)))
                 else:
                     self.db.execute("DELETE FROM run_quotas WHERE run_id=? AND category=?", (run_id, cat))
 

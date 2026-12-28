@@ -27,14 +27,16 @@
     var quotasWrap = form.querySelector("[data-run-quotas]");
     var quotaList = form.querySelector("[data-run-quota-list]");
     var sitesBox = form.querySelector("[data-run-sites]");
+    var totalInput = form.querySelector("[data-run-total]");
+    var shareNote = form.querySelector("[data-run-share]");
     var submitBtn = form.querySelector("[data-run-submit]");
 
-    if (!langSelect || !catPicker || !catSelect || !quotasWrap || !quotaList || !sitesBox) {
+    if (!langSelect || !catPicker || !catSelect || !quotasWrap || !quotaList || !sitesBox || !totalInput || !shareNote) {
       return;
     }
 
     var currentCategories = [];
-    // Ordered Map: category name -> string quota value
+    // Ordered Map: category name -> the number you typed; null while you have not touched the field
     var selected = new Map();
 
     // Hide native multi-select; keep it as the single form control submitting name="cat"
@@ -127,10 +129,70 @@
       clearBtn.hidden = count === 0;
     }
 
+    function plural(n, word) {
+      return n + " " + word + (n === 1 ? "" : "s");
+    }
+
+    // The default number of an untouched category counts only without a total: with one, empty means a share.
+    // While you type, numbers that do not fit yet are not complained about (`typing`).
+    function syncTotal(typing) {
+      var total = totalInput.value.trim();
+      var given = 0;
+      var free = [];
+      var inputs = quotaList.querySelectorAll(".run-quota-input");
+      Array.prototype.forEach.call(inputs, function (input) {
+        var typed = selected.get(input.dataset.category);
+        if (typed === null) {
+          input.value = total ? "" : defaultQuotaFor(input.dataset.category);
+        }
+        input.required = !total;
+        input.setCustomValidity("");
+        if (total) {
+          input.max = total;
+        } else {
+          input.removeAttribute("max");
+        }
+        input.placeholder = "";
+        if (input.value.trim() === "") {
+          free.push(input);
+        } else {
+          given += Number(input.value);
+        }
+      });
+      totalInput.setCustomValidity("");
+      shareNote.textContent = "";
+      if (!total || !inputs.length || !totalInput.validity.valid) {
+        return;
+      }
+      var left = Number(total) - given;
+      var problem = "";
+      if (left < 0) {
+        problem = "The categories add up to " + given + ", more than the total of " + total + ".";
+      } else if (free.length && left === 0) {
+        problem = "Nothing of the total is left for the empty categories.";
+      } else if (!free.length && left > 0) {
+        problem = "The categories add up to " + given + ", not to the total of " + total +
+          ". Leave one empty to give it the rest.";
+      }
+      if (problem) {
+        totalInput.setCustomValidity(problem);
+        shareNote.textContent = typing ? "" : problem;
+        return;
+      }
+      if (free.length) {
+        free.forEach(function (input, i) {
+          input.placeholder = String(Math.floor(left / free.length) + (i < left % free.length ? 1 : 0));
+        });
+        shareNote.textContent = plural(left, "book") + " shared by " +
+          (free.length === 1 ? "1 category" : free.length + " categories") + " without a number.";
+      }
+    }
+
     function renderQuotas() {
       quotaList.innerHTML = "";
       if (selected.size === 0) {
         quotasWrap.hidden = true;
+        syncTotal(false);
         return;
       }
       quotasWrap.hidden = false;
@@ -149,11 +211,15 @@
         input.id = inputId;
         input.name = "n_" + name;
         input.min = "1";
-        input.required = true;
-        input.value = val;
+        input.dataset.category = name;
+        input.value = val === null ? "" : val;
         input.className = "run-quota-input";
         input.addEventListener("input", function () {
           selected.set(name, input.value);
+          syncTotal(true);
+        });
+        input.addEventListener("change", function () {
+          syncTotal(false);
         });
 
         var removeBtn = document.createElement("button");
@@ -170,6 +236,7 @@
         row.appendChild(removeBtn);
         quotaList.appendChild(row);
       });
+      syncTotal(false);
     }
 
     function renderCategoryList() {
@@ -214,7 +281,7 @@
     function toggleCategory(name, checked) {
       if (checked) {
         if (!selected.has(name)) {
-          selected.set(name, defaultQuotaFor(name));
+          selected.set(name, null);
         }
       } else {
         selected.delete(name);
@@ -351,6 +418,13 @@
       if (!catPicker.contains(ev.target)) {
         closeMenu(false);
       }
+    });
+
+    totalInput.addEventListener("input", function () {
+      syncTotal(true);
+    });
+    totalInput.addEventListener("change", function () {
+      syncTotal(false);
     });
 
     langSelect.addEventListener("change", function () {

@@ -16,7 +16,7 @@
   <p data-ru-note{% if initial_lang != "ru" or active_lang.error %} hidden{% endif %}>Russian sites (author.today and free Russian sources). Paid books with no free copy go to the <a href="/manual">manual list</a> (up to your quota) without using up your automatic download quota.</p>
   <div data-run-body{% if active_lang.error %} hidden{% endif %}>
     <h2>Categories</h2>
-    <p>Choose one or more categories from the dropdown, then set how many books to download for each.</p>
+    <p>Choose one or more categories from the dropdown, then say how many books you want: a total, a number for each category, or both.</p>
     <div class="cat-picker" data-cat-picker>
       <select name="cat" multiple aria-label="Categories" data-cat-native>
         {% for cat in active_lang.categories %}
@@ -25,8 +25,12 @@
       </select>
     </div>
     <div class="run-quotas" data-run-quotas hidden>
+      <p class="run-total"><label for="run-total">Total number of books</label>
+        <input type="number" id="run-total" name="total" min="1" max="9999" step="1" inputmode="numeric" aria-describedby="run-total-note" data-run-total></p>
+      <p id="run-total-note">Optional. With a total, a category you leave empty gets an equal share of the books that are left. If it runs out of books, the others make up for it. Without a total, every category needs a number.</p>
       <h3>Books per category</h3>
       <div class="run-quota-list" data-run-quota-list></div>
+      <p class="run-share" role="status" data-run-share></p>
     </div>
     <h2>Sites</h2>
     <p>None ticked means all sites.</p>

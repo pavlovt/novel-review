@@ -574,9 +574,41 @@ def on_the_way(state: State, cfg: Config, run_id: int) -> dict[str, int]:
     return out
 
 
-def edit_run(state: State, cfg: Config, run_id: int, changes: dict[str, int]) -> str:
+def spread(amount: int, shares: dict[str, int]) -> dict[str, int]:
+    """`shares` with `amount` more books given out one by one, each to the category that has the fewest."""
+    shares = dict(shares)
+    for _ in range(amount if shares else 0):
+        shares[min(shares, key=shares.__getitem__)] += 1
+    return shares
+
+
+def share_out(total: int, numbers: dict[str, int], at_least: dict[str, int]) -> dict[str, int]:
+    """All numbers of a run that has a total: those you gave, and for the categories of `at_least` (their
+    accepted books, 0 for a new run) as equal a share of the rest as there can be. ValueError says
+    why the numbers do not fit the total."""
+    for cat, n in numbers.items():
+        if n > total:
+            raise ValueError(f"{cat} cannot have {n} books: the total is {total}")
+    given, needed = sum(numbers.values()), sum(at_least.values())
+    if given > total:
+        raise ValueError(f"the numbers of the categories add up to {given}, more than the total of {total}")
+    if not at_least:
+        if given < total:
+            raise ValueError(f"every category has a number and they add up to {given}, not to the total of {total}: "
+                             "leave a category empty to give it the rest")
+        return dict(numbers)
+    if given == total and not needed:
+        raise ValueError(f"nothing of the total of {total} is left for {', '.join(at_least)}")
+    if given + needed > total:
+        raise ValueError(f"a total of {total} is too low: the numbers you gave and the books already accepted "
+                         f"make {given + needed}")
+    return {**numbers, **spread(total - given - needed, at_least)}
+
+
+def edit_run(state: State, cfg: Config, run_id: int, changes: dict[str, int | None],
+             total: int | None = None) -> str:
     """Change how many books an unfinished run looks for, add categories to it or take some out (0).
-    A run that is going takes the change up by itself. Returns what was changed; ValueError says
+    None gives a category a share of the run's total: `total`, or the one it has. A run that is going takes the change up by itself. Returns what was changed; ValueError says
     why it cannot be."""
     run, ctrl = state.get_run(run_id), get_control(run_id)
     if run is None:
@@ -587,8 +619,24 @@ def edit_run(state: State, cfg: Config, run_id: int, changes: dict[str, int]) ->
         raise ValueError(f"run #{run_id} is stopping: change it when it has stopped")
     if ctrl is None and run["status"] == "running":
         raise ValueError(f"run #{run_id} is not controlled by this server, so it cannot be changed here")
-    before = state.quota_status(run_id)
-    changes = {c: n for c, n in changes.items() if n != before.get(c, (0, 0))[1]}
+    before, was_shared = state.quota_status(run_id), state.shared_categories(run_id)
+    old_total = sum(w for _, w in before.values())
+    way = on_the_way(state, cfg, run_id)
+    asked = {c: None if c in was_shared and c in cfg.categories else w for c, (_, w) in before.items()}
+    changed = {c for c, n in changes.items() if c not in asked or asked[c] != n}
+    asked.update(changes)
+    shared = [c for c in cfg.categories if c in asked and asked[c] is None]
+    numbers = {c: n for c, n in asked.items() if n is not None}
+    if shared or total is not None:
+        if total is None and not was_shared:
+            raise ValueError(f"enter a number for {', '.join(shared)}, or a total for the run")
+        if changed or total not in (None, old_total):
+            numbers = share_out(old_total if total is None else total, numbers,
+                                {c: before.get(c, (0, 0))[0] + way.get(c, 0) for c in shared})
+        else:
+            numbers = {c: w for c, (_, w) in before.items()}
+    changes = {c: n for c, n in numbers.items()
+               if n != before.get(c, (0, 0))[1] or (c in shared) != (c in was_shared) or (c in shared and c not in before)}
     if not changes:
         return ""
     for cat, n in changes.items():
@@ -597,9 +645,13 @@ def edit_run(state: State, cfg: Config, run_id: int, changes: dict[str, int]) ->
         if n and ctrl is not None and ctrl.categories is not None and cat not in ctrl.categories:
             raise ValueError(f"{cat} was added to the configuration after this run started: stop the run and "
                              "continue it to use the category")
-    state.edit_quotas(run_id, changes, on_the_way(state, cfg, run_id))
-    text = ", ".join(f"{c} removed" if not n else f"{c} {before[c][1]} to {n}" if c in before else f"{c} added ({n})"
-                     for c, n in changes.items())
+    state.edit_quotas(run_id, changes, way, shared)
+    said = [f"{c} removed" if not n and c not in shared else f"{c} added ({n})" if c not in before
+            else f"{c} {before[c][1]} to {n}" for c, n in changes.items() if c not in before or n != before[c][1] or not n]
+    new_total = sum(numbers.values())
+    if shared and new_total != old_total:
+        said.insert(0, f"total {old_total} to {new_total}")
+    text = ", ".join(said) or f"the total of {new_total} stays"
     if ctrl is not None:
         ctrl.request_edit(list(changes))
         ctrl.add_event(f"numbers changed: {text}")
@@ -846,11 +898,12 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
         search_fn: Callable = lncrawl_search.search_candidates,
         batch_name: str = "", batch_id: int | None = None,
         control: RunControl | None = None, resume_id: int | None = None,
-        retry: list[int] | None = None) -> RunSummary:
+        retry: list[int] | None = None, shared=()) -> RunSummary:
     """Every run is a batch: its books are kept together in their own folder of the inbox. Pass
     `batch_name` to name it yourself, or `batch_id` to carry on an earlier run's batch (a top-up). `resume_id` continues a run that ended
     or was interrupted before it had all its books: the same run, folder, sites and numbers.
-    `retry`: failed books to try again on top of the numbers."""
+    `retry`: failed books to try again on top of the numbers. `shared`: the categories whose number is
+    only a share of a total: what one of them cannot find, the others look for."""
     if resume_id is not None:
         old = state.get_run(resume_id)
         if old is None or not (missing(state, resume_id) or retry):
@@ -879,21 +932,21 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
         _set_aside(state, cfg, resume_id)
         library.sweep_tmp(cfg)   # ... and no live download of it owns a temp folder in its inbox
         return _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
-                    pages, limit, sites, search_fn, batch_name, batch_id, control, resume_id)
+                    pages, limit, sites, search_fn, batch_name, batch_id, control, resume_id, shared)
     finally:
         lock.unlink(missing_ok=True)
 
 
 def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg, pages, limit, sites=None,
          search_fn=lncrawl_search.search_candidates, batch_name="", batch_id=None, control=None,
-         resume_id=None):
+         resume_id=None, shared=()):
     if batch_id is None:
         batch_id = library.new_batch(state, cfg, quotas, batch_name)
     if resume_id is not None:
         run_id = resume_id
         state.reopen_run(run_id, batch_id)
     else:
-        run_id = state.start_run(quotas, batch_id, sites)
+        run_id = state.start_run(quotas, batch_id, sites, shared)
     ctrl = control if control is not None else RunControl(
         language=getattr(cfg, "language", "en"), sites=list(sites or []))
     if not ctrl.sites and sites:
@@ -916,6 +969,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     passes: Counter = Counter()          # category -> how many times it was worked through
     attempted: set[int] = set()          # books reviewed in this run: a further pass leaves them alone
     pending_seen: set[int] = set()       # books counted in sm.pending
+    spent: set[str] = set()              # categories that gave their missing books to the others
     kept: set[int] = set()               # extras whose category you gave a new number, which includes them
     only = {host_of(h) for h in sites} if sites else None
     index = None
@@ -1036,7 +1090,28 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             # one still in line, or only lowered, needs no further pass
             if wanted > max(got, aimed.get(cat, 0)) and cat not in todo and cat in cfg.categories:
                 todo.append(cat)
+            if wanted > aimed.get(cat, 0):
+                spent.discard(cat)
             aimed[cat] = wanted
+
+    def pass_on_shares() -> bool:
+        """What a category without a number of its own could not find, the others of its kind look
+        for, so that the total is reached. True when one of them has more to do."""
+        shared, status = state.shared_categories(run_id) & set(cfg.categories), state.quota_status(run_id)
+        lacks = {c: status[c][1] - status[c][0] - sm.pending.get(c, 0) for c in shared}
+        lacks = {c: n for c, n in lacks.items() if n > 0}
+        takers = {c: status[c][1] for c in cfg.categories if c in shared and c not in lacks and c not in spent}
+        if not lacks or not takers:
+            return False
+        spent.update(lacks)
+        gets = {c: n - takers[c] for c, n in spread(sum(lacks.values()), takers).items() if n > takers[c]}
+        state.move_shares(run_id, {**{c: -n for c, n in lacks.items()}, **gets})
+        for cat, n in gets.items():
+            aimed[cat] = takers[cat] + n
+            todo.append(cat)
+        event(f"no more books found for {', '.join(lacks)}: "
+              + ", ".join(f"{n} more {c}" for c, n in gets.items()) + " instead")
+        return True
 
     def add_pending(cat: str, nid: int) -> None:
         if nid not in pending_seen:   # it may fit several categories, or come up in a further pass
@@ -1802,7 +1877,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             drain_later()
             harvest(wait=True, until_edit=True)   # the last downloads: the run is not over until they are filed
             take_retries()
-            if not later and not ctrl.edited():   # ... and one that failed gets its second try
+            if not later and not ctrl.edited() and not pass_on_shares():   # ... and one that failed gets its second try
                 break
         settle_extras()
         checkpoint()
