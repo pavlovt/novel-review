@@ -21,9 +21,10 @@ from pathlib import Path
 
 import anthropic
 
-from . import adding, discovery, engine, library, redirect, russian_sources, samlib
+from . import adding, cycle_store, discovery, engine, library, redirect, russian_sources, samlib
 from .ai_review import AIFatal
 from .config import Config
+from .cycles import Fetched
 from .dedup import check_duplicate, fetch_url, normalize_url, pick_balanced, pick_preferred
 from .discovery import lncrawl_search
 from .filters import Candidate, bayesian_rating, matching_categories
@@ -88,6 +89,7 @@ class RunControl:
         self._current_book_stage = ""
         self._queued_downloads: set[int] = set()
         self._active_downloads: set[int] = set()
+        self._cycle_progress: dict[int, tuple[int, int, str]] = {}   # cycle -> (book it is at, of how many, its title)
         self._touched_books: list[int] = []
         self._touched_set: set[int] = set()
         self._version = 0
@@ -265,8 +267,14 @@ class RunControl:
             self._active_downloads.add(nid)
             self._version += 1
 
+    def set_cycle_progress(self, nid: int, at: int, of: int, title: str) -> None:
+        with self._lock:
+            self._cycle_progress[nid] = (at, of, title)
+            self._version += 1
+
     def mark_download_finished(self, nid: int) -> None:
         with self._lock:
+            self._cycle_progress.pop(nid, None)
             changed = nid in self._queued_downloads or nid in self._active_downloads
             self._queued_downloads.discard(nid)
             self._active_downloads.discard(nid)
@@ -291,6 +299,7 @@ class RunControl:
                 "current_book_stage": self._current_book_stage,
                 "queued_downloads": frozenset(self._queued_downloads),
                 "active_downloads": frozenset(self._active_downloads),
+                "cycle_progress": dict(self._cycle_progress),
                 "touched_books": list(self._touched_books),
                 "sites": list(self.sites),
                 "version": self._version,
@@ -713,9 +722,76 @@ def sample_novel(url: str, first: int = 3, last: int = 1):
     return russian_sources.sample_russian(url, first=first, last=last)
 
 
-def _download_file(cfg: Config, row: dict, download_fn: Callable, tmp: Path) -> Path:
-    """The slow part: fetch the book into `tmp`. Touches no database, so it may run in
-    a worker thread."""
+def with_parts(state: State, row: dict) -> dict:
+    """The row as a download needs it: a cycle's with its books."""
+    return {**row, "parts": state.cycle_parts(row["id"])} if row["cycle"] else row
+
+
+def fetch_parts(cfg: Config, row: dict, parts: list[dict], download_fn: Callable, tmp: Path,
+                step: Callable[[int, int, str], None] | None = None) -> Fetched:
+    """Fetch these books of the cycle `row` one after the other. One that cannot be had is noted, not
+    raised; one that failed for another reason than having no free copy gets a second try. `step`
+    is called before each book and may raise RunStopped."""
+    got = Fetched()
+    todo = list(parts)
+    for second in (False, True):
+        failed = []
+        for p in todo:
+            if step:
+                step(parts.index(p) + 1, len(parts), p["title"])
+            book = {"id": row["id"], "url": p["url"], "source_url": p["source_url"], "title": p["title"],
+                    "author": p["author"] or row.get("author"), "site": row["site"], "chapters": None, "cycle": 0}
+            try:
+                got.files[p["url"]] = _download_file(cfg, book, download_fn, tmp / f"{p['number']}-{int(second)}")
+                got.notes.pop(p["url"], None)
+            except RunStopped:
+                raise
+            except samlib.NoFreeCopy as e:
+                got.notes[p["url"]] = f"no free copy: {e}"
+            except Exception as e:  # noqa: BLE001 - the other books are still worth having
+                log.warning("%s: %s", p["source_url"], e)
+                got.notes[p["url"]] = f"failed: {plain(e)}"
+                failed.append(p)
+        todo = failed
+    return got
+
+
+def _download_cycle(cfg: Config, row: dict, download_fn: Callable, tmp: Path,
+                    step: Callable[[int, int, str], None] | None = None) -> Fetched:
+    """All books of a cycle that are not here yet. Without its first book the cycle is of no use: then
+    nothing else is fetched, and the failure is the cycle's (NoFreeCopy: to the manual list)."""
+    parts = cycle_store.missing(row["parts"])
+    if not parts:
+        raise library.LibraryError(f"'{row['title']}': no book of the cycle is left to download")
+    first, count = row["parts"][0], len(parts)
+    got = Fetched()
+    if parts[0]["url"] == first["url"]:
+        if step:
+            step(1, count, first["title"])
+        book = {**row, "url": first["url"], "source_url": first["source_url"], "title": first["title"],
+                "author": first["author"] or row.get("author"), "chapters": None, "cycle": 0}
+        try:
+            got.files[first["url"]] = _download_file(cfg, book, download_fn, tmp / "first")
+        except samlib.NoFreeCopy as e:
+            raise samlib.NoFreeCopy(f"book 1 of the cycle, “{first['title']}”: {e}") from e
+        parts = parts[1:]
+    offset = count - len(parts)
+    rest = fetch_parts(cfg, row, parts, download_fn, tmp,
+                       step and (lambda at, _, title: step(at + offset, count, title)))
+    got.files.update(rest.files)
+    got.notes.update(rest.notes)
+    if not got.files:   # you had the first book already, and there is no other
+        why = "; ".join(got.notes.values())
+        raise (samlib.SamlibError if "failed: " in why else samlib.NoFreeCopy)(why)
+    return got
+
+
+def _download_file(cfg: Config, row: dict, download_fn: Callable, tmp: Path,
+                   step: Callable[[int, int, str], None] | None = None) -> Path | Fetched:
+    """The slow part: fetch the book into `tmp`, or the books of a cycle (see `with_parts`). Touches no
+    database, so it may run in a worker thread."""
+    if row.get("cycle"):
+        return _download_cycle(cfg, row, download_fn, tmp, step)
     host = host_of(row["url"])
 
     def lncrawl(url: str, out_dir: Path, **kw) -> Path:
@@ -734,7 +810,7 @@ def _download_file(cfg: Config, row: dict, download_fn: Callable, tmp: Path) -> 
 
 
 def _download_worker(cfg: Config, row: dict, download_fn: Callable, tmp: Path,
-                     aborted: threading.Event, control: RunControl | None = None) -> Path:
+                     aborted: threading.Event, control: RunControl | None = None) -> Path | Fetched:
     """Run `_download_file` in a worker thread and clean up `tmp` if the run aborted."""
     nid = row["id"]
     if control is not None and not control.wait_if_paused_worker():
@@ -743,8 +819,16 @@ def _download_worker(cfg: Config, row: dict, download_fn: Callable, tmp: Path,
         raise RunStopped()
     if control is not None:
         control.mark_download_started(nid)
+
+    def step(at: int, of: int, title: str) -> None:
+        """Before each book of a cycle: Pause and Stop work here too."""
+        if aborted.is_set() or (control is not None and not control.wait_if_paused_worker()):
+            raise RunStopped()
+        if control is not None:
+            control.set_cycle_progress(nid, at, of, title)
+
     try:
-        return _download_file(cfg, row, download_fn, tmp)
+        return _download_file(cfg, row, download_fn, tmp, step)
     finally:
         if control is not None:
             control.mark_download_finished(nid)
@@ -758,7 +842,7 @@ def _download(state: State, cfg: Config, row: dict, download_fn: Callable, *, cf
     lang = library.book_language(state, row, effective_cfgs)
     tmp = library.inbox_dir(cfg, lang) / f".tmp-{row['id']}"
     try:
-        path = _download_file(cfg, row, download_fn, tmp)
+        path = _download_file(cfg, with_parts(state, row), download_fn, tmp)
         library.add_to_inbox(state, cfg, row["id"], path, cfgs=effective_cfgs)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1039,6 +1123,18 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             raise
         site_ok(host)
         return out
+
+    def cycle_sampler(parts: list[dict]):
+        """A cycle is judged by the chapters of its first book; when those can never be read (it is
+        paid through and through), by the next one's."""
+        def run(_url: str, **kw):
+            for i, p in enumerate(parts[:3]):
+                try:
+                    return sample(p["source_url"], **kw)
+                except russian_sources.PermanentSampleError:
+                    if i == len(parts[:3]) - 1:
+                        raise
+        return run
 
     def try_later(cat: str, c: Candidate, nid: int) -> None:
         if not any(x[2] == nid for x in later):
@@ -1343,7 +1439,12 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             if cat is not None:
                 failed_once(cat, Candidate.from_row(row), nid)
             return
-        event(f"\u201c{row['title']}\u201d downloaded")
+        if row["cycle"]:
+            lacks = len(cycle_store.missing(state.cycle_parts(nid)))
+            event(f"\u201c{row['title']}\u201d: {len(path.files)} books of the cycle downloaded"
+                  + (f", {lacks} not found: they are on the manual list" if lacks else ""))
+        else:
+            event(f"\u201c{row['title']}\u201d downloaded")
         site_ok(host_of(row["url"]))
         state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
         files_by_host[host_of(row["url"])] += 1
@@ -1382,12 +1483,12 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         state.assign_batch(nid, batch_id)   # a book found by an earlier run keeps that run's batch
         row = state.get_novel(nid)
         cand = Candidate.from_row(row)
-        taken = [Candidate.from_row(r) for r in state.novels_in_states(_TAKEN)]
         # a copy of this novel from another site may still be downloading: it counts as taken
-        taken += [Candidate.from_row(state.get_novel(v[0])) for v in inflight.values()]
+        taken, owner = cycle_store.known_copies(
+            state, row, state.novels_in_states(_TAKEN) + [state.get_novel(v[0]) for v in inflight.values()])
         v = check_duplicate(cand, taken, cfg.dedup, state.decided_pairs())
         if v.kind != "new":
-            other = state.find_by_url(normalize_url(v.match.url))
+            other = owner[normalize_url(v.match.url)]
             if v.kind == "duplicate":
                 state.set_stage(nid, "dedup", "reject", v.reason)
                 state.set_state(nid, "rejected", f"duplicate of #{other['id']}: {v.reason}")
@@ -1419,7 +1520,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             if host not in executors:
                 executors[host] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"download-{host}")
             ctrl.mark_download_queued(nid)
-            fut = executors[host].submit(_download_worker, cfg, row, download_fn, tmp, aborted, ctrl)
+            fut = executors[host].submit(_download_worker, cfg, with_parts(state, row), download_fn, tmp, aborted, ctrl)
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
             ctrl.mark_download_finished(nid)
             err(nid, "download", e)
@@ -1479,17 +1580,35 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         cands = matching_categories(Candidate.from_row(row), cfg)
         if cands and cat not in cands:
             return  # belongs to another category; considered when that one is processed
+        if ru_manual_mode and not row["cycle"]:
+            ctrl.set_activity(f"Looking whether \u201c{row['title']}\u201d is part of a cycle\u2026", category=cat)
+            try:
+                cycle = cycle_store.group(state, cfg, row)
+            except Exception as e:  # noqa: BLE001 - it must not be judged alone by mistake: tried again
+                ctrl.mark_touched(nid)
+                err(nid, "cycle lookup", e)
+                failed_once(cat, c, nid)
+                return
+            if cycle is not None:
+                event(f"\u201c{row['title']}\u201d is part of the cycle \u201c{cycle['title']}\u201d "
+                      f"({cycle['cycle']} books), which is accepted or rejected as a whole")
+                if nid in extras:   # the place you asked for goes to the cycle
+                    extras[cycle["id"]] = extras.pop(nid)
+                if cycle["state"] == "rejected":
+                    ctrl.mark_touched(cycle["id"])
+                consider(Candidate.from_row(cycle), cat, cycle["id"])
+                return
         if site_full(row):
             hold(row, cat, c)   # not reviewed yet: a slow site must not fill the whole quota
             return
         # stage 1 duplicate check, before any AI money is spent
         ctrl.mark_touched(nid)
         me = Candidate.from_row(row)
-        known = [Candidate.from_row(r) for r in state.known_for_dedup(nid)]
+        known, owner = cycle_store.known_copies(state, row, state.known_for_dedup(nid))
         v = check_duplicate(me, known, cfg.dedup, state.decided_pairs())
         if v.kind == "duplicate":
-            other = state.find_by_url(normalize_url(v.match.url))
-            if (other["id"] in this_run and other["state"] == "candidate"
+            other = owner[normalize_url(v.match.url)]
+            if (other["cycle"] == row["cycle"] == 0 and other["id"] in this_run and other["state"] == "candidate"
                     and pick_preferred(me, v.match, cfg.sites) is me):
                 state.set_stage(other["id"], "dedup", "reject", f"better copy #{nid}")
                 state.set_state(other["id"], "rejected", f"duplicate of #{nid}: preferred site")
@@ -1499,7 +1618,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 sm.duplicates += 1
                 return
         elif v.kind == "uncertain":
-            other = state.find_by_url(normalize_url(v.match.url))
+            other = owner[normalize_url(v.match.url)]
             if other["state"] != "rejected":  # a mere look-alike of a rejected book is not worth asking about
                 state.link_duplicates(nid, other["id"], "possible", v.score)
                 state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}: {v.reason}")
@@ -1519,7 +1638,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             )
 
         try:
-            out = when_reachable(lambda: review_novel(state, nid, cat, cfg, reviewer, sample, hcfg,
+            sampler = cycle_sampler(state.cycle_parts(nid)) if row["cycle"] else sample
+            out = when_reachable(lambda: review_novel(state, nid, cat, cfg, reviewer, sampler, hcfg,
                                                       defer=cfg.review.use_batches, on_stage=on_stage), cat)
         except (AIFatal, RunStopped):
             raise
@@ -1605,6 +1725,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         checkpoint()
         harvest()
         row = state.find_by_url(normalize_url(url))
+        if row is None or row["state"] == "candidate":   # a book of a known cycle is decided on with it
+            row = state.cycle_of([normalize_url(url)]) or row
         done = row is not None and (row["state"] in _DONE or _error_exhausted(state, row["id"]))
         skipped[0] += done
         return done

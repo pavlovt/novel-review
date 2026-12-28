@@ -27,6 +27,7 @@ class Candidate:
     last_update: datetime | None = None
     has_mtl: bool = False               # lncrawl index flag for the source
     site: str = ""
+    cycle_url: str | None = None        # the cycle (series) its card links to; "": none, None: not known
 
     def __post_init__(self):
         self.site = self.site or host_of(self.url)
@@ -42,7 +43,7 @@ class Candidate:
             chapters=row.get("chapters"), rating=row.get("rating"), votes=row.get("votes"),
             rating_scale=row.get("rating_scale") or 10,
             last_update=datetime.fromisoformat(last) if last else None,
-            has_mtl=bool(row.get("has_mtl")), site=row["site"])
+            has_mtl=bool(row.get("has_mtl")), site=row["site"], cycle_url=row.get("cycle_url"))
 
 
 @dataclass

@@ -99,6 +99,7 @@ def parse_listing(html: str, base: str) -> list[ListItem]:
         likes = _int(_text(art.select_one(".js-like-count")))
         synopsis = _text(art.select_one(".fanfic-description-text"))
         status = _status_from(art)
+        series = art.select_one("a[href^='/series/']")
         cand = Candidate(
             url=url,
             title=title,
@@ -109,6 +110,7 @@ def parse_listing(html: str, base: str) -> list[ListItem]:
             status=status,
             chapters=chapters,
             votes=likes,
+            cycle_url=urljoin(base, series["href"]) if series else "",
         )
         items.append(ListItem(url, title, author, cand))
     return items

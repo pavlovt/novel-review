@@ -1,0 +1,83 @@
+{
+ "books": [
+  {
+   "id": 185999,
+   "name": "Служанка Безумного князя",
+   "slug": "sluzhanka-bezumnogo-knyazya",
+   "authors": [
+    {
+     "id": 1662649,
+     "name": "Жанна Мечникова",
+     "url": "https://litmarket.ru/zhanna-mechnikova-p1662649/books"
+    }
+   ],
+   "ebook": {
+    "discount": 0,
+    "price": 199,
+    "status": "Закончена",
+    "is_presented": false,
+    "is_bought": false
+   },
+   "audio": null,
+   "statistics": [
+    {
+     "title": "просмотров",
+     "count": 170592,
+     "name": "views_count"
+    },
+    {
+     "title": "номер книги в цикле",
+     "count": 1,
+     "name": "cycle_number"
+    },
+    {
+     "title": "рейтинг",
+     "count": 711,
+     "name": "total_voted"
+    }
+   ],
+   "is_bordered": false
+  },
+  {
+   "id": 202235,
+   "name": "Жена Безумного князя",
+   "slug": "zhena-bezumnogo-knyazya",
+   "authors": [
+    {
+     "id": 1662649,
+     "name": "Жанна Мечникова",
+     "url": "https://litmarket.ru/zhanna-mechnikova-p1662649/books"
+    }
+   ],
+   "ebook": {
+    "discount": 15.09433962264151,
+    "price": 159,
+    "status": "В работе",
+    "is_presented": false,
+    "is_bought": false
+   },
+   "audio": null,
+   "statistics": [
+    {
+     "title": "просмотров",
+     "count": 14904,
+     "name": "views_count"
+    },
+    {
+     "title": "номер книги в цикле",
+     "count": 2,
+     "name": "cycle_number"
+    },
+    {
+     "title": "рейтинг",
+     "count": 324,
+     "name": "total_voted"
+    }
+   ],
+   "is_bordered": false
+  }
+ ],
+ "meta": {
+  "last_page": 1
+ }
+}

@@ -33,7 +33,7 @@ filter that is stricter than you want. Open a title for its details and actions.
 <tr><th>Title</th><th>Site</th><th>State</th><th>Rating</th><th>Why</th></tr>
 {% for n in novels %}
 <tr>
-  <td><a href="/novel/{{ n.id }}">{{ n.title }}</a></td>
+  <td><a href="/novel/{{ n.id }}">{{ n.title }}</a>{{ cycle_tag(n) }}</td>
   <td>{{ n.site }}</td>
   <td>{{ state_badge(n) }}</td>
   <td class="rating">{% if n.rating %}{{ "%g"|format(n.rating) }}{% if n.rating_scale %} / {{ "%g"|format(n.rating_scale) }}{% endif %}{% if n.votes is not none %}<br><small class="muted">{{ n.votes }} votes</small>{% endif %}{% else %}&ndash;{% endif %}</td>

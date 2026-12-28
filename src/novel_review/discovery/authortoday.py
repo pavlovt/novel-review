@@ -94,7 +94,7 @@ def parse_listing(html: str, base: str) -> list[ListItem]:
         series = row.select_one(".book-details a[href*='/work/series/']")
         cand = Candidate(url=url, title=title, author=author, synopsis=ann.get_text("\n", strip=True) if ann else "",
                          genres=genres, tags=[_text(series)] if series else [], status=status,
-                         votes=likes)
+                         votes=likes, cycle_url=urljoin(base, series["href"].split("?")[0]) if series else "")
         items.append(ListItem(url, title, author, cand))
     return items
 

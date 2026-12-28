@@ -125,6 +125,7 @@ def parse_listing(html: str, base: str, free_only: bool = True) -> list[ListItem
         syn_el = card.select_one(".book-card__annotation, .book-card__description, .book-card__text")
         synopsis = _text(syn_el)
         status = _status_from(full_text)
+        cycle = card.select_one("a.book-card__cycle[href]")
         cand = Candidate(
             url=url,
             title=title,
@@ -132,6 +133,7 @@ def parse_listing(html: str, base: str, free_only: bool = True) -> list[ListItem
             synopsis=synopsis,
             genres=genres,
             status=status,
+            cycle_url=urljoin(base, cycle["href"]) if cycle else "",
         )
         items.append(ListItem(url, title, author, cand))
     return items

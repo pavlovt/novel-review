@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .. import library, read_downloads
+from .. import cycle_store, library, read_downloads
 from ..config import load_config
 from ..filters import Candidate, matching_categories
 from ..site_health import plain
@@ -285,7 +285,10 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
                    "samples": st.samples(novel_id), "batch": None,
                    "favorite": st.get_favorite(novel_id), "category_labels": [],
                    "import_batches": [], "default_batch_id": "",
-                   "original": _original_of(st, novel)}
+                   "original": _original_of(st, novel),
+                   "parts": st.cycle_parts(novel_id) if novel["cycle"] else [],
+                   "in_cycle": None if novel["cycle"] else st.cycle_of([novel["url"]])}
+            ctx["missing"] = cycle_store.missing(ctx["parts"])
             if ctx["favorite"]:
                 chosen = st.categories_by_novel().get(novel_id, set())
                 ctx["category_labels"] = [c["name"] for c in st.categories() if c["id"] in chosen]
@@ -311,6 +314,9 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
         ctx["downloading"] = downloading
         ctx["job"] = app.state.read_jobs.job if app.state.read_jobs.waiting(novel_id) else None
         ctx["job_url"] = "/read/job"
+        cycle_job = app.state.jobs.job
+        if novel["cycle"] and cycle_job and cycle_job.kind == "cycle":
+            ctx["job"], ctx["job_url"] = cycle_job, "/favorites/job"
         ctx["can_download_read"] = read_downloads.can_download(novel) and not ctx["job"]
         ctx["msg"] = "" if downloading else request.query_params.get("msg", "")
         ctx["err"] = request.query_params.get("err", "")

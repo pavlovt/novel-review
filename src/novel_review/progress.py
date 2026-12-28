@@ -209,6 +209,7 @@ def _enrich_item(state: State, n: dict, run: dict, live: dict | None,
         "state": n["state"],
         "confirmed": n["confirmed"],
         "chapters": n["chapters"],
+        "cycle": n["cycle"],
         "url": fetch_url(n),
         "progress": progress,
         "carried": n["updated"] < run["started"],
@@ -296,6 +297,13 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
         a["progress"] = {"done": done, "total": total,
                          "started": a["url"] in found and done > SAMPLE_CHAPTERS,
                          "pct": round(100 * done / total, 1) if total else 0.0}
+        if live and a["id"] in live.get("cycle_progress", {}):
+            at, of, title = live["cycle_progress"][a["id"]]
+            a["progress"] = None   # counted in books, not in chapters
+            a["download_status"] = "started"
+            a["download_label"] = a["status_label"] = f"Downloading book {at} of {of}"
+            a["download_title"] = title
+            continue
         if a["progress"]["started"] and a["download_status"] in ("not_started", "queued"):
             a["download_status"] = "started"
             a["download_label"] = "Downloading"

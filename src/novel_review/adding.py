@@ -1,7 +1,7 @@
 """Queue one novel URL (shared by the `add` command and the web Add-URL screen)."""
 from __future__ import annotations
 
-from . import discovery
+from . import cycles, discovery
 from .dedup import normalize_url
 from .sources_index import host_of
 from .state import State
@@ -15,6 +15,8 @@ def store(state: State, c) -> int:
     fields = {k: getattr(c, k) for k in _FIELDS}
     nid = state.add_novel(url=normalize_url(c.url), site=c.site, source_url=c.url, **fields)
     state.refresh_candidate(nid, source_url=c.url, **fields)
+    if c.cycle_url is not None:
+        state.set_cycle_url(nid, c.cycle_url)
     return nid
 
 
@@ -36,6 +38,16 @@ def fetch_candidate(cfg, url: str):
 
 
 def queue_url(state: State, cfg, url: str, fetch=None):
-    """Fetch metadata (fetch(cfg, url) -> Candidate) and store it. Returns (id, candidate)."""
-    c = (fetch or fetch_candidate)(cfg, url)
+    """Fetch metadata (fetch(cfg, url) -> Candidate) and store it. Returns (id, candidate). The page
+    of a cycle (see `cycles`) queues the whole cycle."""
+    fetch = fetch or fetch_candidate
+    if cycles.is_cycle_url(url):
+        from . import cycle_store
+        cycle = cycles.fetch_cycle(url)
+        first = fetch(cfg, cycle.parts[0].url)
+        if len(cycle.parts) == 1:
+            return store(state, first), first
+        row = cycle_store.store(state, cfg, cycle, first)
+        return row["id"], discovery.Candidate.from_row(row)
+    c = fetch(cfg, url)
     return store(state, c), c

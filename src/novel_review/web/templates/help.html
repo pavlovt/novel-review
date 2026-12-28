@@ -112,7 +112,8 @@ most.</p>
 <h2 id="favorites">Favorites and new chapters</h2>
 <ul>
 <li>Sort your <a href="/favorites">Favorites</a> into your own categories and subcategories. A book can be in several.</li>
-<li><strong>Check for new chapters</strong> asks each book's site how many chapters it has now. It downloads nothing.</li>
+<li><strong>Check for new chapters</strong> asks each book's site how many chapters it has now. It downloads nothing,
+except for <a href="#cycles">cycles</a>.</li>
 <li><strong>Download new chapters</strong> replaces your file only if the new one has more. Close the book in your reader
 first.</li>
 <li><strong>I already have them</strong> clears a count that is wrong.</li>
@@ -130,9 +131,25 @@ reason. It does not count as one of the books you asked for. To finish it:</p>
 </ol>
 <p>If you will not get a book, tick it and press <strong>Dismiss ticked</strong>.</p>
 
+<h3 id="cycles">Cycles (series of books)</h3>
+<p>The books of a cycle are kept together as one entry, marked <em>cycle, 12 books</em>. This works on all the Russian sites:
+author.today, litmarket.ru, litnet.com, fanfics.me, ficbook.net and fb2.top.</p>
+<ul>
+<li>The review reads chapters of the first book, and you accept or reject the cycle as a whole. It counts as one book in
+a run.</li>
+<li>All its books are downloaded into one folder, numbered in reading order. <strong>Open</strong> opens the folder.</li>
+<li>If the first book has no free copy, the cycle goes to the <a href="/manual">Manual list</a>. Open its details and choose
+all your files at once under <strong>Import files</strong>: each is recognised by its title or number.</li>
+<li>If only later books are missing, you get the others, and the cycle is listed under <strong>Cycles with missing
+books</strong> on the Manual list.</li>
+<li><strong>Check for new chapters</strong> on <a href="/favorites">Favorites</a> also looks for new books of every cycle you
+have and downloads them. A cycle's own page has a <strong>Check for new books</strong> button.</li>
+<li>Books you already had as single ones stay as they are, and are not downloaded again with the cycle.</li>
+</ul>
+
 <h2 id="one-book">Adding one book yourself</h2>
 <p>Paste its address on <a href="/add">Add URL</a>, then open the book from the link you get. <strong>Download now</strong>
-downloads it without a review; otherwise a later run judges it like any other. For a book found this way,
+downloads it without a review; the address of a cycle's page adds the whole cycle. Otherwise a later run judges it like any other. For a book found this way,
 <strong>Download now</strong> has to wait until no run of its language is going.</p>
 
 <h2 id="duplicates">Duplicates</h2>

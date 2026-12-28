@@ -17,7 +17,7 @@
 <div class="card">
   <a href="/novel/{{ n.id }}"><img class="cover" src="/cover/{{ n.id }}" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>
   <input type="checkbox" name="id" value="{{ n.id }}" form="bulk">
-  <a href="/novel/{{ n.id }}">{{ n.title }}</a> &middot; {{ n.site }}
+  <a href="/novel/{{ n.id }}">{{ n.title }}</a>{{ cycle_tag(n) }} &middot; {{ n.site }}
   {% if n.score %}&middot; AI {{ "%.1f"|format(n.score.total) }}: {{ n.score.reason }}{% endif %}
   {% if n.id in favorites %}<span class="state state-favorite">&#9733; favorite</span>{% endif %}
   <br>{{ badges(n.stages) }}
@@ -33,7 +33,7 @@
 {% else %}<p>The inbox is empty.</p>{% endfor %}
 <h2>Discarded ({{ discarded|length }})</h2>
 <table>
-{% for n in discarded %}<tr><td><a href="/novel/{{ n.id }}">{{ n.title }}</a></td><td>{{ badges(n.stages) }}<br>{{ n.file_name or "file deleted" }}
+{% for n in discarded %}<tr><td><a href="/novel/{{ n.id }}">{{ n.title }}</a>{{ cycle_tag(n) }}</td><td>{{ badges(n.stages) }}<br>{{ n.file_name or "file deleted" }}
 {% if n.reason %}<br><small>{{ n.reason }}</small>{% endif %}{% if n.rejection %} <a href="/rejection/{{ n.rejection.id }}">chat</a>{% endif %}</td>
 <td><form method="post" action="/inbox/action" class="actions"><input type="hidden" name="id" value="{{ n.id }}">
 <button name="action" value="undo"{% if not n.file_name %} disabled{% endif %}>Undo</button></form></td></tr>

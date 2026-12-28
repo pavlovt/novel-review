@@ -63,7 +63,7 @@
         <div class="card">
           <a href="/novel/{{ n.id }}"><img class="cover" src="/cover/{{ n.id }}" alt="" loading="lazy" onerror="this.parentElement.remove()"></a>
           <input type="checkbox" name="id" value="{{ n.id }}" form="bulk-{{ b.id }}">
-          <a href="/novel/{{ n.id }}">{{ n.title }}</a> &middot; {{ n.site }}
+          <a href="/novel/{{ n.id }}">{{ n.title }}</a>{{ cycle_tag(n) }} &middot; {{ n.site }}
           {% if n.score %}&middot; AI {{ "%.1f"|format(n.score.total) }}: {{ n.score.reason }}{% endif %}
           {% if n.id in favorites %}<span class="state state-favorite">&#9733; favorite</span>{% endif %}
           <br>{{ badges(n.stages) }}
@@ -88,7 +88,7 @@
       <table>
         {% for n in b.discarded_books %}
         <tr>
-          <td><a href="/novel/{{ n.id }}">{{ n.title }}</a></td>
+          <td><a href="/novel/{{ n.id }}">{{ n.title }}</a>{{ cycle_tag(n) }}</td>
           <td>{{ badges(n.stages) }}<br>{{ n.file_name or "file deleted" }}{% if n.reason %}<br><small>{{ n.reason }}</small>{% endif %}{% if n.rejection %} <a href="/rejection/{{ n.rejection.id }}">chat</a>{% endif %}</td>
           <td>
             <div class="actions">
@@ -111,7 +111,7 @@
         <tr><th>Title</th><th>Site</th><th>State</th><th>AI score</th><th>Why</th><th>Actions</th></tr>
         {% for n in b.other_books %}
         <tr>
-          <td><a href="/novel/{{ n.id }}">{{ n.title }}</a></td>
+          <td><a href="/novel/{{ n.id }}">{{ n.title }}</a>{{ cycle_tag(n) }}</td>
           <td>{{ n.site }}</td>
           <td>{{ state_badge(n) }}</td>
           <td>{% if n.score %}{{ "%.2f"|format(n.score.total) }}{% else %}&ndash;{% endif %}</td>

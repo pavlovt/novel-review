@@ -26,6 +26,9 @@ D:/Books/novels/
 
 `config.yaml` and `config.ru.yaml` can name the same `library_dir`: each language uses its own folder in it.
 
+A [cycle](russian.md#cycles) of Russian books is one folder where a book is one file: `Cycle - Author/01 - Title.epub`,
+`02 - Title.epub`, and so on. It moves as a whole when you mark it read, discard it or change its run.
+
 ## Batches
 
 Every run is a batch. Its books are kept together in one inbox folder, so you can read a batch one book at a time.

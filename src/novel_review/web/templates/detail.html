@@ -3,10 +3,11 @@
 {% block title %}{{ novel.title }}{% endblock %}
 {% block body %}
 <p><a class="back secondary" role="button" href="/candidates">&larr; Back</a></p>
-<h1>{{ novel.title }}</h1>
+<h1>{{ novel.title }}{% if novel.cycle %} <small class="muted">(cycle, {{ novel.cycle }} books)</small>{% endif %}</h1>
 <p>{{ state_badge(novel) }}
   {% if original %}duplicate of <a href="/novel/{{ original.id }}">#{{ original.id }} {{ original.title }}</a> ({{ original.site }}{% if original.batch %}, run <a href="/batches?open={{ original.batch.id }}">{{ original.batch.folder }}</a>{% endif %}){{ original.why }}
   {% elif novel.reason %}{{ novel.reason }}{% endif %}</p>
+{% if in_cycle %}<p>This book is part of the cycle <a href="/novel/{{ in_cycle.id }}">{{ in_cycle.title }}</a>.</p>{% endif %}
 <div class="actions">
 {% for act, label in actions %}
   <form method="post" action="/novel/{{ novel.id }}/action">
@@ -25,10 +26,10 @@
   <button>Download</button>
 </form>
 {% endif %}
-{% if not novel.file_path %}
+{% if not novel.file_path or (novel.cycle and missing and novel.state in ("inbox", "read")) %}
 <form method="post" action="/novel/{{ novel.id }}/import" enctype="multipart/form-data" class="actions">
-  <input type="file" name="file" accept=".epub,.fb2,.zip" required>
-  {% if novel.state != "read" %}<label class="batch-picker-label">Run:
+  <input type="file" name="file" accept=".epub,.fb2,.zip" required{% if novel.cycle %} multiple aria-label="Books of the cycle"{% endif %}>
+  {% if novel.state != "read" and not novel.file_path %}<label class="batch-picker-label">Run:
   <span class="batch-picker" data-batch-picker>
     <select name="batch_id" aria-label="Target run">
       {% for b in import_batches %}
@@ -37,8 +38,9 @@
     </select>
   </span>
   </label>{% endif %}
-  <button type="submit">Import file</button>
+  <button type="submit">{{ "Import files" if novel.cycle else "Import file" }}</button>
 </form>
+{% if novel.cycle %}<p><small>Choose as many books of the cycle as you have, all at once. Each is recognised by its title or its number.</small></p>{% endif %}
 {% endif %}
 {% if favorite %}
 <p><span class="state state-favorite">&#9733; favorite</span> {{ category_labels|join(", ") }} <a href="/favorites">Favorites</a></p>
@@ -70,6 +72,29 @@
 </form>
 {% endif %}
 {% if novel.file_path %}<img class="cover-large" src="/cover/{{ novel.id }}" alt="Cover" onerror="this.remove()">{% endif %}
+{% if novel.cycle %}
+<h2>Books of the cycle</h2>
+<p>The cycle is accepted or rejected as a whole; the review reads chapters of its first book.</p>
+<table>
+<tr><th>#</th><th>Book</th><th>File</th></tr>
+{% for p in parts %}<tr><td>{{ p.number }}</td>
+<td><a href="{{ p.source_url }}" rel="noreferrer">{{ p.title }}</a></td>
+<td>{% if p.file_name %}<span class="state state-approved">downloaded</span>
+{% elif p.own_id %}<a href="/novel/{{ p.own_id }}">you have it as a single book</a>
+{% elif p.skip %}<small class="muted">not wanted</small>
+{% elif p.note %}missing<details><summary><small>Why</small></summary><small>{{ p.note }}</small></details>
+{% else %}<small class="muted">{{ "not downloaded yet" if novel.file_path else "" }}</small>{% endif %}</td></tr>
+{% endfor %}
+</table>
+{% if novel.file_path and novel.state in ("inbox", "read") %}
+<div class="actions">
+<form method="post" action="/cycles/check"><input type="hidden" name="id" value="{{ novel.id }}"><input type="hidden" name="next" value="/novel/{{ novel.id }}">
+<button type="submit">Check for new books</button></form>
+{% if missing %}<form method="post" action="/cycles/check"><input type="hidden" name="id" value="{{ novel.id }}"><input type="hidden" name="all" value="yes"><input type="hidden" name="next" value="/novel/{{ novel.id }}">
+<button type="submit" class="secondary">Look for the missing books again</button></form>{% endif %}
+</div>
+{% endif %}
+{% endif %}
 <h2>Metadata</h2>
 <dl>
   <dt>Site</dt><dd>{{ novel.site }}</dd>

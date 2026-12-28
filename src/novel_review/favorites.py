@@ -18,7 +18,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import adding, engine, library, runner, russian_sources
+from . import adding, cycle_store, engine, library, runner, russian_sources
 from .config import Config
 from .dedup import fetch_url
 from .library import LibraryError
@@ -105,6 +105,9 @@ def status(book: dict) -> tuple[str, int | None]:
     check = book["favorite"]
     if check["error"]:
         return "error", None
+    if book["cycle"]:   # counted in books: the new ones that could not be downloaded at the check
+        new = book.get("new_books", 0)
+        return ("new", new) if new else ("current", 0) if check["checked"] else ("unchecked", None)
     if check["seen"] is None:
         return "unchecked", None
     have = book["chapters"]
@@ -166,13 +169,117 @@ class Jobs:
         return True
 
 
-def check_all(job: Job, db_path, cfgs: dict[str, Config],
-              count_fn: Callable = source_count) -> None:
-    """Ask every favorite's source how many chapters it lists. Each answer is saved at once; a
-    source that fails is recorded and does not stop the others."""
+def _last_book_grew(state: State, cfg: Config, row: dict, count_fn: Callable) -> tuple[dict, int] | None:
+    """The cycle's latest book with the chapters its site lists now, when those are more than when
+    you got it (the latest book of a cycle is often still being written). None: nothing to fetch."""
+    part = next((p for p in reversed(state.cycle_parts(row["id"])) if not p["own_id"]), None)
+    if part is None or not part["file_name"]:
+        return None
+    try:
+        listed = count_fn(cfg, {**row, "url": part["url"], "source_url": part["source_url"], "cycle": 0})
+    except Exception as e:  # noqa: BLE001 - not every site gives a count
+        log.info("%s: no chapter count: %s", part["source_url"], e)
+        return None
+    return (part, listed) if listed > (part["chapters"] or 0) else None
+
+
+def update_cycle(state: State, cfgs: dict[str, Config], nid: int, count_fn: Callable = source_count,
+                 download_fn: Callable = engine.download, *, all_missing: bool = False,
+                 step: Callable[[str], None] = lambda text: None) -> str:
+    """Look for new books of a cycle you have, and download them into its folder; also the latest book
+    again when chapters were added to it. `all_missing`: try the books that were not found before
+    too. Returns what happened. Takes the run lock (runner.RunLocked if a run holds it: the new
+    books are then on the cycle's list, for the next time)."""
+    row = state.get_novel(nid)
+    if row is None or not row["cycle"] or row["state"] not in ("inbox", "read") or not row["file_path"]:
+        raise LibraryError("not a cycle whose files you have")
+    cfg, all_cfgs = config_for(cfgs, fetch_url(row)), list(cfgs.values())
+    favorite = state.get_favorite(nid) is not None
+    try:
+        added = cycle_store.refresh(state, cfg, nid)
+    except Exception as e:
+        if favorite:
+            state.record_check(nid, error=_reason(e))
+        raise
+    if favorite:
+        state.record_check(nid, seen=state.get_novel(nid)["cycle"])
+    parts = state.cycle_parts(nid)
+    wanted = cycle_store.missing(parts) if all_missing else [
+        p for p in cycle_store.missing(parts) if not p["note"] or p["note"].startswith("failed: ")]
+    grown = _last_book_grew(state, cfg, row, count_fn)
+    if not wanted and not grown:
+        return "no new books" if not added else "its new books are ones you already have"
+    lock = runner.book_lock(state, cfg, row, all_cfgs)
+    runner._acquire(lock)
+    said = []
+    tmp = library.inbox_dir(cfg, library.book_language(state, row, all_cfgs)) / f".tmp-{nid}"
+    try:
+        if wanted:
+            got = runner.fetch_parts(cfg, row, wanted, download_fn, tmp,
+                                     lambda at, of, title: step(f"book {at} of {of}, {title}"))
+            library.add_cycle_files(state, cfg, nid, got, cfgs=all_cfgs)
+            said.append(f"{len(got.files)} of {len(wanted)} books downloaded")
+            if len(got.files) < len(wanted):
+                said.append("the others are under “Cycles with missing books” on the manual list")
+        if grown:
+            part, listed = grown
+            step(f"new chapters of {part['title']}")
+            book = {**row, "url": part["url"], "source_url": part["source_url"], "title": part["title"],
+                    "author": part["author"] or row["author"], "chapters": None, "cycle": 0}
+            try:
+                path = runner._download_file(cfg, book, download_fn, tmp / "latest")
+                if library.replace_part(state, cfg, nid, part, path, cfgs=all_cfgs):
+                    said.append(f"new chapters of “{part['title']}” downloaded")
+                state.update_part(nid, part["url"], chapters=listed)
+            except LibraryError:
+                raise
+            except Exception as e:  # noqa: BLE001 - tried again at the next check
+                log.warning("%s: %s", part["source_url"], e)
+                said.append(f"new chapters of “{part['title']}” could not be downloaded: {_reason(e)}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        lock.unlink(missing_ok=True)
+    return "; ".join(said) or "no new books"
+
+
+def update_cycles(job: Job, db_path, cfgs: dict[str, Config], ids: list[int], count_fn: Callable = source_count,
+                  download_fn: Callable = engine.download, *, all_missing: bool = False) -> None:
+    """`update_cycle` for each of these, telling the job what it is at."""
+    job.total = job.total or len(ids)
     with State(db_path) as state:
-        books = state.favorites()
-        job.total = len(books)
+        for nid in ids:
+            title = job.current = (state.get_novel(nid) or {}).get("title", f"#{nid}")
+
+            def step(text: str, title: str = title) -> None:
+                job.current = f"{title}: {text}"
+            try:
+                said = update_cycle(state, cfgs, nid, count_fn, download_fn, all_missing=all_missing, step=step)
+                if said != "no new books" or len(ids) == 1:
+                    job.messages.append((True, f"{title}: {said}"))
+            except runner.RunLocked:
+                busy = (f"{title}: it has new books, but a run is going, so they were not downloaded. "
+                        "Check again when it has finished.")
+                job.messages.append((False, busy))
+            except Exception as e:  # noqa: BLE001 - one cycle must not stop the rest
+                log.warning("#%s: cycle check failed: %s", nid, e)
+                job.messages.append((False, f"{title}: {_reason(e)}"))
+            job.done += 1
+
+
+def kept_cycles(state: State) -> list[int]:
+    """The cycles whose files you have, favorites or not."""
+    return [c["id"] for c in state.cycles() if c["state"] in ("inbox", "read") and c["file_path"]]
+
+
+def check_all(job: Job, db_path, cfgs: dict[str, Config], count_fn: Callable = source_count,
+              download_fn: Callable = engine.download) -> None:
+    """Ask every favorite's source how many chapters it lists. Each answer is saved at once; a
+    source that fails is recorded and does not stop the others. Then every cycle you have is looked
+    at for new books, which are downloaded right away."""
+    with State(db_path) as state:
+        cycles = kept_cycles(state)
+        books = [b for b in state.favorites() if not b["cycle"]]
+        job.total = len(books) + len(cycles)
         last: dict[str, float] = {}   # host -> when its previous request started
         for book in books:
             job.current = book["title"]
@@ -191,6 +298,7 @@ def check_all(job: Job, db_path, cfgs: dict[str, Config],
                 log.warning("#%s: check failed: %s", book["id"], e)
                 state.record_check(book["id"], error=_reason(e))
             job.done += 1
+    update_cycles(job, db_path, cfgs, cycles, count_fn, download_fn)
 
 
 def update_book(state: State, cfgs: dict[str, Config], nid: int,
@@ -201,6 +309,8 @@ def update_book(state: State, cfgs: dict[str, Config], nid: int,
     row = state.get_novel(nid)
     if row is None or state.get_favorite(nid) is None:
         raise LibraryError(f"book #{nid} is not in Favorites")
+    if row["cycle"]:
+        return update_cycle(state, cfgs, nid, count_fn, download_fn)
     cfg = config_for(cfgs, fetch_url(row))
     all_cfgs = list(cfgs.values())
     # counted first: chapters published during the download are then found next time

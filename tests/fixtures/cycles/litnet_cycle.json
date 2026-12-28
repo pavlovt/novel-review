@@ -1,0 +1,127 @@
+{
+ "limit": 50,
+ "offset": 0,
+ "total": 10,
+ "items": [
+  {
+   "id": 611509,
+   "title": "Чужая истинная генерала Севера",
+   "alias": "chuzhaya-istinnaya-generala-severa-b611509",
+   "priority_cycle": 10,
+   "author": {
+    "name": "Мария Лунёва"
+   },
+   "flags": {
+    "is_text": true
+   }
+  },
+  {
+   "id": 566514,
+   "title": "Лекарь для проклятого генерала драконов",
+   "alias": "lekar-dlya-proklyatogo-generala-drakonov-b566514",
+   "priority_cycle": 9,
+   "author": {
+    "name": "Мария Лунёва"
+   },
+   "flags": {
+    "is_text": true
+   }
+  },
+  {
+   "id": 525931,
+   "title": "Пари на императора драконов",
+   "alias": "pari-na-imperatora-drakonov-b525931",
+   "priority_cycle": 8,
+   "author": {
+    "name": "Мария Лунёва"
+   },
+   "flags": {
+    "is_text": true
+   }
+  },
+  {
+   "id": 490999,
+   "title": "Телохранитель для дочери генерала драконов",
+   "alias": "telohranitel-dlya-docheri-generala-drakonov-b490999",
+   "priority_cycle": 7,
+   "author": {
+    "name": "Мария Лунёва"
+   },
+   "flags": {
+    "is_text": true
+   }
+  },
+  {
+   "id": 466462,
+   "title": "Чужая семья генерала драконов",
+   "alias": "chuzhaya-semya-generala-drakonov-b466462",
+   "priority_cycle": 6,
+   "author": {
+    "name": "Мария Лунёва"
+   },
+   "flags": {
+    "is_text": true
+   }
+  },
+  {
+   "id": 444052,
+   "title": "Отвергнутая невеста генерала драконов",
+   "alias": "otvergnutaya-nevesta-generala-drakonov-b444052",
+   "priority_cycle": 5,
+   "author": {
+    "name": "Мария Лунёва"
+   },
+   "flags": {
+    "is_text": true
+   }
+  },
+  {
+   "id": 259972,
+   "title": "Подаренная чёрному дракону",
+   "alias": "podarennaya-chernomu-drakonu-b259972",
+   "priority_cycle": 4,
+   "author": {
+    "name": "Мария Лунёва"
+   },
+   "flags": {
+    "is_text": true
+   }
+  },
+  {
+   "id": 420534,
+   "title": "Искушение генерала драконов",
+   "alias": "iskushenie-generala-drakonov-b420534",
+   "priority_cycle": 3,
+   "author": {
+    "name": "Мария Лунёва"
+   },
+   "flags": {
+    "is_text": true
+   }
+  },
+  {
+   "id": 420769,
+   "title": "Наваждение генерала драконов",
+   "alias": "navazhdenie-generala-drakonov-b420769",
+   "priority_cycle": 2,
+   "author": {
+    "name": "Мария Лунёва"
+   },
+   "flags": {
+    "is_text": true
+   }
+  },
+  {
+   "id": 384489,
+   "title": "Трофей генерала драконов",
+   "alias": "trofei-generala-drakonov-b384489",
+   "priority_cycle": 1,
+   "author": {
+    "name": "Мария Лунёва"
+   },
+   "flags": {
+    "is_text": true
+   }
+  }
+ ]
+}

@@ -89,7 +89,7 @@
     {% for b in active_books %}
     <tr>
       <td>
-        <a href="/novel/{{ b.id }}">{{ b.title }}</a>{% if b.carried %} <small>({{ "accepted by an earlier run" if b.state == "approved" else "found by an earlier run" }})</small>{% endif %}
+        <a href="/novel/{{ b.id }}">{{ b.title }}</a>{{ cycle_tag(b) }}{% if b.carried %} <small>({{ "accepted by an earlier run" if b.state == "approved" else "found by an earlier run" }})</small>{% endif %}
         <br><small class="muted">{{ b.site }}{% if b.author %} &middot; {{ b.author }}{% endif %}</small>
       </td>
       <td><span class="state state-{{ b.status_class }}">{{ b.status_label }}</span></td>
@@ -107,7 +107,7 @@
           {% if b.progress and b.progress.total and b.progress.started %}
             <progress max="{{ b.progress.total }}" value="{{ b.progress.done }}"></progress>
             <small>{{ b.progress.done }} / {{ b.progress.total }} chapters &middot; {{ b.progress.pct }}% done</small>
-          {% else %}<span class="state state-running">Downloading&hellip;</span>{% endif %}
+          {% else %}<span class="state state-running">{{ b.download_label if b.cycle else "Downloading" }}&hellip;</span>{% if b.download_title %}<br><small class="muted">{{ b.download_title }}</small>{% endif %}{% endif %}
         {% elif b.download_status == "queued" %}<span class="state state-hold">Queued (not started)</span>
         {% elif b.download_status == "error" %}<span class="state state-failed">Failed</span>
         {% elif b.download_status == "skipped" %}<small class="muted">Not downloaded</small>
@@ -126,7 +126,7 @@
     <tr><th>Book</th><th>Failed at</th><th>Why</th><th>Tried again</th></tr>
     {% for b in snap.failed %}
     <tr>
-      <td><a href="/novel/{{ b.id }}">{{ b.title }}</a><br><small class="muted">{{ b.site }}</small></td>
+      <td><a href="/novel/{{ b.id }}">{{ b.title }}</a>{{ cycle_tag(b) }}<br><small class="muted">{{ b.site }}</small></td>
       <td>{{ b.error_when | localtime }}</td>
       <td class="why"><strong class="flag-note">{{ "Download" if b.error_step == "download" else "Review" }} failed ({{ b.error_attempts }}&times;): {{ b.error_plain }}</strong></td>
       <td>{{ b.next_try }}</td>
@@ -142,7 +142,7 @@
     {% for rbook in snap.rejected|reverse %}
     <tr>
       <td>
-        <a href="/novel/{{ rbook.id }}">{{ rbook.title }}</a>{% if rbook.confirmed %} {{ state_badge(rbook) }}{% endif %}
+        <a href="/novel/{{ rbook.id }}">{{ rbook.title }}</a>{{ cycle_tag(rbook) }}{% if rbook.confirmed %} {{ state_badge(rbook) }}{% endif %}
         <br><small class="muted">{{ rbook.site }}{% if rbook.author %} &middot; {{ rbook.author }}{% endif %}</small>
       </td>
       <td>{% if rbook.stage_label %}{{ rbook.stage_label }} <small class="muted">({{ rbook.stage }})</small>{% elif rbook.stage %}{{ rbook.stage }}{% else %}&ndash;{% endif %}</td>
@@ -182,7 +182,7 @@
 {% if failed_books %}
 <h2>Failed books: {{ failed_books.total }}</h2>
 <p>{{ failed_books.waiting }} will be tried again by a later run that covers {{ "it" if failed_books.waiting == 1 else "them" }}{% if failed_books.blocked %}; {{ failed_books.blocked }} cannot be tried as things are{% endif %}{% if failed_books.gave_up %}; {{ failed_books.gave_up }} failed too often, and no run tries them again until you say so{% endif %}.</p>
-<ul>{% for b in failed_books.books %}<li><a href="/novel/{{ b.id }}">{{ b.title }}</a>: {{ b.when }}</li>{% endfor %}{% if failed_books.more %}<li class="muted">and {{ failed_books.more }} more</li>{% endif %}</ul>
+<ul>{% for b in failed_books.books %}<li><a href="/novel/{{ b.id }}">{{ b.title }}</a>{{ cycle_tag(b) }}: {{ b.when }}</li>{% endfor %}{% if failed_books.more %}<li class="muted">and {{ failed_books.more }} more</li>{% endif %}</ul>
 <p>Why they failed:</p>
 <ul>{% for why, n in failed_books.reasons %}<li>{{ n }}&times; {{ why }}</li>{% endfor %}</ul>
 {% if failed_books.gave_up %}<form method="post" action="/errors/clear"><button type="submit">Let the next run try all of them again</button></form>{% endif %}

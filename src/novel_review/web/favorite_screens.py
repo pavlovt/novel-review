@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 
-from .. import engine, favorites, library
+from .. import cycle_store, engine, favorites, library
 from ..library import LibraryError
 from ..state import State
 from .run_screens import _back, _form, _int, _one, configs_by_language, safe_next
@@ -43,10 +43,14 @@ def register(app: FastAPI, templates, db_path, config_path, count_fn=None, downl
         labels = {c["id"]: c["name"] if c["parent_id"] is None
                   else f"{names[c['parent_id']]} › {c['name']}" for c in categories}
         for b in books:
+            if b["cycle"]:
+                parts = st.cycle_parts(b["id"])
+                b["new_books"] = len(cycle_store.untried(parts))
+                b["have_books"] = sum(1 for p in parts if p["file_name"] or p["own_id"])
             b["kind"], b["new"] = favorites.status(b)
             b["category_ids"] = member.get(b["id"], set())
             b["labels"] = sorted((labels[i] for i in b["category_ids"]), key=str.casefold)
-            b["has_file"] = bool(b["file_path"]) and os.path.isfile(b["file_path"])
+            b["has_file"] = bool(b["file_path"]) and os.path.exists(b["file_path"])
         # a category also holds what is in its subcategories
         within = {c["id"]: {c["id"], *(s["id"] for s in c["children"])} for c in tree}
         for c in categories:
@@ -61,7 +65,7 @@ def register(app: FastAPI, templates, db_path, config_path, count_fn=None, downl
             chosen, shown = "", books
         report = {kind: [b for b in books if b["kind"] == kind]
                   for kind in ("new", "unknown", "fewer", "error", "current", "unchecked")}
-        return {"books": shown, "total": len(books), "tree": tree, "labels": labels,
+        return {"books": shown, "total": len(books), "cycles": len(favorites.kept_cycles(st)), "tree": tree, "labels": labels,
                 "counts": counts, "uncategorised": sum(1 for b in books if not b["category_ids"]),
                 "chosen": chosen, "lang": lang, "report": report,
                 "checked": max((b["favorite"]["checked"] or "" for b in books), default=""),
@@ -94,7 +98,19 @@ def register(app: FastAPI, templates, db_path, config_path, count_fn=None, downl
         if not cfgs:
             return _back(back, err="cannot load config")
         return _start(back, "check",
-                      lambda job: favorites.check_all(job, db_path, cfgs, count_fn))
+                      lambda job: favorites.check_all(job, db_path, cfgs, count_fn, download_fn))
+
+    @app.post("/cycles/check")
+    async def check_cycles(request: Request):
+        """New books of the chosen cycles; with all=yes also those that were not found before."""
+        form = _form(await request.body())
+        ids = [i for i in (_int(x) for x in form.get("id", [])) if i is not None]
+        back = safe_next(_one(form, "next"), default="/manual")
+        cfgs = configs_by_language(config_path)
+        if not cfgs or not ids:
+            return _back(back, err="choose at least one cycle" if cfgs else "cannot load config")
+        return _start(back, "cycle", lambda job: favorites.update_cycles(
+            job, db_path, cfgs, ids, count_fn, download_fn, all_missing=_one(form, "all") == "yes"))
 
     @app.post("/favorites/update")
     async def update(request: Request):

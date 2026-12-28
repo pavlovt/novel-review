@@ -19,8 +19,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
+from markupsafe import Markup
 
-from .. import library, progress, read_downloads, runner
+from .. import cycle_store, library, progress, read_downloads, runner
 from ..config import language_configs, load_config
 from ..filters import Candidate, matching_categories
 from ..library import LibraryError
@@ -36,6 +37,7 @@ FAILED_SHOWN = 30   # failed books named on the dashboard
 MIN_POLL_SECONDS = 1.0
 MAX_POLL_SECONDS = 60.0
 MOST_BOOKS = 9999   # per category, when you change a run
+CYCLE_UPLOAD = 5    # the files uploaded together for a cycle may be this many times the largest book
 
 
 # The fixed pipeline, in order (PLAN §3): (stage key in stage_results, label).
@@ -53,6 +55,12 @@ def short_run(name: str, limit: int = 48) -> str:
     number = re.search(r" \(\d+\)$", name)
     end = "\u2026" + (number.group() if number else "")
     return name[:limit - len(end)].rstrip(" ,") + end
+
+
+def cycle_tag(novel: dict) -> Markup:
+    """The mark beside the title of a row that is a whole cycle."""
+    n = novel.get("cycle") or 0
+    return Markup(f' <span class="state state-cycle">cycle, {int(n)} books</span>') if n else Markup("")
 
 
 def _fmt(v) -> str:
@@ -94,15 +102,20 @@ def pipeline_stages(st: State, novel: dict) -> list[dict]:
 
 
 def open_file(path: str) -> None:
-    """Open an EPUB in the default app (Windows only)."""
+    """Open an EPUB in the default app, or the folder of a cycle in the file manager (Windows only)."""
     if not path or not str(path).strip():
         raise LibraryError("EPUB path is empty")
     p = Path(path)
     if p.is_symlink():
         raise LibraryError(f"refusing symlink path: {p}")
+    resolved = p.resolve()
+    if resolved.is_dir():
+        if not hasattr(os, "startfile"):
+            raise LibraryError("opening folders is only supported on Windows")
+        os.startfile(str(resolved))  # type: ignore[attr-defined]
+        return
     if p.suffix.lower() != ".epub":
         raise LibraryError(f"not an .epub file: {p}")
-    resolved = p.resolve()
     if resolved.suffix.lower() != ".epub":
         raise LibraryError(f"not an .epub file: {resolved}")
     if not resolved.is_file():
@@ -278,6 +291,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
 
     templates.env.filters["localtime"] = localtime
     templates.env.filters["short_run"] = short_run
+    templates.env.globals["cycle_tag"] = cycle_tag
 
     # dashboard ---------------------------------------------------------------
     def _when_tried(st: State, book: dict, cfgs: dict) -> tuple[str, str]:
@@ -729,10 +743,30 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             books = [{**n, "reason": (st.get_stage(n["id"], "manual") or {}).get("reason", ""),
                       "score": (st.get_scores(n["id"]) or [None])[-1]}
                      for n in runner.manual_books(st)]
+            incomplete = [{**c, "missing": lacks} for c in st.cycles() if c["state"] in ("inbox", "read")
+                          and c["file_path"] and (lacks := cycle_store.missing(c["parts"]))]
         for b in books:       # stored urls have no scheme: put https:// back, never link other schemes
             u = fetch_url(b)
+            if b["cycle"]:
+                u = "https://" + b["url"]
             b["link"] = u if urlsplit(u).scheme in ("http", "https") else ""
-        return page(request, "manual.html", {"books": books})
+        return page(request, "manual.html", {"books": books, "incomplete": incomplete,
+                                             "job": app.state.jobs.job if app.state.jobs.job
+                                             and app.state.jobs.job.kind == "cycle" else None})
+
+    @app.post("/manual/dismiss-missing")
+    async def dismiss_missing(request: Request):
+        """You do not want the missing books of these cycles: no list and no check has them any more."""
+        ids = [i for i in (_int(x) for x in _form(await request.body()).get("id", [])) if i is not None]
+        if not ids:
+            return _back("/manual", err="tick at least one cycle")
+        n = 0
+        with State(db_path) as st:
+            for nid in ids:
+                for p in cycle_store.missing(st.cycle_parts(nid)):
+                    st.update_part(nid, p["url"], skip=1)
+                    n += 1
+        return _back("/manual", msg=f"missing books dismissed: {n}")
 
     @app.post("/manual/dismiss")
     async def manual_dismiss(request: Request):
@@ -748,24 +782,78 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                     done += 1
         return _back("/manual", msg=f"dismissed: {done}")
 
-    def _multipart_fields(content_type: str, body: bytes) -> tuple[tuple[str, bytes] | None, dict[str, str]]:
-        """Extract the (filename, bytes) of the 'file' part and text form fields from multipart/form-data."""
+    def _multipart_fields(content_type: str, body: bytes) -> tuple[list[tuple[str, bytes]], dict[str, str]]:
+        """Extract the (filename, bytes) of the 'file' parts and text form fields from multipart/form-data."""
         if not content_type.lower().startswith("multipart/form-data"):
-            return None, {}
+            return [], {}
         header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1", "replace")
         msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(header + body)
-        uploaded: tuple[str, bytes] | None = None
+        uploaded: list[tuple[str, bytes]] = []
         fields: dict[str, str] = {}
         for part in msg.iter_parts():
             if part.get_content_disposition() != "form-data":
                 continue
             name = part.get_param("name", header="content-disposition")
             if name == "file":
-                uploaded = ((part.get_filename() or "").strip(), part.get_payload(decode=True) or b"")
+                uploaded.append(((part.get_filename() or "").strip(), part.get_payload(decode=True) or b""))
             elif isinstance(name, str) and name:
                 payload = part.get_payload(decode=True) or b""
                 fields[name] = payload.decode("utf-8", "replace").strip()
         return uploaded, fields
+
+    def import_cycle_files(novel_id: int, uploaded: list[tuple[str, bytes]], raw_batch: str, back: str):
+        """Add uploaded books to a cycle's folder. Each is matched with a missing book of the cycle by
+        its title or number; one that cannot be is kept under its own name."""
+        from .. import cycles, fb2
+        bad = []
+        try:
+            c = cfg()
+            cfgs = list(configs_by_language(config_path).values()) or [c]
+            with State(db_path) as st, tempfile.TemporaryDirectory(prefix="novel-import-") as tmp:
+                novel = st.get_novel(novel_id)
+                lang = library.book_language(st, novel, cfgs)
+                bid = _int(raw_batch) if raw_batch and raw_batch != "hand" else None
+                if raw_batch == "hand":
+                    bid = library.named_batch(st, lang, library.HAND_BATCH)["id"]
+                elif raw_batch and (bid is None or (st.get_batch(bid) or {}).get("language") != lang):
+                    return _back(back, err="choose a valid run for this cycle's language")
+                files, names = [], []
+                for i, (filename, data) in enumerate(uploaded):
+                    epub, stem = Path(tmp) / f"{i}.epub", re.sub(r"(?i)(\.fb2)?\.(epub|fb2|zip)$", "", Path(filename).name)
+                    try:
+                        if fb2.is_valid_epub(data):
+                            epub.write_bytes(data)
+                        elif len(data) <= fb2.MAX_BOOK_BYTES and Path(filename).suffix.lower() in (".fb2", ".zip"):
+                            fb2.fb2_to_epub(data, epub, fallback_title=stem, fallback_author=novel["author"] or "")
+                        else:
+                            raise fb2.Fb2Error("not a book")
+                        title = library.read_epub_meta(epub)[0]
+                    except (fb2.Fb2Error, LibraryError):
+                        bad.append(filename or f"file {i + 1}")
+                        continue
+                    files.append((stem, epub))
+                    names.append([title, stem])
+                if not files:
+                    return _back(back, err="choose valid .epub, .fb2, or .fb2.zip files")
+                parts = [p for p in st.cycle_parts(novel_id) if not p["file_name"]]
+                found = cycles.match_files(names, parts, novel["title"])
+                extra: dict[str, Path] = {}
+                for i, (stem, epub) in enumerate(files):
+                    if i not in found:
+                        name, n = stem or "book", 2
+                        while name in extra:
+                            name, n = f"{stem} ({n})", n + 1
+                        extra[name] = epub
+                library.add_cycle_files(st, c, novel_id, cycles.Fetched({url: files[i][1] for i, url in found.items()}),
+                                        cfgs=cfgs, batch_id=bid, extra=extra)
+                st.clear_stages(novel_id, ["manual", "error"])
+                st.drop_pending(novel_id)
+        except (LibraryError, fb2.Fb2Error, OSError) as e:
+            return _back(back, err=f"could not import the files: {e}")
+        msg = f"imported {len(files)} book{'s' if len(files) != 1 else ''}"
+        if extra:
+            msg += f"; not recognised as a book of the cycle, kept in its folder: {', '.join(extra)}"
+        return _back(back, msg=msg, err=f"not a valid book file: {', '.join(bad)}" if bad else "")
 
     @app.post("/novel/{novel_id}/import")
     async def import_book_file(request: Request, novel_id: int):
@@ -773,16 +861,22 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         a book on the read list stays there."""
         from .. import fb2
         back = f"/novel/{novel_id}"
+        with State(db_path) as st:
+            is_cycle = bool((st.get_novel(novel_id) or {}).get("cycle"))
+        limit = fb2.MAX_BOOK_BYTES * (CYCLE_UPLOAD if is_cycle else 1) + 1024 * 1024
+        too_large = "the files are too large together: import them in several goes" if is_cycle else "file is too large"
         length = request.headers.get("content-length")
-        if length and length.isdigit() and int(length) > fb2.MAX_BOOK_BYTES + 1024 * 1024:
-            return _back(back, err="file is too large")
+        if length and length.isdigit() and int(length) > limit:
+            return _back(back, err=too_large)
         body = await request.body()
-        if len(body) > fb2.MAX_BOOK_BYTES + 1024 * 1024:
-            return _back(back, err="file is too large")
+        if len(body) > limit:
+            return _back(back, err=too_large)
         uploaded, fields = _multipart_fields(request.headers.get("content-type", ""), body)
-        if uploaded is None:
+        if not uploaded or not any(name or data for name, data in uploaded):
             return _back(back, err="choose a file to import")
-        filename, data = uploaded
+        if is_cycle:
+            return import_cycle_files(novel_id, uploaded, fields.get("batch_id", ""), back)
+        filename, data = uploaded[0]
         if not data:
             return _back(back, err="uploaded file is empty")
         if len(data) > fb2.MAX_BOOK_BYTES:
@@ -897,7 +991,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                             if novel is None or not novel["file_path"]:
                                 raise LibraryError("book has no file")
                             try:
-                                library.check_library_epub(c, novel["file_path"], must_exist=True, cfgs=cfgs)
+                                library.check_library_file(c, novel, must_exist=True, cfgs=cfgs)
                             except LibraryError:
                                 # an imported book may still sit where it was found, outside the
                                 # library: then its recorded file: URL must name exactly this file

@@ -131,6 +131,7 @@ def parse_listing(html: str, base: str, free_only: bool = False) -> list[ListIte
         rating_el = card.select_one(".rating-sticker")
         views_el = card.select_one(".views-sticker")
         votes = _int(_text(rating_el)) if rating_el else (_int(_text(views_el)) if views_el else None)
+        cycle = card.select_one("a[href*='/cycles/']")
         cand = Candidate(
             url=url,
             title=title,
@@ -140,6 +141,7 @@ def parse_listing(html: str, base: str, free_only: bool = False) -> list[ListIte
             tags=list(dict.fromkeys(tags)),
             status=status,
             votes=votes,
+            cycle_url=urljoin(base, cycle["href"].split("?", 1)[0]) if cycle else "",
         )
         items.append(ListItem(url, title, author, cand))
     return items

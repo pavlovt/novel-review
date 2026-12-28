@@ -8,7 +8,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from . import engine, library, runner, samlib
+from . import cycle_store, engine, library, runner, samlib
 from .config import Config
 from .dedup import check_duplicate, fetch_url
 from .favorites import Job, _monotonic, _reason, config_for
@@ -26,7 +26,8 @@ def can_download(book: dict) -> bool:
 
 
 def download_read(state: State, cfgs: dict[str, Config], nid: int,
-                  download_fn: Callable = engine.download) -> str:
+                  download_fn: Callable = engine.download,
+                  step: Callable[[int, int, str], None] | None = None) -> str:
     """Download a read book straight to the read folder; it stays read. Returns what happened.
     Takes the run lock of the book's language (runner.RunLocked if a run holds it)."""
     row = state.get_novel(nid)
@@ -38,14 +39,14 @@ def download_read(state: State, cfgs: dict[str, Config], nid: int,
     runner._acquire(lock)
     try:
         # under the lock, so that no run can be fetching a copy of it meanwhile
-        have = [Candidate.from_row(n) for n in state.novels_in_states(("inbox", "downloaded", "read"))
-                if n["file_path"]]
+        have, _ = cycle_store.known_copies(
+            state, row, [n for n in state.novels_in_states(("inbox", "downloaded", "read")) if n["file_path"]])
         copy = check_duplicate(Candidate.from_row(row), have, cfg.dedup, state.decided_pairs())
         if copy.kind == "duplicate":
             return f"not downloaded: you already have it from {copy.match.site}"
         tmp = library.inbox_dir(cfg, library.book_language(state, row, all_cfgs)) / f".tmp-{nid}"
         try:
-            path = runner._download_file(cfg, row, download_fn, tmp)
+            path = runner._download_file(cfg, runner.with_parts(state, row), download_fn, tmp, step)
             library.add_read_file(state, cfg, nid, path, cfgs=all_cfgs)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -115,8 +116,11 @@ class ReadDownloads:
     def _one(job: Job, state: State, cfgs, nid: int, download_fn) -> None:
         book = state.get_novel(nid)
         title = job.current = book["title"] if book else f"#{nid}"
+
+        def step(at: int, of: int, part: str) -> None:   # a cycle: which of its books
+            job.current = f"{title}: book {at} of {of}, {part}"
         try:
-            job.messages.append((True, f"{title}: {download_read(state, cfgs, nid, download_fn)}"))
+            job.messages.append((True, f"{title}: {download_read(state, cfgs, nid, download_fn, step)}"))
         except runner.RunLocked:
             busy = (f"{title}: not downloaded, because a run or another download is going. "
                     "Try again when it has finished.")

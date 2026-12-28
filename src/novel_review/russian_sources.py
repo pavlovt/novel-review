@@ -537,7 +537,9 @@ def _litmarket_blocks_to_chapters(blocks: list) -> list[tuple[str, str]]:
     return chapters
 
 
-def _litmarket_reader_data(url: str, get: HttpGet) -> tuple[str, str, list[tuple[str, str]]]:
+def _litmarket_reader_data(url: str, get: HttpGet, *, whole: bool = False) -> tuple[str, str, list[tuple[str, str]]]:
+    """Title, author and chapters as the reader gives them. For a paid book those are only its free
+    fragment, which `whole` refuses."""
     slug = _litmarket_slug(url)
     if not slug:
         raise samlib.NoFreeCopy(f"litmarket.ru: cannot parse book slug from {url}")
@@ -564,6 +566,9 @@ def _litmarket_reader_data(url: str, get: HttpGet) -> tuple[str, str, list[tuple
     book = rdata.get("book") if isinstance(rdata, dict) else None
     if not isinstance(book, dict):
         raise samlib.NoFreeCopy(f"litmarket.ru: missing book info for {slug}")
+    price = book.get("price")
+    if whole and isinstance(price, (int, float)) and price > 0 and not book.get("ebookIsBought"):
+        raise samlib.NoFreeCopy(f"litmarket.ru: book is paid ({url})")
     ebook_id = book.get("ebookId") or book.get("ebook_id")
     if not ebook_id:
         raise samlib.NoFreeCopy(f"litmarket.ru: missing ebook id for {slug}")
@@ -599,7 +604,7 @@ def download_litmarket(
                               text_length=text_length, get=get)
     if direct is not None:
         return direct
-    r_title, r_author, chapters = _litmarket_reader_data(url, get)
+    r_title, r_author, chapters = _litmarket_reader_data(url, get, whole=True)
     total_len = sum(len(body) for _, body in chapters)
     if text_length and total_len < text_length * samlib.MIN_SIZE_SHARE:
         raise samlib.NoFreeCopy(f"litmarket.ru: book text looks incomplete ({total_len} chars)")
@@ -1353,7 +1358,7 @@ def download_russian(
     rate_limit = site_cfg.rate_limit if site_cfg else None
 
     if host == "author.today":
-        unknown = None
+        unknown = failed = None
         try:
             details = author_today_details(url, get=getter)
         except samlib.SamlibError as e:
@@ -1364,10 +1369,13 @@ def download_russian(
                 return download_fn(fetch_url(row), out_dir, rate_limit=rate_limit)
             except Exception as e:  # noqa: BLE001 - fall back to free mirrors
                 log.info("author.today free download failed for %s: %s; trying mirrors", url, e)
+                failed = e
         try:
             return fetch_free_epub(row, out_dir, cache, download_fn=download_fn, get=getter,
                                    text_length=text_length, skip_host=host)
         except samlib.NoFreeCopy as e:
+            if failed is not None:   # the work is free, so there is a copy: tried again next run
+                raise samlib.SamlibError(f"the free download from author.today failed ({failed}); {e}") from e
             if unknown is None:
                 raise
             # not "no free copy": the work itself may be free, so a later run tries again

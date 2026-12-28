@@ -13,6 +13,7 @@ import contextlib
 import os
 import re
 import shutil
+import tempfile
 import zipfile
 from datetime import date
 from pathlib import Path
@@ -21,8 +22,10 @@ from xml.etree import ElementTree as ET
 
 from . import engine, fb2
 from .config import Config
+from .cycles import Fetched
 from .dedup import check_duplicate
 from .filters import Candidate, matching_categories
+from .samlib import title_score
 from .state import State
 
 INBOX, DISCARDED, READ = "_inbox", "_discarded", "_read"
@@ -70,6 +73,28 @@ def check_library_epub(cfg: Config, path: str | Path, *, must_exist: bool = Fals
     if must_exist and not resolved.is_file():
         raise LibraryError(f"EPUB file not found: {p}")
     return resolved
+
+
+def check_library_file(cfg: Config, novel: dict, *, must_exist: bool = False, cfgs=()) -> Path:
+    """`check_library_epub` for any stored book: the EPUB of a single one, the folder of a cycle.
+    That folder must be one a cycle can have: right inside a run's folder, _read or _discarded."""
+    if not novel.get("cycle"):
+        return check_library_epub(cfg, novel["file_path"], must_exist=must_exist, cfgs=cfgs)
+    raw = novel["file_path"] or ""
+    if not raw.strip():
+        raise LibraryError("the cycle has no folder")
+    p = Path(raw)
+    if p.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(p):
+        raise LibraryError(f"refusing linked folder: {p}")
+    resolved = p.resolve()
+    for root in {Path(c.download.library_dir).resolve() for c in (cfgs or (cfg,)) if c.download.library_dir}:
+        if resolved.is_relative_to(root):
+            parts = resolved.relative_to(root).parts
+            if len(parts) == (4 if len(parts) > 1 and parts[1] == INBOX else 3) and parts[1] in (INBOX, READ, DISCARDED):
+                if must_exist and not resolved.is_dir():
+                    raise LibraryError(f"folder not found: {p}")
+                return resolved
+    raise LibraryError(f"not the folder of a cycle in the library: {p}")
 
 
 def _read_zip_member(z: zipfile.ZipFile, name: str, max_bytes: int) -> bytes:
@@ -267,7 +292,7 @@ def move_book_to_batch(state: State, cfg: Config, nid: int, target_batch_id: int
     if novel["state"] == "inbox" and novel.get("file_path"):
         is_external = False
         try:
-            check_library_epub(cfg, novel["file_path"], must_exist=True, cfgs=cfgs)
+            check_library_file(cfg, novel, must_exist=True, cfgs=cfgs)
         except LibraryError:
             if (novel.get("site") == "local"
                     and str(novel.get("url") or "").startswith("file:")):
@@ -337,8 +362,29 @@ def _discard_partial(src: Path, target: Path) -> None:
             target.unlink(missing_ok=True)
 
 
+def _unique_dir(folder: Path, name: str) -> Path:
+    target, n = folder / name, 2
+    while target.exists():
+        target = folder / f"{name} ({n})"
+        n += 1
+    return target
+
+
 def _move(state: State, novel: dict, dest_dir: Path) -> Path:
-    """Move the novel's EPUB into dest_dir under a unique name; returns the new path."""
+    """Move the novel's EPUB into dest_dir under a unique name; returns the new path. A cycle's
+    folder moves as a whole, or (one of its books is open) not at all."""
+    if novel["cycle"]:
+        src = Path(novel["file_path"] or "")
+        if not novel["file_path"] or not src.is_dir():
+            raise LibraryError(f"folder of '{novel['title']}' not found: {src}")
+        if src.parent.resolve() == dest_dir.resolve():
+            return src
+        target = _unique_dir(dest_dir, src.name)
+        try:
+            os.rename(src, target)   # never a copy: shutil.move would leave half of an open folder behind
+        except PermissionError as e:
+            raise LibraryError(f"cannot move '{src.name}': close its books in your reader and try again") from e
+        return target
     return _move_path(novel["file_path"] or "", novel["title"], dest_dir)
 
 
@@ -349,9 +395,97 @@ def _filename(novel: dict) -> str:
 
 
 # inbox, accept, discard ----------------------------------------------------
-def add_to_inbox(state: State, cfg: Config, nid: int, epub_path: str | Path, *, cfgs=(),
-                 batch_id: int | None = None) -> Path:
+def _part_name(part: dict, count: int) -> str:
+    return f"{part['number']:0{max(2, len(str(count)))}d} - {_safe_name(part['title']) or 'untitled'}.epub"
+
+
+def add_cycle_files(state: State, cfg: Config, nid: int, fetched: Fetched, *, cfgs=(),
+                    batch_id: int | None = None, extra: dict[str, Path] | None = None) -> Path:
+    """File books of a cycle in its folder (made when it has none yet): '01 - Title.epub', ... The
+    notes say why the others have no file. `extra`: files that are no known book of the cycle,
+    kept under their own names. A cycle that waited for its files goes to the inbox."""
     novel = _book(state, nid)
+    if novel["state"] == "discarded":
+        raise LibraryError(f"'{novel['title']}' is discarded: undo that first")
+    extra = extra or {}
+    parts = {p["url"]: p for p in state.cycle_parts(nid)}
+    lang = book_language(state, novel, cfgs or (cfg,))
+    folder = Path(novel["file_path"]) if novel["file_path"] else None
+    if folder is not None:
+        folder = check_library_file(cfg, novel, cfgs=cfgs)
+    fresh = folder is None or not folder.is_dir()
+    if fresh and not fetched.files and not extra:
+        raise LibraryError("no file for the cycle")
+    if fresh:
+        if novel["state"] == "read":
+            base = read_dir(cfg, lang)
+        else:
+            batch = state.get_batch(batch_id) if batch_id is not None else _batch_of(state, novel, lang)
+            if batch is None:
+                raise LibraryError(f"no run with id {batch_id}")
+            if batch["language"] != lang:
+                raise LibraryError(f"run '{batch['folder']}' is for {batch['language']} books, this one is {lang}")
+            base = inbox_dir(cfg, lang, batch["folder"])
+        folder = _unique_dir(base, Path(_filename(novel)).name.removesuffix(".epub"))
+        folder.mkdir()
+    placed: dict[str, Path] = {}
+    done: list[Path] = []
+    try:
+        for url, src in fetched.files.items():
+            target = _unique(folder, _part_name(parts[url], len(parts)))
+            _move_file(Path(src), target)
+            placed[url] = target
+            done.append(target)
+        for name, src in extra.items():
+            target = _unique(folder, f"{_safe_name(name) or 'book'}.epub")
+            _move_file(Path(src), target)
+            done.append(target)
+    except OSError:   # only files put here just now are taken away again
+        for path in done:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+        if fresh:
+            with contextlib.suppress(OSError):
+                folder.rmdir()
+        raise
+    for url, path in placed.items():
+        try:
+            chapters = engine.epub_chapter_count(path) or None
+        except engine.EngineError:
+            chapters = None
+        state.update_part(nid, url, file_name=path.name, note="", skip=0, chapters=chapters)
+    for url, note in fetched.notes.items():
+        if url in parts and url not in placed:
+            state.update_part(nid, url, note=note)
+    if fresh and novel["state"] != "read":
+        if batch_id is not None:
+            state.set_novel_batch(nid, batch_id)
+        state.set_state(nid, "inbox", file_path=str(folder))
+        if novel.get("run_id") and not novel["file_path"]:
+            _count_in_run(state, novel, [c for c in cfgs or (cfg,) if getattr(c, "language", "en") == lang])
+    elif fresh:
+        state.set_file_path(nid, str(folder))
+    return folder
+
+
+def replace_part(state: State, cfg: Config, nid: int, part: dict, new_path: str | Path, *, cfgs=()) -> bool:
+    """Put a newer download of one book of a cycle over its file, only when it holds more text."""
+    old = check_library_file(cfg, _book(state, nid), must_exist=True, cfgs=cfgs) / part["file_name"]
+    if old.is_file() and _text_length(Path(new_path)) <= _text_length(old):
+        return False
+    try:
+        os.replace(new_path, old)
+    except PermissionError as e:
+        raise LibraryError(f"cannot replace '{old.name}': close the book in your reader and try again") from e
+    return True
+
+
+def add_to_inbox(state: State, cfg: Config, nid: int, epub_path: str | Path | Fetched, *, cfgs=(),
+                 batch_id: int | None = None) -> Path:
+    """File a download: one EPUB, or what was found of a cycle."""
+    novel = _book(state, nid)
+    if isinstance(epub_path, Fetched):
+        return add_cycle_files(state, cfg, nid, epub_path, cfgs=cfgs, batch_id=batch_id)
     src = Path(epub_path)
     if not src.is_file():
         raise LibraryError(f"EPUB not found: {src}")
@@ -446,11 +580,13 @@ def mark_read(state: State, cfg: Config, nid: int, *, cfgs=()) -> Path:
     return target
 
 
-def add_read_file(state: State, cfg: Config, nid: int, epub_path: str | Path, *, cfgs=()) -> Path:
+def add_read_file(state: State, cfg: Config, nid: int, epub_path: str | Path | Fetched, *, cfgs=()) -> Path:
     """File the download of a book that was marked as read before it had a file. It stays read."""
     novel = _book(state, nid)
     if novel["state"] != "read" or novel["file_path"]:   # changed while the download ran
         raise LibraryError(f"'{novel['title']}' is no longer a read book without a file")
+    if isinstance(epub_path, Fetched):
+        return add_cycle_files(state, cfg, nid, epub_path, cfgs=cfgs)
     target = _unique(read_dir(cfg, book_language(state, novel, cfgs or (cfg,))), _filename(novel))
     _move_file(Path(epub_path), target)
     state.set_file_path(nid, str(target))
@@ -476,13 +612,19 @@ def delete_discarded(state: State, cfg: Config, *, cfgs=()) -> int:
         if not novel["file_path"]:
             continue
         try:
-            path = check_library_epub(cfg, novel["file_path"], cfgs=cfgs)
+            path = check_library_file(cfg, novel, cfgs=cfgs)
         except LibraryError as e:   # one odd row must not keep the others from being deleted
             refused.append(f"#{novel['id']}: {e}")
             continue
         if path.is_file():
             path.unlink()
             count += 1
+        elif novel["cycle"] and path.is_dir():   # its books only: anything else you put there stays
+            for epub in [p for p in path.iterdir() if p.is_file() and p.suffix.lower() == ".epub"]:
+                epub.unlink()
+            count += 1
+            with contextlib.suppress(OSError):
+                path.rmdir()
         state.set_file_path(novel["id"], None)
     if refused:
         raise LibraryError(f"deleted {count}; left {len(refused)} alone: " + "; ".join(refused))
@@ -627,15 +769,25 @@ def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int
     known = [SimpleNamespace(**n) for n in state.all_novels()]
     # books on the manual list wait for exactly this file: the file fills the row instead of being
     # skipped as a duplicate of it
-    waiting = [k for k in known if k.state == "approved" and not k.file_path
+    waiting = [k for k in known if k.state == "approved" and not k.file_path and not k.cycle
                and state.get_stage(k.id, "manual")]
-    known = [k for k in known if k not in waiting]
+    known = [k for k in known if k not in waiting and not k.cycle]
+    folders = set()       # of the cycles: their files are known
+    parts: list = []      # the books that cycles you accepted still lack
+    for c in state.cycles():
+        if c["file_path"]:
+            folders.add(Path(c["file_path"]).resolve())
+        for p in c["parts"]:
+            book = SimpleNamespace(url=p["url"], title=p["title"], author=p["author"], alt_names=[], synopsis=None,
+                                   site=c["site"], chapters=None, cycle_id=c["id"], part_url=p["url"])
+            wanted = c["state"] in ("approved", "inbox", "read") and not p["file_name"] and not p["own_id"]
+            (parts if wanted else known).append(book)
     decided = state.decided_pairs()
     imported = skipped = 0
     batch = None
     for path in sorted(base.rglob("*.epub")):
-        parts = path.relative_to(base).parts[:-1]
-        if DISCARDED in parts or state.find_by_url(_url(path)):
+        inside = path.relative_to(base).parts[:-1]
+        if DISCARDED in inside or path.parent.resolve() in folders or state.find_by_url(_url(path)):
             skipped += 1
             continue
         try:
@@ -653,6 +805,18 @@ def import_library(state: State, cfg: Config, dir: str | Path) -> tuple[int, int
             state.drop_pending(nid)
             waiting.remove(held.match)
             known.append(SimpleNamespace(**state.get_novel(nid)))
+            imported += 1
+            continue
+        same = [p for p in parts if title_score(p.title, title) > 0]   # volumes differ only by number
+        held = check_duplicate(cand, same, cfg.dedup, decided)
+        if held.kind == "duplicate":   # copied into the cycle's folder: the file you have stays in place
+            with tempfile.TemporaryDirectory(prefix="novel-import-") as tmp:
+                copy = Path(shutil.copy2(path, Path(tmp) / "book.epub"))
+                folders.add(add_cycle_files(state, cfg, held.match.cycle_id,
+                                            Fetched({held.match.part_url: copy})).resolve())
+            state.clear_stages(held.match.cycle_id, ["manual", "error"])
+            parts.remove(held.match)
+            known.append(held.match)
             imported += 1
             continue
         if check_duplicate(cand, known, cfg.dedup, decided).kind == "duplicate":
@@ -742,7 +906,10 @@ _IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"
 
 def cover_image(epub_path: str | Path) -> tuple[bytes, str] | None:
     """(bytes, mime type) of the EPUB's cover: the first image named like a cover, else the
-    first image in the file. None when the file is missing, unreadable or has no image."""
+    first image in the file. None when the file is missing, unreadable or has no image. For the
+    folder of a cycle: the cover of its first book."""
+    if Path(epub_path).is_dir():
+        epub_path = next(iter(sorted(Path(epub_path).glob("*.epub"))), epub_path)
     try:
         with zipfile.ZipFile(epub_path) as z:
             images = [n for n in z.namelist() if Path(n).suffix.lower() in _IMAGE_TYPES]

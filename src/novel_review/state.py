@@ -159,14 +159,32 @@ MIGRATIONS = [
     "ALTER TABLE novels ADD COLUMN run_id INTEGER;",
     # 1: you gave this category no number of its own; it has a share of the run's total
     "ALTER TABLE run_quotas ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;",
+    # cycles (series) of the Russian sites. A cycle is one row of novels, decided on as a whole:
+    # `cycle` is how many books it has (0 for a single book), `source_url` its first book, whose
+    # chapters are reviewed, and `file_path` the folder with its files. `cycle_url` is the cycle a
+    # single book's listing card links to ('' for none, NULL when not known).
+    ("ALTER TABLE novels ADD COLUMN cycle INTEGER NOT NULL DEFAULT 0;"
+     " ALTER TABLE novels ADD COLUMN cycle_url TEXT;"
+     " CREATE TABLE cycle_parts ("
+     " novel_id INTEGER NOT NULL REFERENCES novels(id) ON DELETE CASCADE,"
+     " url TEXT NOT NULL,"                # normalised
+     " number INTEGER NOT NULL,"          # its place in the cycle, from 1
+     " title TEXT NOT NULL, author TEXT, source_url TEXT NOT NULL,"
+     " own_id INTEGER,"                   # the novel you had as a single book before: it stays apart
+     " file_name TEXT,"                   # in the cycle's folder
+     " chapters INTEGER,"                 # what the source listed when the file came
+     " note TEXT NOT NULL DEFAULT '',"    # why there is no file
+     " skip INTEGER NOT NULL DEFAULT 0,"  # you do not want it
+     " PRIMARY KEY (novel_id, url));"
+     " CREATE INDEX idx_cycle_parts_url ON cycle_parts(url);"),
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
 ACTIVE_RUN_STATUSES = ("running", "paused")
 _NOVEL_COLS = ("url", "site", "title", "author", "alt_names", "synopsis", "genres", "tags",
                "status", "chapters", "rating", "votes", "rating_scale", "last_update",
-               "has_mtl", "source_url")
-_REFRESH_COLS = tuple(c for c in _NOVEL_COLS if c not in ("url", "site"))
+               "has_mtl", "source_url", "cycle_url")
+_REFRESH_COLS = tuple(c for c in _NOVEL_COLS if c not in ("url", "site", "cycle_url"))
 
 
 def _encode(fields: dict, cols: tuple[str, ...]) -> list:
@@ -256,6 +274,56 @@ class State:
         with self.db:
             self.db.execute(f"UPDATE novels SET {sets}, updated=? WHERE id=? AND state='candidate'",
                             (*_encode(fields, _REFRESH_COLS), _now(), novel_id))
+
+    # cycles -------------------------------------------------------------
+    def set_cycle_url(self, novel_id: int, cycle_url: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE novels SET cycle_url=? WHERE id=?", (cycle_url, novel_id))
+
+    def set_cycle_parts(self, novel_id: int, parts: list[dict]) -> list[dict]:
+        """Store the books of a cycle, in order: each with title, author, url (normalised) and
+        source_url, and own_id for one you have as a single book. What is known of a book already
+        stored (its file, a note) stays, and so does one the site no longer lists. Returns the new ones."""
+        with self.db:
+            old = {p["url"] for p in self.cycle_parts(novel_id)}
+            listed = {p["url"] for p in parts}
+            for i, p in enumerate(parts, 1):
+                self.db.execute(
+                    "INSERT INTO cycle_parts (novel_id, url, number, title, author, source_url, own_id) "
+                    "VALUES (?,?,?,?,?,?,?) ON CONFLICT (novel_id, url) DO UPDATE SET number=excluded.number, "
+                    "title=excluded.title, author=excluded.author, source_url=excluded.source_url",
+                    (novel_id, p["url"], i, p["title"], p.get("author"), p["source_url"], p.get("own_id")))
+            gone = [r[0] for r in self.db.execute(
+                "SELECT url FROM cycle_parts WHERE novel_id=? ORDER BY number", (novel_id,)) if r[0] not in listed]
+            for i, url in enumerate(gone, len(parts) + 1):
+                self.db.execute("UPDATE cycle_parts SET number=? WHERE novel_id=? AND url=?", (i, novel_id, url))
+            self.db.execute("UPDATE novels SET cycle=? WHERE id=?", (len(parts) + len(gone), novel_id))
+        return [p for p in parts if p["url"] not in old]
+
+    def cycle_parts(self, novel_id: int) -> list[dict]:
+        return [dict(r) for r in self.db.execute(
+            "SELECT * FROM cycle_parts WHERE novel_id=? ORDER BY number", (novel_id,))]
+
+    def cycle_of(self, urls: list[str]) -> dict | None:
+        """The stored cycle that holds one of these books (normalised urls)."""
+        for url in urls:
+            row = self.db.execute("SELECT n.* FROM cycle_parts p JOIN novels n ON n.id = p.novel_id "
+                                  "WHERE p.url=? ORDER BY n.id LIMIT 1", (url,)).fetchone()
+            if row:
+                return _novel(row)
+        return None
+
+    def update_part(self, novel_id: int, url: str, **fields) -> None:
+        """Change file_name, chapters, note or skip of one book of a cycle."""
+        assert fields.keys() <= {"file_name", "chapters", "note", "skip", "own_id"}
+        with self.db:
+            self.db.execute(f"UPDATE cycle_parts SET {', '.join(f'{k}=?' for k in fields)} "
+                            "WHERE novel_id=? AND url=?", (*fields.values(), novel_id, url))
+
+    def cycles(self) -> list[dict]:
+        """Every stored cycle, with its books under 'parts'."""
+        return [{**n, "parts": self.cycle_parts(n["id"])} for n in map(
+            _novel, self.db.execute("SELECT * FROM novels WHERE cycle > 0 ORDER BY id").fetchall())]
 
     def get_novel(self, novel_id: int) -> dict | None:
         return _novel(self.db.execute("SELECT * FROM novels WHERE id=?", (novel_id,)).fetchone())

@@ -21,7 +21,7 @@ def books_of(state: State, host: str) -> list[dict]:
     """The books that still need `host`: accepted or read ones without a file, and favorites (their
     check for new chapters asks the site). Candidates are not here: other sites list them again."""
     favorites = {r[0] for r in state.db.execute("SELECT novel_id FROM favorites")}
-    return [n for n in state.all_novels() if host_of(n["url"]) == host_of(host)
+    return [n for n in state.all_novels() if host_of(n["url"]) == host_of(host) and not n["cycle"]
             and (n["state"] in ("approved", "read") and not n["file_path"] or n["id"] in favorites)]
 
 

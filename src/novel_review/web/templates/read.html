@@ -15,7 +15,7 @@ file is downloaded there.</p>
 {% endif %}
 {% include "_favorites_job.html" %}
 <table>
-{% for n in books %}<tr><td><a href="/novel/{{ n.id }}">{{ n.title }}</a>{% if n.author %} &middot; {{ n.author }}{% endif %}
+{% for n in books %}<tr><td><a href="/novel/{{ n.id }}">{{ n.title }}</a>{{ cycle_tag(n) }}{% if n.author %} &middot; {{ n.author }}{% endif %}
 <br><small>{{ n.site }}{% if batch_names.get(n.batch_id) %} &middot; run: {{ batch_names[n.batch_id] }}{% endif %}{% if n.score %} &middot; AI {{ n.score.total }}{% endif %} &middot; {{ n.file_name or ("downloading…" if n.downloading else "no file") }}</small></td>
 <td><form method="post" action="/inbox/action" class="actions"><input type="hidden" name="id" value="{{ n.id }}">
 <input type="hidden" name="next" value="/read">

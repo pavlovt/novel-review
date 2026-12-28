@@ -35,6 +35,37 @@ category's genre is passed over for it.
 novel-review reads the sample chapters from these sites itself. The text checks look for Russian, and the AI gets
 Russian prompts. `category_fit` has a weight of 2 here.
 
+## Cycles
+
+Many Russian books are parts of a cycle (series). novel-review keeps the books of a cycle together as one entry, marked
+*cycle, 12 books*, and decides about them together:
+
+- The review reads chapters of the **first book** (of the second or third when the first is wholly paid), and the
+  cycle is accepted or rejected as a whole. It counts as one book towards the number a run looks for.
+- All its books are downloaded into **one folder**, named in reading order: `01 - Title.epub`, `02 - Title.epub`, and so
+  on. The dashboard shows which book of how many is being downloaded.
+- When the first book has no free copy, the cycle goes to the [manual list](#the-manual-list) and nothing of it is
+  downloaded. When only later books have none, you get the rest, and the cycle is listed under **Cycles with missing
+  books** there.
+- Books you already had as single ones stay as they are, and are not downloaded again with the cycle. A cycle whose first
+  book you had rejected or discarded is rejected.
+- **Check for new chapters** on the Favorites page also looks for new books in every cycle you have, favorite or not,
+  and downloads them into its folder. It gets the latest book again when chapters were added to it. The cycle's own
+  page has **Check for new books**, and **Look for the missing books again** for those that were not found before.
+
+Each site shows its cycles differently, and all of them are read:
+
+| Site | Where the cycle is found |
+| --- | --- |
+| author.today | the link on the book's card; the numbered list on the cycle's page, over all its pages |
+| litmarket.ru | the link on the book's card; the book list that the cycle's page loads |
+| litnet.com | the mark on the book's card; the cycle's list at the site's data address |
+| ficbook.net | the series link on the book's card |
+| fanfics.me | the series link on the book's own page |
+| fb2.top | the series link on the book's own page; the list there is newest first and is turned round |
+
+If a site cannot be read at that moment, the book is not judged alone: it is recorded as an error and tried again.
+
 ## The download chain
 
 Where a site offers a direct EPUB or FB2 file, it is used before reading the book chapter by chapter.
@@ -44,7 +75,8 @@ Where a site offers a direct EPUB or FB2 file, it is used before reading the boo
   on samlib.ru, then on litmarket.ru, litnet.com, fanfics.me, ficbook.net and fb2.top. samlib.ru author indexes are
   cached for two weeks in the library's `_cache` folder, and a copy must match the title and volume and hold at
   least 60% of the book's text.
-- **litmarket.ru, litnet.com**: the site's own reader; if it gives no full free copy, the same search elsewhere.
+- **litmarket.ru, litnet.com**: the site's own reader; if the book is paid or not complete there, the same search
+  elsewhere. The free fragment of a paid book is never taken for the book.
 - **fanfics.me, ficbook.net, fb2.top**: from the site itself.
 
 Every request to a site is paced. A file over 200 MB is refused.
@@ -71,7 +103,8 @@ than it gave a file. A free site can go a little over the cap with downloads tha
 summary says how many books went to the list.
 
 If author.today cannot be asked whether a work is free (blocked, rate limited or down) and no other copy is found,
-the book does not go to the list: it is recorded as an error and a later run tries again.
+the book does not go to the list: it is recorded as an error and a later run tries again. The same goes for a free
+author.today work whose download failed.
 
 To finish a book on the list:
 
@@ -80,6 +113,11 @@ To finish a book on the list:
 3. Choose the file under **Import file** and pick the target batch from the searchable **Batch** dropdown (defaults
    to the book's own batch, or `added by hand`). Files up to 200 MB are accepted. An FB2 is converted to EPUB, and the
    book moves to the inbox, into the chosen batch.
+
+For a cycle, choose **all your files at once** under **Import files**. Each is matched with a book of the cycle by its title
+or its number; a file that matches none is kept in the folder under its own name, and the message says so. Books that are
+still missing can be uploaded later in the same place, or dismissed under **Cycles with missing books**. Files uploaded
+together may be up to 1 GB in all.
 
 Instead of uploading, you can put the file in your library folder and run `novel-review --config config.ru.yaml
 import-library DIR`: a file whose title and author match a book on the list fills that book's row and takes it off the

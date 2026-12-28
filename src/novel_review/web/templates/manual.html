@@ -2,23 +2,40 @@
 {% block title %}Manual list{% endblock %}
 {% block body %}
 <h1>Manual list</h1>
+{% include "_favorites_job.html" %}
 <p>Books the AI liked, with no free copy to download automatically. Get the file yourself, then open the
 book's <em>details</em> and upload it with <strong>Import file</strong> (or put it in your library folder and
 run <code>novel-review import-library DIR</code>: a file whose title and author match fills the book's row).
-Tick the ones you are done with and dismiss them.</p>
+Tick the ones you are done with and dismiss them. A <em>cycle</em> is one entry here: open its details and
+upload all its books together.</p>
 {% if not books %}<p>Nothing waits for a manual download.</p>{% else %}
 <form method="post" action="/manual/dismiss">
 <table>
 <tr><th></th><th>Book</th><th>Score</th><th>About the book</th></tr>
 {% for b in books %}
 <tr><td><input type="checkbox" name="id" value="{{ b.id }}"></td>
-<td>{% if b.link %}<a href="{{ b.link }}" rel="noreferrer">{{ b.title }}</a>{% else %}{{ b.title }}{% endif %}{% if b.author %}<br><small>{{ b.author }}</small>{% endif %}
+<td>{% if b.link %}<a href="{{ b.link }}" rel="noreferrer">{{ b.title }}</a>{% else %}{{ b.title }}{% endif %}{{ cycle_tag(b) }}{% if b.author %}<br><small>{{ b.author }}</small>{% endif %}
 <br><small><a href="/novel/{{ b.id }}">details</a></small></td>
 <td>{% if b.score %}{{ "%.1f"|format(b.score.total) }}{% endif %}</td>
 <td>{% if b.genres or b.status or b.chapters is not none %}<small>{% if b.genres %}{{ b.genres | join(", ") }}{% endif %}{% if b.status %}{% if b.genres %} &middot; {% endif %}{{ b.status }}{% endif %}{% if b.chapters is not none %}{% if b.genres or b.status %} &middot; {% endif %}{{ b.chapters }} ch{% endif %}</small><br>{% endif %}{% if b.synopsis %}{{ b.synopsis | truncate(350) }}{% endif %}{% if b.score and b.score.reason %}{% if b.synopsis %}<br>{% endif %}<small><strong>AI:</strong> {{ b.score.reason }}</small>{% endif %}{% if b.reason %}<details><summary><small>Why no file</small></summary><small>{{ b.reason }}</small></details>{% endif %}</td></tr>
 {% endfor %}
 </table>
 <p><button type="submit">Dismiss ticked</button></p>
+</form>
+{% endif %}
+{% if incomplete %}
+<h2>Cycles with missing books</h2>
+<p>You have these cycles, but no free copy of every book was found. Open a cycle to upload the missing ones,
+or dismiss them if you do not want them.</p>
+<form method="post" action="/manual/dismiss-missing">
+<table>
+<tr><th></th><th>Cycle</th><th>Missing</th></tr>
+{% for c in incomplete %}<tr><td><input type="checkbox" name="id" value="{{ c.id }}" aria-label="{{ c.title }}"></td>
+<td><a href="/novel/{{ c.id }}">{{ c.title }}</a>{{ cycle_tag(c) }}{% if c.author %}<br><small>{{ c.author }}</small>{% endif %}</td>
+<td><details><summary>{{ c.missing|length }} of {{ c.cycle }}</summary>{% for p in c.missing %}<small>{{ p.number }}. <a href="{{ p.source_url }}" rel="noreferrer">{{ p.title }}</a></small><br>{% endfor %}</details></td></tr>
+{% endfor %}
+</table>
+<p><button type="submit">Dismiss the missing books of the ticked cycles</button></p>
 </form>
 {% endif %}
 {% endblock %}

@@ -126,7 +126,8 @@ The books you like, with your own categories.
 
 - **Check for new chapters** asks every favorite's source how many chapters it lists. It shows how many books are
   done, which one it is on and the time taken, then a report: the books with new chapters and how many, those
-  whose own count is not known, those that could not be checked and why.
+  whose own count is not known, those that could not be checked and why. It also looks for new books of every
+  [cycle](russian.md#cycles) you have, and downloads those.
 - **Download all new chapters**, or **Download new chapters** on one book, replaces your file with a newer one.
   **I already have them** clears a count that is wrong.
 - **Categories**: create a category, or a subcategory inside one; rename or delete them under **Rename or delete
@@ -163,8 +164,9 @@ before it had a file has **Not read after all**, which sends it back to the cand
 
 Russian books the AI accepted that have no free copy to download. Each has its link, score, a summary and why no
 file was found. Get the file yourself, then open the book's **details** and upload it with **Import file**.
-**Dismiss ticked** removes the books you are done with; they are not
-searched for again. See [Russian books](russian.md#the-manual-list).
+A [cycle](russian.md#cycles) is one entry, and its files are uploaded together with **Import files**.
+**Dismiss ticked** removes the books you are done with; they are not searched for again. **Cycles with missing books**
+lists the cycles you have without some of their books. See [Russian books](russian.md#the-manual-list).
 
 ## Possible duplicates
 
@@ -224,6 +226,7 @@ can see where to move it. It always uses `review.accept_at` from `config.yaml`, 
 
 Queues one novel URL, like `novel-review add`. It uses the config that has an adapter for the site, so an
 author.today URL goes to the Russian config. The new book opens from a link and is a candidate.
+The address of a [cycle](russian.md#cycles)'s page queues the whole cycle; for litnet.com, paste one of its books instead.
 
 ## Config
 
