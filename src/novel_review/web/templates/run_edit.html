@@ -1,40 +1,32 @@
 {% extends "base.html" %}
 {% block title %}Change run #{{ run.id }}{% endblock %}
-{% macro row(cat) %}
-{% set number = "" if cat.shared or not cat.in else cat.wanted %}
-<tr>
-  <td><label><input type="checkbox" name="cat" value="{{ cat.name }}"{% if cat.in %} checked{% endif %}> {{ cat.name }}</label></td>
-  <td><input type="hidden" name="was_{{ cat.name }}" value="{{ 'share' if cat.shared else cat.wanted if cat.in else 'out' }}">
-    <input type="number" name="n_{{ cat.name }}" value="{{ number }}" min="{{ cat.accepted }}" max="{{ most }}" step="1" inputmode="numeric" aria-label="Books for {{ cat.name }}"{% if cat.shared %} placeholder="{{ cat.wanted }}"{% endif %}></td>
-  <td>{% if cat.accepted %}{{ cat.accepted }} accepted{% if cat.way %} ({{ cat.got }} downloaded, {{ cat.way }} on the way){% endif %}: {{ cat.accepted }} or more{% elif cat.in %}none accepted yet: can be taken out{% endif %}</td>
-</tr>
-{% endmacro %}
 {% block body %}
 <h1>Change run #{{ run.id }}</h1>
 <p>{{ label }} run, {{ run.status }}.
   {% if going %}The run takes the change up by itself; you need not stop it.{% else %}The change is used when you continue the run.{% endif %}</p>
-<form method="post" action="/run/{{ run.id }}/edit">
-  <h2>Total</h2>
-  <input type="hidden" name="was_total" value="{{ total }}">
+<form method="post" action="/run/{{ run.id }}/edit" data-run-form data-run-lang="{{ run_config | first }}">
+  <h2>Number of books</h2>
   <p class="run-total"><label for="run-total">Total number of books</label>
-    <input type="number" id="run-total" name="total" value="{{ total }}" min="1" max="{{ most }}" step="1" inputmode="numeric" aria-describedby="run-total-note"></p>
-  <p id="run-total-note">Optional. With a total, a ticked category without a number gets an equal share of the books that are left. Without a total, every ticked category needs a number.</p>
-  <h2>Categories of this run</h2>
-  <p>Remove the tick to take a category out.</p>
-  <table>
-    <tr><th>Category</th><th>Books</th><th>Already there</th></tr>
-    {% for cat in chosen %}{{ row(cat) }}{% endfor %}
-  </table>
-  {% if others %}
-  <details>
-    <summary>Add categories ({{ others|length }} more)</summary>
-    <p>Enter a number, or tick the category to give it a share of the total.</p>
-    <table>
-      <tr><th>Category</th><th>Books</th><th></th></tr>
-      {% for cat in others %}{{ row(cat) }}{% endfor %}
-    </table>
-  </details>
-  {% endif %}
-  <p><button type="submit">Save</button> <a href="/dashboard">Cancel</a></p>
+    <input type="number" id="run-total" name="total" value="{{ total }}" min="1" max="{{ most }}" step="1" inputmode="numeric" aria-describedby="run-total-note" data-run-total></p>
+  <p id="run-total-note">Optional. With a total, a category you leave empty gets an equal share of the books that are left. Without a total, every category needs a number.</p>
+  <h2>Categories</h2>
+  <p>Add categories from the dropdown, or take one out with ×. One that already has accepted books stays.</p>
+  <div class="cat-picker" data-cat-picker>
+    <select name="cat" multiple aria-label="Categories" data-cat-native>
+      {% for cat in cats %}
+      <option value="{{ cat.name }}"{% if cat.in %} selected{% endif %}>{{ cat.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% for cat in cats %}
+  <input type="hidden" name="was_{{ cat.name }}" value="{{ 'share' if cat.shared else cat.wanted if cat.in else 'out' }}">
+  {% endfor %}
+  <input type="hidden" name="was_total" value="{{ total }}">
+  <div class="run-quotas" data-run-quotas>
+    <div class="run-quota-list" data-run-quota-list></div>
+    <p class="run-share" role="status" data-run-share></p>
+  </div>
+  <p><button type="submit" data-run-submit>Save</button> <a href="/dashboard">Cancel</a></p>
 </form>
+<script type="application/json" id="run-config-data">{{ run_config | tojson }}</script>
 {% endblock %}

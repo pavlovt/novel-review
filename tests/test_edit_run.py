@@ -175,7 +175,7 @@ def test_the_page_changes_a_paused_run(web):
     client, db, rid = web
     assert f"/run/{rid}/edit" in client.get("/dashboard").text
     page = client.get(f"/run/{rid}/edit").text
-    assert 'name="n_harem"' in page and "humour-ru" not in page and 'min="2"' in page
+    assert '<option value="harem">' in page and "humour-ru" not in page and '"accepted": 2' in page
     url = f"/run/{rid}/edit"
     assert "enter 2 or more" in client.post(url, data={"cat": "fantasy", "n_fantasy": "1", "was_fantasy": "3"}).text
     assert "cannot be removed" in client.post(url, data={"n_fantasy": "", "was_fantasy": "3"}).text
@@ -195,7 +195,7 @@ def test_the_page_offers_a_russian_run_its_own_categories(web):
         rid = st.start_run({"fantasy-ru": 2})
         st.finish_run(rid, "stopped", "x")
     page = client.get(f"/run/{rid}/edit").text
-    assert "humour-ru" in page and 'name="n_harem"' not in page
+    assert "humour-ru" in page and 'value="harem"' not in page
     assert "not a category" in client.post(f"/run/{rid}/edit", data={"n_harem": "2", "was_harem": "out"}).text
 
 

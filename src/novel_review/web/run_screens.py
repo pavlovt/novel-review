@@ -613,14 +613,14 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             way, quotas = runner.on_the_way(st, c, run_id), st.quota_status(run_id)
             lang, shared = runner_language(st, run_id, [c]), st.shared_categories(run_id)
         cats = [{"name": k, "got": got, "wanted": wanted, "way": way.get(k, 0), "accepted": got + way.get(k, 0),
-                 "shared": k in shared, "in": k in quotas}
+                 "shared": k in shared, "in": k in quotas,
+                 "default": c.default_quota.get(k, {"en": 5, "ru": 3}[lang])}
                 for k in dict.fromkeys([*quotas, *c.categories]) for got, wanted in [quotas.get(k, (0, 0))]]
         return page(request, "run_edit.html", {
             "run": r, "label": {"en": "English", "ru": "Russian"}[lang], "most": MOST_BOOKS,
             "total": sum(w for _, w in quotas.values()) if shared else "",
             "going": runner.get_control(run_id) is not None,
-            "chosen": [x for x in cats if x["name"] in quotas],
-            "others": [x for x in cats if x["name"] not in quotas]})
+            "cats": cats, "run_config": {lang: {"categories": cats}}})
 
     @app.post("/run/{run_id}/edit")
     async def run_edit(request: Request, run_id: int):

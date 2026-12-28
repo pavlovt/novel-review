@@ -29,7 +29,7 @@ What is going on now, updated live while a run is `running` or `paused`.
     or `Not downloaded`);
   - **Sites with problems** (a site the run leaves alone, and why) and **What happened last**, the latest events.
 - **Change categories** opens a page where you change how many books an unfinished run looks for, add categories of its
-  language or take some out (remove the tick), or set a total that the categories without a number share. A run that is going takes the change up by itself; a stopped or paused one uses it when you
+  language from the same dropdown as on New run or take some out (×), or set a total that the categories without a number share. A run that is going takes the change up by itself; a stopped or paused one uses it when you
   continue it. A number cannot be lower than the books already accepted, counting those still being downloaded, so
   a category with accepted books cannot be taken out. When nothing is left to find, the run becomes finished. A finished run
   cannot be changed.

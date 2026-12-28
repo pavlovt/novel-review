@@ -18,6 +18,8 @@
       return;
     }
 
+    // The page that changes a run (run_edit.html) has one language, no sites, and categories already in the run.
+    var fixedLang = form.dataset.runLang || "";
     var langSelect = form.querySelector("#run-lang");
     var langError = form.querySelector("[data-lang-error]");
     var ruNote = form.querySelector("[data-ru-note]");
@@ -31,7 +33,7 @@
     var shareNote = form.querySelector("[data-run-share]");
     var submitBtn = form.querySelector("[data-run-submit]");
 
-    if (!langSelect || !catPicker || !catSelect || !quotasWrap || !quotaList || !sitesBox || !totalInput || !shareNote) {
+    if (!(langSelect || fixedLang) || !catPicker || !catSelect || !quotasWrap || !quotaList || !(sitesBox || fixedLang) || !totalInput || !shareNote) {
       return;
     }
 
@@ -100,13 +102,27 @@
     catPicker.appendChild(trigger);
     catPicker.appendChild(menu);
 
+    function categoryOf(name) {
+      return currentCategories.find(function (cat) {
+        return cat.name === name;
+      }) || { name: name, default: 1 };
+    }
+
     function defaultQuotaFor(name) {
-      for (var i = 0; i < currentCategories.length; i++) {
-        if (currentCategories[i].name === name) {
-          return String(currentCategories[i].default);
-        }
+      return String(categoryOf(name).default);
+    }
+
+    // Books a run already accepted: its number cannot be lower, and it cannot be taken out.
+    function acceptedOf(name) {
+      return categoryOf(name).accepted || 0;
+    }
+
+    // As runner.spread: the books are given out one by one, each to the category that has the fewest.
+    function spread(amount, shares) {
+      for (; amount > 0; amount--) {
+        shares[shares.indexOf(Math.min.apply(null, shares))]++;
       }
-      return "1";
+      return shares;
     }
 
     function syncNativeSelect() {
@@ -118,7 +134,9 @@
     function syncTriggerAndToolbar() {
       var names = Array.from(selected.keys());
       var count = names.length;
-      if (count === 0) {
+      if (fixedLang) {
+        triggerLabel.textContent = "Add categories...";
+      } else if (count === 0) {
         triggerLabel.textContent = "Select categories...";
       } else if (count <= 3) {
         triggerLabel.textContent = names.join(", ");
@@ -165,11 +183,17 @@
         return;
       }
       var left = Number(total) - given;
+      var accepted = free.map(function (input) {
+        return acceptedOf(input.dataset.category);
+      });
+      var spare = left - accepted.reduce(function (a, b) { return a + b; }, 0);
       var problem = "";
       if (left < 0) {
         problem = "The categories add up to " + given + ", more than the total of " + total + ".";
       } else if (free.length && left === 0) {
-        problem = "Nothing of the total is left for the empty categories.";
+        problem = "Nothing of the total is left for the empty categories. Lower or clear another number.";
+      } else if (free.length && spare < 0) {
+        problem = "The total is too low: the empty categories already have " + plural(left - spare, "accepted book") + ".";
       } else if (!free.length && left > 0) {
         problem = "The categories add up to " + given + ", not to the total of " + total +
           ". Leave one empty to give it the rest.";
@@ -180,8 +204,8 @@
         return;
       }
       if (free.length) {
-        free.forEach(function (input, i) {
-          input.placeholder = String(Math.floor(left / free.length) + (i < left % free.length ? 1 : 0));
+        spread(spare, accepted).forEach(function (share, i) {
+          free[i].placeholder = String(share);
         });
         shareNote.textContent = plural(left, "book") + " shared by " +
           (free.length === 1 ? "1 category" : free.length + " categories") + " without a number.";
@@ -210,7 +234,7 @@
         input.type = "number";
         input.id = inputId;
         input.name = "n_" + name;
-        input.min = "1";
+        input.min = String(Math.max(1, acceptedOf(name)));
         input.dataset.category = name;
         input.value = val === null ? "" : val;
         input.className = "run-quota-input";
@@ -230,10 +254,20 @@
         removeBtn.addEventListener("click", function () {
           toggleCategory(name, false);
         });
+        var note = null;
+        if (acceptedOf(name)) {
+          var cat = categoryOf(name);
+          note = document.createElement("span");
+          note.id = "note_" + name;
+          note.className = "run-quota-note";
+          note.textContent = cat.accepted + " accepted" +
+            (cat.way ? " (" + cat.got + " downloaded, " + cat.way + " on the way)" : "") + ": " + cat.accepted + " or more";
+          input.setAttribute("aria-describedby", note.id);
+        }
 
         row.appendChild(label);
         row.appendChild(input);
-        row.appendChild(removeBtn);
+        row.appendChild(note || removeBtn);
         quotaList.appendChild(row);
       });
       syncTotal(false);
@@ -264,6 +298,7 @@
         var cb = document.createElement("input");
         cb.type = "checkbox";
         cb.checked = isChecked;
+        cb.disabled = acceptedOf(cat.name) > 0;
         cb.addEventListener("change", function () {
           toggleCategory(cat.name, cb.checked);
         });
@@ -312,6 +347,9 @@
     }
 
     function renderSites(sites) {
+      if (!sitesBox) {
+        return;
+      }
       sitesBox.innerHTML = "";
       if (!sites || sites.length === 0) {
         var note = document.createElement("p");
@@ -366,6 +404,11 @@
       }
 
       currentCategories = Array.isArray(info.categories) ? info.categories : [];
+      currentCategories.forEach(function (cat) {
+        if (cat.in) {
+          selected.set(cat.name, cat.shared ? "" : String(cat.wanted));
+        }
+      });
       rebuildNativeOptions(currentCategories);
       renderSites(Array.isArray(info.sites) ? info.sites : []);
       syncNativeSelect();
@@ -400,7 +443,11 @@
     });
 
     clearBtn.addEventListener("click", function () {
-      selected.clear();
+      Array.from(selected.keys()).forEach(function (name) {
+        if (!acceptedOf(name)) {
+          selected.delete(name);
+        }
+      });
       syncNativeSelect();
       syncTriggerAndToolbar();
       renderCategoryList();
@@ -427,11 +474,13 @@
       syncTotal(false);
     });
 
-    langSelect.addEventListener("change", function () {
-      applyLanguage(langSelect.value);
-    });
+    if (langSelect) {
+      langSelect.addEventListener("change", function () {
+        applyLanguage(langSelect.value);
+      });
+    }
 
-    applyLanguage(langSelect.value);
+    applyLanguage(langSelect ? langSelect.value : fixedLang);
   }
 
   function initAll() {
