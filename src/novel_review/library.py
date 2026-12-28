@@ -22,6 +22,7 @@ from xml.etree import ElementTree as ET
 from . import engine, fb2
 from .config import Config
 from .dedup import check_duplicate
+from .filters import Candidate, matching_categories
 from .state import State
 
 INBOX, DISCARDED, READ = "_inbox", "_discarded", "_read"
@@ -369,7 +370,19 @@ def add_to_inbox(state: State, cfg: Config, nid: int, epub_path: str | Path, *, 
     if batch_id is not None:
         state.set_novel_batch(nid, batch["id"])
     state.set_state(nid, "inbox", file_path=str(target))
+    if novel.get("run_id") and not novel["file_path"]:
+        _count_in_run(state, novel, [c for c in cfgs or (cfg,) if getattr(c, "language", "en") == lang])
     return target
+
+
+def _count_in_run(state: State, novel: dict, cfgs) -> None:
+    """Count the book for the run it was put back into, in the first of the run's categories it
+    matches, else in the run's first one."""
+    run_cats = list(state.quota_status(novel["run_id"]))
+    matched = (c for cfg in cfgs for c in matching_categories(Candidate.from_row(novel), cfg))
+    category = next((c for c in matched if c in run_cats), run_cats[0] if run_cats else None)
+    if category is not None:
+        state.count_in_run(novel["run_id"], category)
 
 
 def _latest_total(state: State, nid: int) -> float | None:

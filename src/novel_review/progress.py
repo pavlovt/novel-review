@@ -268,13 +268,13 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
     # timestamps are fixed-width UTC ISO strings, so they compare correctly as text
     if run["finished"]:
         novels = state.db.execute(
-            "SELECT * FROM novels WHERE (state = 'approved' AND updated <= ?) OR (updated >= ? AND "
-            "updated <= ? AND state IN ('downloaded','inbox','rejected')) ORDER BY updated",
-            (run["finished"], run["started"], run["finished"]))
+            "SELECT * FROM novels WHERE run_id = ? OR (run_id IS NULL AND ((state = 'approved' AND "
+            "updated <= ?) OR (updated >= ? AND updated <= ? AND state IN ('downloaded','inbox','rejected')))) "
+            "ORDER BY updated", (run["id"], run["finished"], run["started"], run["finished"]))
     else:
         novels = state.db.execute(
-            "SELECT * FROM novels WHERE state = 'approved' OR (updated >= ? AND state IN "
-            "('downloaded','inbox','rejected')) ORDER BY updated", (run["started"],))
+            "SELECT * FROM novels WHERE run_id = ? OR state = 'approved' OR (updated >= ? AND state IN "
+            "('downloaded','inbox','rejected')) ORDER BY updated", (run["id"], run["started"]))
     accepted, rejected = [], []
     seen_ids: set[int] = set()
     for r in novels:

@@ -167,16 +167,24 @@ The buttons depend on the state. Before a book has a file:
 
 | Button | Offered when | What it does |
 | --- | --- | --- |
-| Approve | candidate, rejected | marks it approved; the next run that wants its category downloads it |
+| Approve | candidate, rejected | marks it approved; the next run that wants its category downloads it. A book that a run rejected goes back into that run and is downloaded now (see below) |
 | Reject | candidate, approved | marks it rejected |
 | Confirm rejection | rejected, not yet confirmed | records that you agree. The book stays rejected in every way and is marked **confirmed rejected**, so you know you have already looked at it |
 | Re-review | rejected, approved | clears the stage results and makes it a candidate again, to be reviewed afresh by a run or `novel-review review` |
 | Already read | candidate, approved, rejected | marks it read, so it is never fetched |
 | Not read after all | read | back to the candidates |
-| Download now | candidate, approved, rejected | downloads it now into the inbox, without a review or a duplicate check |
+| Download now | candidate, approved, rejected | downloads it now into the inbox, without a review or a duplicate check. A book that a run rejected goes back into that run |
 
-**Download now** counts as your approval. It is refused while a run of the book's language is going. The page
-shows its progress and then the result.
+**Download now** counts as your approval. The page shows its progress and then the result.
+
+**A book that a run rejected** goes back into that run with **Approve** or **Download now**: it is downloaded at once,
+without a review or a duplicate check, into the run's folder, and the run lists it and counts it. It fills a place the
+run was missing, or else comes on top of its numbers. While a run of the book's language is going, that run takes it
+into its download queue (a paused run when you resume it). If the app is closed before the download is done, the next
+run downloads it, and it still counts for its own run. **Reject** takes it out of the run again. A book you rejected
+yourself when no run was going belongs to no run.
+
+For any other book, **Download now** is refused while a run of the book's language is going.
 
 A book with no file also has **Import file**: upload an `.epub`, `.fb2` or `.fb2.zip` you got yourself, up to
 200 MB, and pick the target batch from the searchable **Batch** dropdown (defaults to the book's own batch, or

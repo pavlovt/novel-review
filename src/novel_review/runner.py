@@ -92,11 +92,23 @@ class RunControl:
         self._touched_set: set[int] = set()
         self._version = 0
         self._retry: list[int] = []   # failed books you asked this run to try again
+        self._downloads: list[int] = []   # books put back into a run, to download without a review
 
     def request_retry(self, ids: list[int]) -> None:
         """Have the run try these failed books again, on top of its numbers, when its other books are done."""
         with self._lock:
             self._retry += [i for i in ids if i not in self._retry]
+
+    def request_download(self, nid: int) -> None:
+        """Have the run download this book, which you put back into it or into an earlier run."""
+        with self._lock:
+            if nid not in self._downloads:
+                self._downloads.append(nid)
+
+    def take_downloads(self) -> list[int]:
+        with self._lock:
+            ids, self._downloads = self._downloads, []
+            return ids
 
     def take_retries(self) -> list[int]:
         with self._lock:
@@ -372,6 +384,28 @@ def run_language(state: State, run_id: int, cfgs=()) -> str:
     return "ru" if cats and all(c.endswith("-ru") for c in cats) else "en"
 
 
+def rejecting_run(state: State, novel: dict, cfgs=()) -> int | None:
+    """The run that rejected the book: the run of its language that was going when it was
+    rejected, the one of the book's own folder before any other. None when no run was."""
+    if novel["state"] != "rejected":
+        return None
+    lang = library.book_language(state, novel, cfgs)
+    rows = [r for r in state.db.execute(
+        "SELECT id, batch_id FROM runs WHERE started <= ? AND (finished IS NULL OR finished >= ?) "
+        "ORDER BY id DESC", (novel["updated"], novel["updated"])).fetchall()
+        if run_language(state, r["id"], cfgs) == lang]
+    own = [r for r in rows if r["batch_id"] == novel["batch_id"]]
+    return (own or rows)[0]["id"] if rows else None
+
+
+def _live_run(run_id: int, language: str) -> RunControl | None:
+    """The control of a run going in this process that can download a book of `language`: the
+    book's own run if it is going."""
+    with _ACTIVE_LOCK:
+        runs = [c for c in _ACTIVE_RUNS.values() if c.language == language and not c.is_stopped()]
+        return next((c for c in runs if c.run_id == run_id), runs[0] if runs else None)
+
+
 def _own_unfinished(state: State, cfg: Config) -> list[int]:
     """Ids of the runs marked 'running' or 'paused' that belong to this config: every category they were
     started for is one of its own (a run with no category belongs to everyone)."""
@@ -611,6 +645,34 @@ def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = en
         raise
     finally:
         lock.unlink(missing_ok=True)
+
+
+def download_for_run(state: State, cfg: Config, nid: int, download_fn: Callable = engine.download,
+                     *, cfgs=(), wait: float = 2.0) -> None:
+    """Download a book that was put back into its run. A run of its language that is going takes
+    it into its own download queue; else it is fetched here. Waits while something else holds the
+    lock. Returns when the book has its file, or a note why not."""
+    asked = None
+    while True:
+        row = state.get_novel(nid)
+        if (row is None or row["state"] != "approved" or row["file_path"] or not row["run_id"]
+                or state.get_stage(nid, "manual") or state.get_stage(nid, "error")):
+            return
+        ctrl = _live_run(row["run_id"], library.book_language(state, row, cfgs or (cfg,)))
+        if ctrl is None:
+            try:
+                download_now(state, cfg, nid, download_fn, cfgs=cfgs)
+                return
+            except RunLocked:
+                pass   # a run of another process, or one that is just starting or ending
+            except samlib.NoFreeCopy as e:
+                state.clear_stages(nid, ["error"])
+                state.set_stage(nid, "manual", "hold", str(e))
+                return
+        elif ctrl is not asked:
+            ctrl.request_download(nid)
+            asked = ctrl
+        time.sleep(wait)
 
 
 def spread_copies(items, cfg, decided, load: dict[str, int]):
@@ -1041,7 +1103,9 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             return
         except samlib.NoFreeCopy as e:
             state.set_stage(nid, "manual", "hold", str(e))
-            if ru_manual_mode:
+            if cat is None:
+                pass   # it counts for its own run once you have added the file
+            elif ru_manual_mode:
                 # Russian runs match manual books with automatically downloaded books: a manual
                 # book counts toward this category's manual cap, not toward the download quota.
                 manual_by_cat[cat] += 1
@@ -1060,18 +1124,22 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             # a Russian book's file comes from other sites than its own
             if host not in russian_sources.RU_HOSTS and not is_book_problem(e):
                 site_changed(health.failed(host, e))
-            failed_once(cat, Candidate.from_row(row), nid)
+            if cat is not None:
+                failed_once(cat, Candidate.from_row(row), nid)
             return
         event(f"\u201c{row['title']}\u201d downloaded")
         site_ok(host_of(row["url"]))
         state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
         files_by_host[host_of(row["url"])] += 1
-        state.add_to_quota(run_id, cat)
+        if not (state.get_novel(nid) or {}).get("run_id"):   # else add_to_inbox counted it for its run
+            state.add_to_quota(run_id, cat)
         sm.downloaded.append(row["title"])
 
     def harvest(wait: bool = False) -> None:
-        """File every finished download; with `wait`, first wait for all that are still running."""
+        """File every finished download; with `wait`, first wait for all that are still running.
+        Books put back into a run are queued here first."""
         while True:
+            take_downloads()
             running = list(inflight)
             if wait and running and not any(f.done() for f in running):
                 ctrl.set_activity(f"Waiting for remaining downloads ({len(running)} in flight)\u2026")
@@ -1110,6 +1178,22 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}")
                 sm.held += 1
             return
+        start_download(nid, cat, row)
+
+    def take_downloads() -> None:
+        """Queue the books put back into a run: no review and no duplicate check, you asked for them."""
+        if ctrl.is_stopped():
+            return
+        for nid in ctrl.take_downloads():
+            row = state.get_novel(nid)
+            if (row and row["run_id"] and row["state"] == "approved" and not row["file_path"]
+                    and not any(v[0] == nid for v in inflight.values())):
+                ctrl.mark_touched(nid)
+                start_download(nid, None, row)
+
+    def start_download(nid: int, cat: str | None, row: dict) -> None:
+        """Queue the download on the book's site. `cat` is None for a book that was put back into
+        a run: it takes no place of this run's categories."""
         try:
             tmp = library.inbox_dir(cfg) / f".tmp-{run_id}-{nid}"      # this run's language
             host = host_of(row["url"])
@@ -1154,7 +1238,10 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         if not site_ready(cat, c, nid):
             return
         if row["state"] == "approved":
-            if not row["file_path"] and not state.get_stage(nid, "manual") and not _error_exhausted(state, nid):
+            if row["run_id"]:
+                if not row["file_path"]:
+                    ctrl.request_download(nid)
+            elif not row["file_path"] and not state.get_stage(nid, "manual") and not _error_exhausted(state, nid):
                 if site_full(row):
                     hold(row, cat, c)
                 else:
@@ -1326,7 +1413,9 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     def settle_extras() -> None:
         """The places of the asked-for books that were not accepted after all are given back."""
         for nid, cat in extras.items():
-            if (state.get_novel(nid) or {}).get("state") not in _TAKEN and not state.is_pending(nid):
+            row = state.get_novel(nid) or {}
+            elsewhere = row.get("run_id") not in (None, run_id)   # it counts for another run
+            if elsewhere or (row.get("state") not in _TAKEN and not state.is_pending(nid)):
                 state.raise_quota(run_id, cat, -1)
         extras.clear()
 
@@ -1425,6 +1514,10 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
           + ", ".join(f"{c} {had[c][0]} of {n}" if resumed else f"{c} {n}" for c, n in quotas.items()) + "; sites: "
           f"{', '.join(sites) if sites else 'all'}")
     try:
+        for r in state.all_novels("approved"):   # put back into a run, and not downloaded yet
+            if (r["run_id"] and not r["file_path"] and mine(r["id"]) and not state.get_stage(r["id"], "manual")
+                    and not _error_exhausted(state, r["id"])):
+                ctrl.request_download(r["id"])
         collect_batches()
         for cat in order:
             checkpoint()
@@ -1432,7 +1525,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             # approved earlier but never downloaded: no new review
             for r in state.all_novels("approved"):
                 checkpoint()
-                if (not r["file_path"] and ours(r)
+                if (not r["file_path"] and not r["run_id"] and ours(r)
                         and not state.get_stage(r["id"], "manual")
                         and not _error_exhausted(state, r["id"])
                         and cat in matching_categories(Candidate.from_row(r), cfg)):

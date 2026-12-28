@@ -155,6 +155,8 @@ MIGRATIONS = [
      " UPDATE novels SET confirmed=updated WHERE state IN ('approved', 'downloaded', 'inbox')"
      " AND (SELECT decision FROM decisions d WHERE d.novel_id=novels.id ORDER BY d.id DESC LIMIT 1)"
      " = 'approve';"),
+    # the run a book was put back into when you asked for it after that run had rejected it
+    "ALTER TABLE novels ADD COLUMN run_id INTEGER;",
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -293,17 +295,28 @@ class State:
     def set_state(self, novel_id: int, state: str, reason: str | None = None,
                   file_path: str | None = None, by_user: bool = False) -> None:
         """`by_user`: you decided this yourself, so a rejection or approval counts as confirmed.
-        Your approval stays with the book when it is downloaded; any other change clears it."""
+        Your approval stays with the book when it is downloaded; any other change clears it.
+        A book that is rejected, reviewed again or read without a file leaves the run it was put back in."""
         now = _now()
         with self.db:
             self.db.execute(
                 "UPDATE novels SET state=?, reason=?, updated=?, confirmed=CASE "
                 "WHEN ? IN ('downloaded', 'inbox') AND state IN ('approved', 'downloaded', 'inbox') "
                 "THEN confirmed ELSE ? END, "
+                "run_id=CASE WHEN ? IN ('rejected', 'candidate') OR (? = 'read' AND file_path IS NULL) "
+                "THEN NULL ELSE run_id END, "
                 "file_path=COALESCE(?, file_path) WHERE id=?",
                 (state, reason, now, state, now if by_user and state in ("rejected", "approved") else None,
-                 file_path, novel_id),
+                 state, state, file_path, novel_id),
             )
+
+    def put_in_run(self, novel_id: int, run_id: int) -> None:
+        """The book belongs to this run again: it goes to the run's folder, and counts for the run
+        once it has a file."""
+        with self.db:
+            self.db.execute(
+                "UPDATE novels SET run_id=?, batch_id=COALESCE((SELECT batch_id FROM runs WHERE id=?), "
+                "batch_id) WHERE id=?", (run_id, run_id, novel_id))
 
     def confirm_rejection(self, novel_id: int) -> None:
         """You agree with the rejection. The reason stays, and so does `updated`: the run that
@@ -441,6 +454,15 @@ class State:
         with self.db:
             self.db.execute("UPDATE run_quotas SET got=got+? WHERE run_id=? AND category=?",
                             (n, run_id, category))
+
+    def count_in_run(self, run_id: int, category: str) -> None:
+        """One more book for a run that was put back into it: it fills a missing place, or else
+        comes on top of the numbers. A run that was short of only this is finished."""
+        with self.db:
+            self.db.execute("UPDATE run_quotas SET got=got+1, wanted=MAX(wanted, got+1) "
+                            "WHERE run_id=? AND category=?", (run_id, category))
+            self.db.execute("UPDATE runs SET status='finished' WHERE id=? AND status='short' AND NOT EXISTS "
+                            "(SELECT 1 FROM run_quotas WHERE run_id=? AND got<wanted)", (run_id, run_id))
 
     def raise_quota(self, run_id: int, category: str, n: int = 1) -> None:
         """Let a run take `n` more books of a category (fewer when negative, never below what it has)."""

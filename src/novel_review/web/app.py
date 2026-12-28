@@ -105,7 +105,11 @@ def default_downloader(db_path, config_path, novel_id: int) -> None:
     def work() -> None:
         try:
             with State(db_path) as st:
-                runner.download_now(st, cfg, novel_id, cfgs=cfgs)
+                row = st.get_novel(novel_id) or {}
+                if row.get("run_id") and row.get("state") == "approved" and not row.get("file_path"):
+                    runner.download_for_run(st, cfg, novel_id, cfgs=cfgs)
+                else:
+                    runner.download_now(st, cfg, novel_id, cfgs=cfgs)
         except runner.RunLocked as e:
             # a run holds the lock: nothing is wrong with the book, so no error stage; the status
             # box says why nothing happened
@@ -310,10 +314,14 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
     def download_status(novel_id: int):
         """HTMX partial polled while a background download is running."""
         if _is_downloading(novel_id):
+            with State(db_path) as st:
+                run_id = (st.get_novel(novel_id) or {}).get("run_id")
+            what = (f"Downloading as part of run #{run_id}&hellip; A run that is going takes it into its "
+                    f"queue (a paused one when you resume it)." if run_id
+                    else "Downloading&hellip; checking sources.")
             return HTMLResponse(
                 f'<p class="msg" hx-get="/novel/{novel_id}/download-status" '
-                f'hx-trigger="every 2s" hx-swap="outerHTML">'
-                f'Downloading&hellip; checking sources.</p>'
+                f'hx-trigger="every 2s" hx-swap="outerHTML">{what}</p>'
             )
         with State(db_path) as st:
             novel = st.get_novel(novel_id)
@@ -355,6 +363,10 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
             if act == "unread" and st.get_favorite(novel_id):
                 raise HTTPException(400, "this book is in Favorites: remove it from there first")
             scores = st.get_scores(novel_id)
+            run_id = None   # the run that rejected a book you now want: it goes back into that run
+            if act in ("approve", "download"):
+                from .. import runner
+                run_id = runner.rejecting_run(st, novel, list(configs_by_language(config_path).values()))
             if act in ("re-review", "unread"):
                 # a fresh review: old stage rows (an earlier synopsis pass, a manual or error
                 # note) and a waiting batch entry would short-cut or mislabel it
@@ -368,17 +380,20 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
                 st.confirm_rejection(novel_id)
             else:
                 st.set_state(novel_id, new_state, reason=f"{act} by user", by_user=True)
+            if run_id:
+                st.put_in_run(novel_id, run_id)
             if decision:
                 st.add_decision(novel_id, decision, ai_total=scores[-1]["total"] if scores else None)
         back = safe_next((form.get("next") or [""])[0], default=f"/novel/{novel_id}")
-        if act == "download":
+        if act == "download" or run_id:
             try:
                 downloader(db_path, config_path, novel_id)
             except Exception as e:  # noqa: BLE001 - shown to the user
                 with State(db_path) as st:
                     st.set_stage(novel_id, "error", "hold", f"#{novel_id} download: {e}")
                 return _back(back, err=f"Download failed to start: {e}")
-            return _back(back, msg="Download started — checking sources...")
+            where = f" in run #{run_id}" if run_id else ""
+            return _back(back, msg=f"Download started{where} — checking sources...")
         if (act == "read" and read_downloads.can_download({**novel, "state": "read"})   # kept too
                 and (err := app.state.download_read([novel_id]))):
             return _back(back, err=f"Marked as read, but not downloaded: {err}")

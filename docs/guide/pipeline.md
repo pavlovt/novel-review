@@ -102,6 +102,9 @@ downloaded as EPUB into the inbox folder of the run's batch. English books are d
 books as [Russian books](russian.md) describes. Downloads from different sites run at the same time, one at a
 time per site, while the review of the next candidate goes on.
 
+A rejected book that you [approve](web-ui.md) goes back into the run that rejected it: no duplicate check, the same
+folder, and it counts for that run.
+
 A slow site cannot take the whole quota: while `download.max_queued_chapters_per_site` chapters (default 3000)
 already wait on a site, the run takes no more books from it.
 
