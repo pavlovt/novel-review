@@ -140,6 +140,22 @@ class AIFatal(RuntimeError):
     Deliberately not an AIError, which only holds one novel."""
 
 
+NO_KEY = "no API credentials found; set ANTHROPIC_API_KEY (or run `ant auth login`)"
+
+
+def make_client():
+    """The Anthropic client, or None when there is no API key (nor an `ant auth login`). Nothing is
+    sent, so a key that the API would reject still counts as one."""
+    try:
+        client = anthropic.Anthropic()
+    except anthropic.AnthropicError as e:   # a login that was chosen but cannot be read
+        log.warning("no usable Anthropic credentials: %s", e)
+        return None
+    if any(getattr(client, name, None) for name in ("api_key", "auth_token", "credentials")):
+        return client
+    return None
+
+
 class Reviewer:
     def __init__(self, client, cfg: Config, user_rules: list[tuple] | None = None,
                  free_client=None):
@@ -155,6 +171,11 @@ class Reviewer:
                                                              SYSTEMS["en"])
         self.user_rules = [(r[0], r[1], bool(r[2]) if len(r) > 2 else False) for r in (user_rules or [])]
         self.usage: dict[str, dict[str, int]] = {}     # model -> input / output / cached tokens
+
+    @property
+    def available(self) -> bool:
+        """False without an API key: a run then downloads its books unreviewed, for you to judge."""
+        return self.client is not None
 
     def _count(self, model: str, usage) -> None:
         if usage is None:
@@ -175,7 +196,7 @@ class Reviewer:
     def _api_error(e: Exception) -> AIFatal | None:
         """Errors that no later call can get past, so the run must stop."""
         if isinstance(e, TypeError) and "authentication method" in str(e):
-            return AIFatal("no API credentials found; set ANTHROPIC_API_KEY (or run `ant auth login`)")
+            return AIFatal(NO_KEY)
         if isinstance(e, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
             return AIFatal(f"the Anthropic API rejected the credentials ({e}); check ANTHROPIC_API_KEY")
         if isinstance(e, anthropic.BadRequestError) and "credit balance" in str(e).lower():
@@ -183,6 +204,8 @@ class Reviewer:
         return None
 
     def _parse(self, model: str, system: str, user: str, fmt, max_tokens: int, effort: str):
+        if self.client is None:
+            raise AIFatal(NO_KEY)
         try:
             msg = self.client.messages.parse(
                 model=model, max_tokens=max_tokens, output_format=fmt,

@@ -115,16 +115,14 @@ def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: lis
                         batch_name: str = "", batch_id: int | None = None,
                         resume_id: int | None = None, retry: list[int] | None = None, shared=()) -> None:
     """Start a run in a background thread (a batch of its own, named `batch_name` if you gave a
-    name, or the existing batch `batch_id`; or the earlier run `resume_id`, continued). runner/anthropic are imported lazily."""
-    import anthropic
-
+    name, or the existing batch `batch_id`; or the earlier run `resume_id`, continued). The runner and the AI are imported lazily."""
     from .. import runner
-    from ..ai_review import Reviewer
+    from ..ai_review import Reviewer, make_client
     from ..openrouter import client_for
     cfg = load_config(config_path or "config.yaml")
     with State(db_path) as st:
         rules = st.active_rules()
-    reviewer = Reviewer(anthropic.Anthropic(), cfg, rules, free_client=client_for(cfg))
+    reviewer = Reviewer(make_client(), cfg, rules, free_client=client_for(cfg))
 
     def work() -> None:
         try:
@@ -433,7 +431,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
 
     @app.get("/dashboard")
     def dashboard(request: Request):
-        return page(request, "dashboard.html", dashboard_ctx())
+        from ..ai_review import make_client
+        return page(request, "dashboard.html", {**dashboard_ctx(), "no_ai_key": make_client() is None})
 
     @app.get("/dashboard/events")
     async def dashboard_events(poll_seconds: float = 2.0):

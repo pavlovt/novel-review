@@ -6,7 +6,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.37.1). All build phases from the plan are coded and tested
+**Status:** early development (0.38.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -27,6 +27,7 @@ Before a real run:
 - The `lncrawl` command of `lightnovel-crawler` (the download engine) must be on PATH, or in
   `~/.local/bin`, where pipx puts it.
 - Set `ANTHROPIC_API_KEY` as a user environment variable; the AI review uses it.
+  Without a key a run downloads every book that passes the other checks, for you to judge.
 - Set `download.library_dir` in `config.yaml`. It holds one folder per language (`en/`, `ru/`);
   see [Batches](#batches-and-the-library-layout).
 

@@ -18,12 +18,12 @@ def client(tmp_path):
 
 
 def test_list_and_filters(client):
-    r = client.get("/")
+    r = client.get("/candidates")
     assert "Beta" in r.text and "stage1: pass (rating ok)" in r.text
     assert "<b>Tale</b>" not in r.text and "&lt;b&gt;Tale" in r.text  # escaped
-    assert "Beta" not in client.get("/", params={"site": "a.com"}).text
-    assert "Alpha" not in client.get("/", params={"q": "bet"}).text
-    assert "Alpha" not in client.get("/", params={"state": "rejected"}).text
+    assert "Beta" not in client.get("/candidates", params={"site": "a.com"}).text
+    assert "Alpha" not in client.get("/candidates", params={"q": "bet"}).text
+    assert "Alpha" not in client.get("/candidates", params={"state": "rejected"}).text
 
 
 def test_detail_shows_scores(client):
@@ -115,7 +115,7 @@ def test_confirming_a_rejection_marks_it_as_your_own(client):
     assert client.post("/novel/1/action", content="action=confirm", headers=FORM).status_code == 400
 
     def listed(state):
-        text = client.get("/", params={"state": state}).text
+        text = client.get("/candidates", params={"state": state}).text
         return [t for t in ("Alpha", "Beta") if t in text]
     assert listed("rejected") == ["Alpha", "Beta"]
     assert listed("rejected-confirmed") == ["Alpha"]
@@ -151,11 +151,11 @@ def test_the_list_shows_what_you_approved_yourself_also_after_the_download(clien
     with State(db) as st:
         st.set_state(1, "approved", "AI 7.5 (haiku)")     # the program's own approval
     client.post("/novel/2/action", content="action=approve", headers=FORM)
-    assert client.get("/").text.count("confirmed approved</span>") == 1
+    assert client.get("/candidates").text.count("confirmed approved</span>") == 1
     with State(db) as st:
         st.set_state(1, "inbox", file_path="a.epub")
         st.set_state(2, "inbox", file_path="b.epub")
-    page = client.get("/", params={"state": "approved-confirmed"}).text
+    page = client.get("/candidates", params={"state": "approved-confirmed"}).text
     assert "Beta" in page and "Alpha" not in page
     assert ">inbox</span>" in page and "confirmed approved</span>" in page
     with State(db) as st:
@@ -166,7 +166,7 @@ def test_the_list_shows_what_you_approved_yourself_also_after_the_download(clien
 def test_the_list_shows_the_rating_between_state_and_why(client):
     with State(client.app.state.db_path) as st:
         st.add_novel(url="https://c.com/z", site="c.com", title="Gamma", rating=4.5, rating_scale=5.0, votes=110)
-    page = client.get("/").text
+    page = client.get("/candidates").text
     assert "<th>State</th><th>Rating</th><th>Why</th>" in page
     assert '<td class="rating">4.5 / 5<br><small class="muted">110 votes</small></td>' in page
     assert page.count('<td class="rating">&ndash;</td>') == 2       # the site gave no rating

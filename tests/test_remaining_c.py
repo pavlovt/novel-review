@@ -70,11 +70,11 @@ def test_candidates_page_is_paged_and_keeps_filters(env):  # noqa: F811
             add(st, i)
     def titles(path):
         return re.findall(r'href="/novel/(\d+)"', env.client.get(path).text)
-    assert len(titles("/")) == 200
-    assert len(titles("/?page=2")) == 200
-    assert len(titles("/?page=3")) == 50
-    assert len(titles("/?page=99")) == 50          # past the end shows the last page
-    assert len(titles("/?page=0")) == 200          # nonsense page shows the first
-    r = env.client.get("/?site=x.com&page=2").text
+    assert len(titles("/candidates")) == 200
+    assert len(titles("/candidates?page=2")) == 200
+    assert len(titles("/candidates?page=3")) == 50
+    assert len(titles("/candidates?page=99")) == 50          # past the end shows the last page
+    assert len(titles("/candidates?page=0")) == 200          # nonsense page shows the first
+    r = env.client.get("/candidates?site=x.com&page=2").text
     assert "site=x.com" in r and "page=3" in r and "page=1" in r
     assert "page=4" not in r

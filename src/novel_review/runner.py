@@ -359,10 +359,13 @@ class RunSummary:
     held: int = 0
     pending: dict[str, int] = field(default_factory=dict)             # category -> waiting for Opus
     usage: str = ""
+    no_ai: bool = False                                               # no API key: nothing was reviewed by AI
     errors: list[str] = field(default_factory=list)
 
     def text(self) -> str:
         lines = []
+        if self.no_ai:
+            lines.append("no AI key: the books were downloaded without an AI review, for you to judge")
         for cat, (got, wanted) in self.quotas.items():
             line = f"{cat}: got {got} of {wanted}" if got >= wanted else f"{cat}: found {got} of {wanted}"
             if got < wanted and self.rejections.get(cat):
@@ -968,6 +971,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     aimed: dict[str, int] = dict(quotas)   # category -> its number as this run last took it up
     passes: Counter = Counter()          # category -> how many times it was worked through
     attempted: set[int] = set()          # books reviewed in this run: a further pass leaves them alone
+    ai = getattr(reviewer, "available", True)   # False without an API key: books are downloaded unreviewed
+    sm.no_ai = not ai
     pending_seen: set[int] = set()       # books counted in sm.pending
     spent: set[str] = set()              # categories that gave their missing books to the others
     kept: set[int] = set()               # extras whose category you gave a new number, which includes them
@@ -1236,6 +1241,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
 
     def collect_batches():
         """Apply the Opus answers of finished batches (the previous runs' borderline novels)."""
+        if not ai:
+            return
         in_flight = state.batches_in_flight()
         if in_flight:
             ctrl.set_activity("Checking finished second-opinion batches\u2026")
@@ -1260,6 +1267,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
 
     def submit_batches():
         """Send the borderline novels queued in this run (and earlier failures) to Opus."""
+        if not ai:
+            return
         waiting = [(n, p) for n, p in state.pending_unsubmitted().items() if mine(n)]
         if waiting:
             ctrl.set_activity(f"Submitting {len(waiting)} borderline book(s) for batch review\u2026")
@@ -1462,6 +1471,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             return
         state.assign_batch(nid, batch_id)   # the batch of the run that first looked at the book
         if state.is_pending(nid):
+            if not ai:
+                return   # its answer cannot be fetched now: leave it, and look for another book
             ctrl.mark_touched(nid)
             add_pending(cat, nid)   # its answer comes with a batch
             return
@@ -1861,6 +1872,9 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     event(f"{'continued' if resumed else 'started'}: "
           + ", ".join(f"{c} {had[c][0]} of {n}" if resumed else f"{c} {n}" for c, n in quotas.items()) + "; sites: "
           f"{', '.join(sites) if sites else 'all'}")
+    if not ai:
+        event("no AI key: books that pass the other checks are downloaded without an AI review, for you to judge",
+              logging.WARNING)
     try:
         for r in state.all_novels("approved"):   # put back into a run, and not downloaded yet
             if (r["run_id"] and not r["file_path"] and mine(r["id"]) and not state.get_stage(r["id"], "manual")

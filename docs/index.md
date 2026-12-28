@@ -7,7 +7,7 @@ judge their quality **before** anything is downloaded, and saves only the good o
 from the command line or Task Scheduler, or from a web UI on your own machine. English and Russian books have
 their own runs and settings.
 
-novel-review is MIT licensed. The current version is 0.37.1, in early development.
+novel-review is MIT licensed. The current version is 0.38.0, in early development.
 
 ## How it works
 
@@ -23,7 +23,8 @@ last word. See [Pipeline](guide/pipeline.md).
 - Python 3.10 or later, on Windows.
 - [lightnovel-crawler](https://github.com/dipu-bd/lightnovel-crawler) 4.14.0, installed with pipx. It is the
   download engine, and its `lncrawl` command must be on `PATH`.
-- An `ANTHROPIC_API_KEY` environment variable: the AI review uses it.
+- An `ANTHROPIC_API_KEY` environment variable: the AI review uses it. Without one a run
+  downloads every book that passes the other checks, and you judge them yourself.
 
 ## Install
 

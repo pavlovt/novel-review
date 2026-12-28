@@ -16,7 +16,8 @@ If Windows answers `running scripts is disabled on this system`, start it with
 Notes:
 
 - The working directory must contain `config.yaml` and `novel_review.db` (the CLI defaults).
-- `ANTHROPIC_API_KEY` must be set as a user environment variable for the account that runs the task.
+- `ANTHROPIC_API_KEY` must be set as a user environment variable for the account that runs the task. Without it
+  the run downloads books with no AI review.
 - The task starts when missed (`StartWhenAvailable`) and stops after 12 hours.
 - A second run while one is active exits with a "locked" message; nothing is corrupted.
 - Check results on the dashboard (`novel-review serve`).

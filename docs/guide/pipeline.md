@@ -95,6 +95,16 @@ three times. Set `use_batches: false` to review everything at once, at full pric
 
 If the AI cannot be reached, the book is held, not rejected, and a later run tries again.
 
+### Without an API key
+
+A run looks for the key when it starts. Without one it goes on, but skips the AI synopsis screen and the AI review:
+every book that passes the metadata filter, the keyword screen, the duplicate check and the text checks is
+downloaded, until the run has the number of books you asked for. Their AI review reads "not reviewed by AI (no API
+key): for you to judge", and you keep or reject each one on the **Runs** page. The run's summary and the dashboard
+say that the key is missing. Books that wait for a batch answer are left for a run that has a key.
+
+A key that Anthropic rejects, or an account without credit, still stops the run with an error.
+
 ## Stage 6: full download
 
 The accepted book is checked for duplicates once more, in case another run took it in the meantime, and then

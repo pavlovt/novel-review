@@ -202,6 +202,12 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
             return {"active": False}
 
     @app.get("/")
+    def home(request: Request):
+        """The dashboard. The Candidates page used to live here: a link to a filtered one still works."""
+        query = request.url.query
+        return RedirectResponse(f"/candidates?{query}" if query else "/dashboard", status_code=303)
+
+    @app.get("/candidates")
     def candidates(request: Request, state: str = "", site: str = "", q: str = "",
                    category: str = "", stage: str = "", verdict: str = "", run: str = "", page: int = 1):
         # the categories of every language's config (their names differ: Russian ones end in -ru);

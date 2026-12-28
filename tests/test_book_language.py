@@ -187,11 +187,11 @@ def test_the_candidates_page_filters_by_the_categories_of_both_languages(tmp_pat
         st.add_novel(url="https://novelfull.com/a", site="novelfull.com", title="English Book", genres=["Fantasy"])
         st.add_novel(url="https://author.today/work/1", site="author.today", title="Русская Книга",
                      genres=["Фэнтези"])
-    page = env.client.get("/").text
+    page = env.client.get("/candidates").text
     assert '<option value="fantasy"' in page and ('<option value="fantasy-ru"' in page) == (ru == "ok")
-    en = env.client.get("/?category=fantasy").text
+    en = env.client.get("/candidates?category=fantasy").text
     assert "English Book" in en and "Русская Книга" not in en
-    ru_page = env.client.get("/?category=fantasy-ru").text
+    ru_page = env.client.get("/candidates?category=fantasy-ru").text
     assert "English Book" not in ru_page and ("Русская Книга" in ru_page) == (ru == "ok")
 
 

@@ -14,6 +14,9 @@ from .state import State
 _STAGE_ORDER = ("stage1", "stage2_keywords", "stage2_ai", "stage4", "stage5")
 
 
+NOT_REVIEWED = "not reviewed by AI (no API key): for you to judge"
+
+
 def _reject(state: State, nid: int, stage: str, reasons: list[str], data: dict | None = None) -> str:
     why = "; ".join(reasons)
     state.set_stage(nid, stage, "reject", why, data)
@@ -37,7 +40,10 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
                  on_stage: Callable[[str], None] | None = None) -> str:
     """Returns the novel's resulting state: rejected, approved, or candidate (AI unavailable;
     nothing is decided, so a later run retries). With `defer`, a borderline novel is queued for
-    the Opus batch and the result is "pending": it stays a candidate until the answer is applied."""
+    the Opus batch and the result is "pending": it stays a candidate until the answer is applied.
+    Without an API key (`reviewer.available` is False) the AI stages are skipped, and a novel that
+    passes the other checks is approved for download, for you to judge."""
+    ai = getattr(reviewer, "available", True)
     row = state.get_novel(nid)
     c = Candidate.from_row(row)
     lang = getattr(cfg, "language", "en")
@@ -58,7 +64,7 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
         return _reject(state, nid, "stage2_keywords", r2.reasons)
 
     passed = state.get_stage(nid, "stage2_ai")
-    if not (passed and passed["verdict"] == "pass"):  # a retry after a hold keeps the earlier pass
+    if ai and not (passed and passed["verdict"] == "pass"):  # a retry after a hold keeps the earlier pass
         if on_stage:
             on_stage("AI synopsis screen")
         try:
@@ -93,6 +99,11 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
         if not h.passed:
             return _reject(state, nid, "stage4", h.reasons, {"metrics": h.metrics})
         state.set_stage(nid, "stage4", "pass", data={"metrics": h.metrics})
+
+    if not ai:
+        state.set_stage(nid, "stage5", "hold", NOT_REVIEWED)
+        state.set_state(nid, "approved", NOT_REVIEWED)
+        return "approved"
 
     if on_stage:
         on_stage("AI review")

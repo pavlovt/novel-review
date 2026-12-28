@@ -2,7 +2,10 @@
 {% block title %}Dashboard{% endblock %}
 {% block body %}
 <h1>Dashboard</h1>
-<div hx-ext="sse" sse-connect="/dashboard/events">
+{% if no_ai_key %}<p class="err" role="alert"><strong>No AI key.</strong> A run still works, but nothing is reviewed by AI: every book that passes
+the other checks is downloaded, and you decide about each one on the <a href="/batches">Runs</a> page. To turn the AI review on, set the
+<code>ANTHROPIC_API_KEY</code> environment variable, then start the app again.</p>
+{% endif %}<div hx-ext="sse" sse-connect="/dashboard/events">
 <p class="muted" id="live-line"><small>This page updates by itself. Last update: <span id="live-tick" sse-swap="tick">{{ now }}</span>
 <strong id="live-lost" class="flag-note" hidden>No update for a while: the app may have stopped. Reload the page.</strong></small></p>
 <div sse-swap="dashboard">

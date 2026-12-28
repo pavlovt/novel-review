@@ -24,10 +24,8 @@ REASONS = ("doesn't fit the category", "weak prose", "bad grammar or translation
 
 def default_chatter(cfg, rules, novel, category, tags, note, transcript, categories):
     """One turn of the chat, from Claude (needs ANTHROPIC_API_KEY)."""
-    import anthropic
-
-    from ..ai_review import Reviewer
-    return Reviewer(anthropic.Anthropic(), cfg, rules).rejection_turn(
+    from ..ai_review import Reviewer, make_client
+    return Reviewer(make_client(), cfg, rules).rejection_turn(
         novel, category, tags, note, transcript, categories)
 
 

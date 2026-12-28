@@ -98,6 +98,15 @@ def cmd_add(args, cfg) -> int:
     return 0
 
 
+def _needs_ai(reviewer) -> bool:
+    """True, after saying so, when there is no API key for a command that is only about the AI."""
+    from .ai_review import NO_KEY
+    if getattr(reviewer, "available", True):
+        return False
+    print(NO_KEY)
+    return True
+
+
 def cmd_calibrate(args, cfg) -> int:
 
     from . import calibrate, runner
@@ -110,7 +119,10 @@ def cmd_calibrate(args, cfg) -> int:
         print("the calibration file has no novels yet; add about 20 good and 20 bad ones")
         return 2
     with State(args.db) as state:
-        results = calibrate.run_calibration(state, cfg, entries, _reviewer(state, cfg),
+        reviewer = _reviewer(state, cfg)
+        if _needs_ai(reviewer):
+            return 2
+        results = calibrate.run_calibration(state, cfg, entries, reviewer,
                                             sample_fn=runner.sample_novel, force=args.force)
     print(calibrate.report(results, cfg))
     return 0
@@ -184,12 +196,15 @@ def cmd_review(args, cfg) -> int:
         if row is None:
             print("unknown URL; queue it first with `novel-review add URL`")
             return 2
+        reviewer = _reviewer(state, cfg)
+        if _needs_ai(reviewer):
+            return 2
         # a fresh review: clear any stale stage rows or pending batch entry first
         state.clear_stages(row["id"])
         state.drop_pending(row["id"])
         # the run's sampler: the Russian sites are sampled natively, not through lncrawl
         out = pipeline.review_novel(state, row["id"], args.category, cfg,
-                                    _reviewer(state, cfg), sample_fn=runner.sample_novel)
+                                    reviewer, sample_fn=runner.sample_novel)
         print(f"{row['title']}: {out} ({state.get_novel(row['id'])['reason']})")
     return 0
 
@@ -261,11 +276,9 @@ def cmd_status(args, cfg) -> int:
 
 def _reviewer(state, cfg):
     """The AI reviewer, with your own rules (from rejected books and the My rules page) added."""
-    import anthropic
-
-    from .ai_review import Reviewer
+    from .ai_review import Reviewer, make_client
     from .openrouter import client_for
-    return Reviewer(anthropic.Anthropic(), cfg,
+    return Reviewer(make_client(), cfg,
                     state.active_rules(),
                     free_client=client_for(cfg))
 
@@ -373,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("url")
     r.add_argument("--category", required=True)
     r.set_defaults(fn=cmd_review)
-    ru = sub.add_parser("run", help="fill category quotas: review, then download (needs ANTHROPIC_API_KEY)")
+    ru = sub.add_parser("run", help="fill category quotas: review, then download (without ANTHROPIC_API_KEY: no AI review)")
     ru.add_argument("--want", action="append", metavar="CATEGORY=N",
                     help="quota per category (repeatable); default: default_quota from config")
     ru.add_argument("--total", type=int, metavar="N",
@@ -432,6 +445,12 @@ def main(argv: list[str] | None = None) -> int:
     except EngineError as e:
         print(e)
         return 1
+    except RuntimeError as e:
+        from .ai_review import AIFatal  # here, so that a command without AI does not load it
+        if not isinstance(e, AIFatal):
+            raise
+        print(e)   # a rejected key, or no credit left
+        return 2
 
 
 if __name__ == "__main__":

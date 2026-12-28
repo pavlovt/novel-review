@@ -15,7 +15,7 @@
   .\scripts\schedule-task.ps1 -Time 02:30
   .\scripts\schedule-task.ps1 -Remove
 .NOTES
-  The run needs ANTHROPIC_API_KEY in the user environment of the account running the task.
+  The AI review needs ANTHROPIC_API_KEY in the user environment of the account running the task.
 #>
 [CmdletBinding()]
 param(

@@ -21,7 +21,8 @@ without it so you can create one in the web UI. `run` and `serve` log to `novel_
 ## run
 
 Fills the quotas: discovers, filters, reviews with AI, and downloads the books that pass into the inbox, as a
-batch of its own. Needs `ANTHROPIC_API_KEY` and `download.library_dir`.
+batch of its own. Needs `download.library_dir`. Without `ANTHROPIC_API_KEY` it downloads the books
+[without an AI review](pipeline.md#without-an-api-key).
 
 ```powershell
 novel-review run --want fantasy=3 --want sci-fi=2 --name "Winter picks"

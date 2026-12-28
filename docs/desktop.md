@@ -15,7 +15,7 @@ A Tauri window around the existing web UI. You do not start a server: the app st
 Run the installer from `desktop\src-tauri\target\release\bundle\nsis\` (produced by the build below). Prerequisites that remain:
 
 - `lightnovel-crawler` installed with pipx and on `PATH`.
-- `ANTHROPIC_API_KEY` set as a user environment variable. The app inherits the environment of the process that launched it, so after setting a user variable, sign out and in (or restart Explorer) before launching from the Start menu.
+- `ANTHROPIC_API_KEY` set as a user environment variable (without it, runs download books with no AI review). The app inherits the environment of the process that launched it, so after setting a user variable, sign out and in (or restart Explorer) before launching from the Start menu.
 
 ## Data folder
 

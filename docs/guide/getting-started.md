@@ -31,6 +31,9 @@ Set the API key as a user environment variable, then open a new terminal:
 [Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "<your key>", "User")
 ```
 
+Without a key a run still works, but [nothing is reviewed by AI](pipeline.md#without-an-api-key), and the dashboard
+shows a warning.
+
 ## The config
 
 Every command reads `config.yaml` and `novel_review.db` from the current folder. Use `--config` and `--db`

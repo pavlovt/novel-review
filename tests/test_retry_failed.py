@@ -159,7 +159,7 @@ def test_candidates_can_be_shown_by_run(web):
             nid = failed(st, title)
             st.db.execute("UPDATE novels SET state=?, batch_id=? WHERE id=?", (state, batch, nid))
         st.db.commit()
-    page = web.client.get(f"/?run={legacy}&state=rejected").text
+    page = web.client.get(f"/candidates?run={legacy}&state=rejected").text
     assert "Candidates (2)" in page and "In Legacy" in page and "Before Runs" in page and "did not finish in 10 min" in page
-    assert "Candidates (1)" in web.client.get(f"/?run={new}").text
-    assert "Candidates (4)" in web.client.get("/").text and "Candidates (0)" in web.client.get("/?run=99").text
+    assert "Candidates (1)" in web.client.get(f"/candidates?run={new}").text
+    assert "Candidates (4)" in web.client.get("/candidates").text and "Candidates (0)" in web.client.get("/candidates?run=99").text
