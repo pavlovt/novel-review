@@ -220,7 +220,7 @@ def test_failed_books_can_be_given_back_to_the_next_run(tmp_path):
         nid = st.add_novel(url="https://novelfull.com/a.html", site="novelfull.com", title="Gave Up")
         st.set_stage(nid, "error", "hold", "x", {"attempts": runner.MAX_ERROR_ATTEMPTS, "stage": "review"})
     assert "1 failed too often" in client.get("/dashboard").text
-    assert "will try 1 failed books again" in client.post("/errors/clear").text
+    assert "cleared the failures of 1 books" in client.post("/errors/clear").text
     with State(db) as st:
         assert st.get_stage(nid, "error") is None
 

@@ -35,9 +35,11 @@ What is going on now, updated live while a run is `running` or `paused`.
   stops, and **Continue** takes it up again.
 - **A computer that sleeps** during a download: the time asleep does not count toward the download's time limit.
 - **Try the failed books again in this run** puts them back into the run they belong to, on top of its numbers, whether
-  the run is going or over: they are reviewed first, and the accepted ones are downloaded.
-- **Failed books**: how many wait for another try, with the reasons counted, and a button that gives the ones that
-  failed too often back to the next run.
+  the run is going or over: they are reviewed first, and the accepted ones are downloaded. The button shows only when
+  the run has such books.
+- **Failed books**: each one with what it waits for (a run with its language and category, or, for a book that no run
+  can try now, the reason, such as its site being switched off), the reasons for the failures counted, and a button that
+  gives the ones that failed too often back to later runs.
 - The line at the top shows when the page was last updated, and warns when the updates stop.
 - **Latest run**: read-only summary of the latest run per language — its status, times, the quota per category
   (`got / wanted`) and the summary. A run that ended without all its

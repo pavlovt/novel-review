@@ -110,8 +110,8 @@
 
   {% if snap.failed %}
   <h3>Failed: {{ snap.failed|length }}</h3>
-  <p><form method="post" action="/run/{{ r.id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>
-  <small class="muted">They are reviewed first; the accepted ones are downloaded on top of the numbers above.</small></p>
+  {% if item.retryable %}<p><form method="post" action="/run/{{ r.id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>
+  <small class="muted">They are reviewed first; the accepted ones are downloaded on top of the numbers above.</small></p>{% endif %}
   <table>
     <tr><th>Book</th><th>Failed at</th><th>Why</th><th>Tried again</th></tr>
     {% for b in snap.failed %}
@@ -164,12 +164,14 @@
 <p>Run #{{ latest.id }} &middot; <span class="state state-{{ latest.status }}">{{ latest.status }}</span> &middot; started {{ latest.started | localtime }}{% if latest.finished %}, finished {{ latest.finished | localtime }}{% endif %}</p>
 {% if latest.action == "continue" %}<form method="post" action="/run/{{ latest.id }}/resume"><button type="submit">Continue</button></form>{% endif %}
 <ul>{% for cat, q in latest.quotas.items() %}<li>{{ cat }} {{ q[0] }} / {{ q[1] }}</li>{% endfor %}</ul>
-{% if failed_books and latest.finished %}<form method="post" action="/run/{{ latest.id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>{% endif %}
+{% if g.retryable %}<form method="post" action="/run/{{ latest.id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>{% endif %}
 {% if latest.summary %}<pre>{{ latest.summary }}</pre>{% endif %}
 {% else %}<p>No runs yet. <a href="/run">Start one</a>.</p>{% endfor %}
 {% if failed_books %}
 <h2>Failed books: {{ failed_books.total }}</h2>
-<p>{{ failed_books.total - failed_books.gave_up }} will be tried again by the next run{% if failed_books.gave_up %}; {{ failed_books.gave_up }} failed too often, and no run tries them again until you say so{% endif %}.</p>
+<p>{{ failed_books.waiting }} will be tried again by a later run that covers {{ "it" if failed_books.waiting == 1 else "them" }}{% if failed_books.blocked %}; {{ failed_books.blocked }} cannot be tried as things are{% endif %}{% if failed_books.gave_up %}; {{ failed_books.gave_up }} failed too often, and no run tries them again until you say so{% endif %}.</p>
+<ul>{% for b in failed_books.books %}<li><a href="/novel/{{ b.id }}">{{ b.title }}</a>: {{ b.when }}</li>{% endfor %}{% if failed_books.more %}<li class="muted">and {{ failed_books.more }} more</li>{% endif %}</ul>
+<p>Why they failed:</p>
 <ul>{% for why, n in failed_books.reasons %}<li>{{ n }}&times; {{ why }}</li>{% endfor %}</ul>
 {% if failed_books.gave_up %}<form method="post" action="/errors/clear"><button type="submit">Let the next run try all of them again</button></form>{% endif %}
 {% endif %}

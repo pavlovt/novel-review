@@ -22,14 +22,17 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 
 from .. import library, progress, read_downloads, runner
 from ..config import language_configs, load_config
+from ..filters import Candidate, matching_categories
 from ..library import LibraryError
 from ..runner import run_language as runner_language
 from ..site_health import plain
+from ..sources_index import host_of
 from ..state import ACTIVE_RUN_STATUSES, State
 
 log = logging.getLogger(__name__)
 _NEWER_REJECTABLE = {"candidate", "approved", "downloaded"}
 _LOG_START = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
+FAILED_SHOWN = 30   # failed books named on the dashboard
 MIN_POLL_SECONDS = 1.0
 MAX_POLL_SECONDS = 60.0
 
@@ -267,15 +270,45 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
     templates.env.filters["localtime"] = localtime
 
     # dashboard ---------------------------------------------------------------
-    def _failed_books(st: State) -> dict | None:
-        """The books whose last review or download failed, over all runs, with the reasons counted."""
-        rows = [(nid, st.get_stage(nid, "error")) for (nid,) in st.db.execute(
+    def _when_tried(st: State, book: dict, cfgs: dict) -> tuple[str, str]:
+        """(waiting, blocked or gave_up, what it waits for) of a failed book: a run takes it up only
+        when its language, site and category are the run's."""
+        if runner._error_exhausted(st, book["id"]):
+            return "gave_up", "failed too often: only when you allow it, below"
+        if st.get_stage(book["id"], "manual"):
+            return "blocked", "on the Manual list: you fetch it yourself"
+        lang = library.book_language(st, book, list(cfgs.values()))
+        cfg = cfgs.get(lang)
+        if cfg is None:
+            return "waiting", "by a later run"
+        host = host_of(book["url"])
+        if host in {host_of(h) for h in cfg.off_sites}:
+            return "blocked", f"not while {host} is switched off in Config"
+        cats = matching_categories(Candidate.from_row(book), cfg)
+        if not cats:
+            return "blocked", "it fits none of the categories in Config"
+        run = {"en": "an English", "ru": "a Russian"}[lang]
+        return "waiting", f"by {run} run that includes {' or '.join(cats)}"
+
+    def _failed_books(st: State, cfgs: dict) -> dict | None:
+        """The books whose last review or download failed, over all runs: when each is tried again,
+        and the reasons counted."""
+        ids = [nid for (nid,) in st.db.execute(
             "SELECT n.id FROM novels n JOIN stage_results s ON s.novel_id = n.id AND s.stage = 'error' "
-            "WHERE n.state IN ('candidate', 'approved')")]
-        if not rows:
+            "WHERE n.state IN ('candidate', 'approved') ORDER BY n.id")]
+        if not ids:
             return None
-        return {"total": len(rows), "gave_up": sum(runner._error_exhausted(st, nid) for nid, _ in rows),
-                "reasons": Counter(plain(e["reason"] or "unknown error") for _, e in rows).most_common(5)}
+        books = []
+        for nid in ids:
+            book = st.get_novel(nid)
+            kind, when = _when_tried(st, book, cfgs)
+            books.append({"id": nid, "title": book["title"], "kind": kind, "when": when})
+        books.sort(key=lambda b: ("blocked", "gave_up", "waiting").index(b["kind"]))
+        kinds = Counter(b["kind"] for b in books)
+        return {"total": len(ids), **{k: kinds[k] for k in ("waiting", "blocked", "gave_up")},
+                "books": books[:FAILED_SHOWN], "more": max(0, len(books) - FAILED_SHOWN),
+                "reasons": Counter(plain(st.get_stage(nid, "error")["reason"] or "unknown error")
+                                   for nid in ids).most_common(5)}
 
     @app.post("/errors/clear")
     async def clear_errors():
@@ -285,7 +318,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                 "WHERE n.state IN ('candidate', 'approved')").fetchall()]
             for nid in ids:
                 st.clear_stages(nid, ["error"])
-        return _back("/dashboard", msg=f"the next run will try {len(ids)} failed books again")
+        return _back("/dashboard", msg=f"cleared the failures of {len(ids)} books: a run that covers them tries them again")
 
     @app.get("/log")
     def log_page(request: Request):
@@ -338,9 +371,16 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             active_rows = [{**st.get_run(i), "quotas": st.quota_status(i)} for i in active_ids]
             counts = Counter(n["state"] for n in st.all_novels())
             try:
-                cfgs = list(language_configs(config_path or "config.yaml").values())
+                by_language = language_configs(config_path or "config.yaml")
             except Exception:  # noqa: BLE001 - the quota names still tell the language
-                cfgs = []
+                by_language = {}
+            cfgs = list(by_language.values())
+
+            def retryable(run_id: int, lang: str) -> bool:
+                """Whether asking this run for its failed books again would find any."""
+                cfg = by_language.get(lang)
+                return cfg is not None and bool(runner.failed_books(st, cfg, run_id))
+
             active_runs = []
             for r in active_rows:
                 lang = runner_language(st, r["id"], cfgs)
@@ -354,6 +394,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                     "controllable": ctrl is not None,
                     "left": ctrl is None and can_continue(st, r),   # paused, and nothing runs it now
                     "sites": (ctrl or {}).get("sites") or st.run_sites(r["id"]),
+                    "retryable": retryable(r["id"], lang),
                     "batch": st.get_batch(r.get("batch_id")),
                 })
             # one block per language that has had a run: an English and a Russian run can go together
@@ -366,9 +407,10 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                     "language": lang,
                     "label": {"en": "English", "ru": "Russian"}[lang],
                     "latest": r,
+                    "retryable": bool(r["finished"]) and retryable(r["id"], lang),
                 })
             latest = runs[0] if runs else None
-            failed_books = _failed_books(st)
+            failed_books = _failed_books(st, by_language)
         return {
             "failed_books": failed_books,
             "now": time.strftime("%H:%M:%S"),

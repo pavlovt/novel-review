@@ -97,7 +97,7 @@ def web(tmp_path):
     path.write_text(Path("config.yaml").read_text(encoding="utf-8").replace(
         str(cfg.download.library_dir), (tmp_path / "lib").as_posix()), encoding="utf-8")
     app = create_app(tmp_path / "t.db", path, run_starter=lambda *a, **k: started.append((a, k)))
-    return NS(client=TestClient(app), db=tmp_path / "t.db", started=started)
+    return NS(client=TestClient(app), db=tmp_path / "t.db", started=started, config=path)
 
 
 def test_the_button_continues_a_full_run_with_its_failed_books(web):
@@ -111,6 +111,31 @@ def test_the_button_continues_a_full_run_with_its_failed_books(web):
     assert f"/run/{rid}/retry-failed" in web.client.get("/dashboard").text
     assert "tries 1 failed book again" in web.client.post(f"/run/{rid}/retry-failed").text
     assert web.started[0][1] == {"resume_id": rid, "retry": [nid]}
+
+
+def test_the_button_shows_only_on_a_run_that_has_books_to_try(web):
+    with State(web.db) as st:
+        rid = st.start_run({"fantasy": 1}, st.add_batch("en", "One", "One"))
+        st.finish_run(rid, "finished", "")
+        other = failed(st, "Another Kind")
+        st.db.execute("UPDATE novels SET genres='[\"Cooking\"]' WHERE id=?", (other,))
+        st.db.commit()
+    page = web.client.get("/dashboard").text
+    assert f"/run/{rid}/retry-failed" not in page
+    assert "it fits none of the categories in Config" in page and "1 cannot be tried as things are" in page
+
+
+def test_failed_books_say_what_they_wait_for(web):
+    with State(web.db) as st:
+        failed(st, FANTASY[1])
+        failed(st, "Site Is Off", host="novelcool.com")
+        failed(st, "Gave Up", attempts=99)
+    text = Path(web.config).read_text(encoding="utf-8")
+    assert "novelcool" in text
+    page = web.client.get("/dashboard").text
+    assert "1 will be tried again by a later run that covers it" in page
+    assert "not while novelcool.com is switched off in Config" in page
+    assert "by an English run that includes fantasy" in page and "1 failed too often" in page
 
 
 def test_a_working_run_cannot_be_renamed(web):
