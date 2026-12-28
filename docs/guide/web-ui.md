@@ -1,10 +1,12 @@
 # Web UI
 
 `novel-review serve` starts it at http://127.0.0.1:8000. The desktop app shows the same screens in its own window.
-The menu at the top of every page: Dashboard, New run, Log, Manual list, Favorites, Batches, Already read, Duplicates,
-My rules, Candidates, AI vs you, Add URL and Config. The **Inbox** link is hidden by default; set
+The menu at the top of every page: Dashboard, New run, Log, Manual list, Favorites, Runs, Already read, Duplicates,
+My rules, Candidates, AI vs you, Add URL, Config and [Help](#help). The **Inbox** link is hidden by default; set
 `ui.show_inbox: true` in `config.yaml` (or toggle **Show Inbox link in the header** on the **Config** page) to
 show it again. The `/inbox` URL still works directly.
+
+A long run name is shortened in the dropdowns; point at it to see all of it, and a search there looks at the full name.
 
 Every change is a plain form: press a button, and the page comes back with a line saying what was done, or why
 not.
@@ -17,7 +19,9 @@ The page the app opens on. If there is no Anthropic API key, a warning at the to
 What is going on now, updated live while a run is `running` or `paused`.
 
 - **Current run**: only active runs (`running` or `paused`) appear at the top, one panel per active language (when no
-  run is active, it links to **New run**). Each panel shows:
+  run is active, it links to **New run**). Click a panel's title to fold or open it. With one run going its panel starts open; with
+  two, both start folded, and a folded panel still shows the books found, the downloads, the failures and what the run is
+  doing. The dashboard remembers what you folded or opened, and the buttons work on a folded run too. Each panel shows:
   - live activity (which site and page is being discovered, or which book and review stage is running now), start
     time and elapsed duration, batch link, site filter, per-category quota progress bars, and summary counters;
   - **Pause**, **Resume** and **Stop** buttons for runs controlled by this server. **Pause** holds the run at
@@ -240,3 +244,8 @@ exclusions and main thresholds of `config.yaml` or `config.ru.yaml`, and an edit
 the YAML and the config first and refuses with the list of problems; the old file is kept as `.bak`. A Russian
 config must say `language: ru`. With `lncrawl_index` set, the page also lists every site lncrawl supports and which
 of them have an adapter.
+
+## Help
+
+How to use the app, on one page: starting and following a run, deciding about the books, rules, favorites, Russian
+books, settings and where the files are. It leaves out installing and the command line, and works without a connection.

@@ -32,7 +32,7 @@
   <span class="batch-picker" data-batch-picker>
     <select name="batch_id" aria-label="Target run">
       {% for b in import_batches %}
-      <option value="{{ b.id }}"{% if b.id == default_batch_id %} selected{% endif %}>{{ b.label }}</option>
+      <option value="{{ b.id }}" title="{{ b.label }}"{% if b.id == default_batch_id %} selected{% endif %}>{{ b.label | short_run }}</option>
       {% endfor %}
     </select>
   </span>

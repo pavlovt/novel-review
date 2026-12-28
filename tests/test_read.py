@@ -1,4 +1,6 @@
 """The 'Already read' list: books you have read and will not read again."""
+import re
+
 import pytest
 
 from novel_review import library, runner
@@ -207,7 +209,7 @@ def test_detail_page_import_batch_dropdown_and_validation(env, tmp_path):
     assert "2026-12-20 RU batch one" in page and "2026-12-21 RU batch two" in page
     assert "added by hand" in page
     assert "2026-12-21 EN batch" not in page
-    assert f'<option value="{b_ru_1}" selected>' in page
+    assert re.search(rf'<option value="{b_ru_1}" title="[^"]*" selected>', page)
 
     # Invalid file does NOT mutate the book's batch_id or create 'added by hand'.
     bad_file = env.client.post(

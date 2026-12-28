@@ -9,7 +9,7 @@
     container.dataset.batchPickerReady = "1";
 
     var options = Array.prototype.map.call(select.options, function (opt) {
-      return { value: opt.value, label: opt.textContent || "" };
+      return { value: opt.value, label: opt.textContent || "", full: opt.title || opt.textContent || "" };
     });
 
     select.classList.add("batch-picker-native");
@@ -65,7 +65,9 @@
       var found = options.find(function (o) {
         return o.value === select.value;
       });
-      triggerLabel.textContent = found ? found.label : (options[0] ? options[0].label : "");
+      var shown = found || options[0];
+      triggerLabel.textContent = shown ? shown.label : "";
+      trigger.title = shown ? shown.full : "";
     }
 
     function setActive(index) {
@@ -90,7 +92,7 @@
     function renderOptions() {
       var query = search.value.trim().toLowerCase();
       filtered = options.filter(function (o) {
-        return !query || o.label.toLowerCase().indexOf(query) !== -1;
+        return !query || o.full.toLowerCase().indexOf(query) !== -1;
       });
       list.innerHTML = "";
       if (filtered.length === 0) {
@@ -115,6 +117,7 @@
           }
         }
         btn.textContent = opt.label;
+        btn.title = opt.full;
         btn.addEventListener("mouseenter", function () {
           setActive(idx);
         });

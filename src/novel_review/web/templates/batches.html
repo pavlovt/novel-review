@@ -19,7 +19,7 @@
 <form method="post" action="/batches/move" class="actions">
   <input type="hidden" name="id" value="{{ novel_id }}">
   <input type="hidden" name="next" value="{{ back_url }}">
-  <select name="target_batch" aria-label="Target run">{% for t in move_targets %}<option value="{{ t.id }}">{{ t.folder }}</option>{% endfor %}</select>
+  <select name="target_batch" aria-label="Target run">{% for t in move_targets %}<option value="{{ t.id }}" title="{{ t.folder }}">{{ t.folder | short_run }}</option>{% endfor %}</select>
   <button type="submit" class="secondary">Move</button>
 </form>
 {% endif %}
@@ -54,7 +54,7 @@
           <button name="action" value="read">Already read</button>
           <button name="action" value="discard">Discard (no reason)</button>
           {% if b.move_targets %}
-          <select name="target_batch" aria-label="Target run">{% for t in b.move_targets %}<option value="{{ t.id }}">{{ t.folder }}</option>{% endfor %}</select>
+          <select name="target_batch" aria-label="Target run">{% for t in b.move_targets %}<option value="{{ t.id }}" title="{{ t.folder }}">{{ t.folder | short_run }}</option>{% endfor %}</select>
           <button type="submit" formaction="/batches/move" class="secondary">Move to run</button>
           {% endif %}
         </form>

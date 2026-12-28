@@ -2,33 +2,38 @@
 {% if active_runs %}
 {% for item in active_runs %}{% set r = item.run %}{% set snap = item.live %}{% set ctrl = item.control %}{% set c = snap.counts %}
 <article class="run-panel">
-  <div class="run-panel-head">
-    <div>
-      <h2>Current run &middot; {{ item.label }} &middot; #{{ r.id }}
-        {% if ctrl and ctrl.stopping %}<span class="state state-stopped">stopping&hellip;</span>
-        {% elif ctrl and ctrl.pausing %}<span class="state state-hold">pausing&hellip;</span>
-        {% elif r.status == "paused" or (ctrl and ctrl.paused) %}<span class="state state-paused">paused</span>
-        {% else %}<span class="state state-running">{{ r.status }}</span>{% endif %}
-      </h2>
-    </div>
-    {% if item.controllable and not (ctrl and ctrl.stopping) %}
-    <div class="run-controls">
-      {% if r.status == "paused" or (ctrl and ctrl.paused) %}
-      <form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Resume</button></form>
-      {% else %}
-      <form method="post" action="/run/{{ r.id }}/pause"><button type="submit" class="secondary">Pause</button></form>
-      {% endif %}
-      <form method="post" action="/run/{{ r.id }}/stop"><button type="submit" class="secondary">Stop</button></form>
-      <a href="/run/{{ r.id }}/edit">Change categories</a>
-    </div>
-    {% elif item.left or item.idle %}
-    <div class="run-controls">
-      {% if item.left %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Continue</button></form>{% endif %}
-      <a href="/run/{{ r.id }}/edit">Change categories</a>
-      <form method="post" action="/run/{{ r.id }}/stop"><button type="submit" class="secondary">Stop</button></form>
-    </div>
+  {# outside the summary, so that Pause and Stop work on a folded run too #}
+  {% if item.controllable and not (ctrl and ctrl.stopping) %}
+  <div class="run-controls">
+    {% if r.status == "paused" or (ctrl and ctrl.paused) %}
+    <form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Resume</button></form>
+    {% else %}
+    <form method="post" action="/run/{{ r.id }}/pause"><button type="submit" class="secondary">Pause</button></form>
     {% endif %}
+    <form method="post" action="/run/{{ r.id }}/stop"><button type="submit" class="secondary">Stop</button></form>
+    <a href="/run/{{ r.id }}/edit">Change categories</a>
   </div>
+  {% elif item.left or item.idle %}
+  <div class="run-controls">
+    {% if item.left %}<form method="post" action="/run/{{ r.id }}/resume"><button type="submit">Continue</button></form>{% endif %}
+    <a href="/run/{{ r.id }}/edit">Change categories</a>
+    <form method="post" action="/run/{{ r.id }}/stop"><button type="submit" class="secondary">Stop</button></form>
+  </div>
+  {% endif %}
+  <details class="run-fold" data-run="{{ r.id }}"{% if active_runs|length == 1 %} open{% endif %}>
+  <summary id="run-fold-{{ r.id }}">
+    <h2>Current run &middot; {{ item.label }} &middot; #{{ r.id }}
+      {% if ctrl and ctrl.stopping %}<span class="state state-stopped">stopping&hellip;</span>
+      {% elif ctrl and ctrl.pausing %}<span class="state state-hold">pausing&hellip;</span>
+      {% elif r.status == "paused" or (ctrl and ctrl.paused) %}<span class="state state-paused">paused</span>
+      {% else %}<span class="state state-running">{{ r.status }}</span>{% endif %}
+    </h2>
+    <span class="run-brief">
+      {%- if snap.quotas %}<strong>{{ snap.quotas.values() | sum(attribute=0) }} / {{ snap.quotas.values() | sum(attribute=1) }}</strong> books &middot; {% endif -%}
+      {{ c.downloaded }} downloaded{% if c.errors %} &middot; <span class="flag-note">{{ c.errors }} failed</span>{% endif %}
+      {%- if item.left %} &middot; not working, because the app was closed{% elif ctrl and ctrl.activity %} &middot; {{ ctrl.activity }}{% endif -%}
+    </span>
+  </summary>
 
   <p class="run-meta">
     {% if item.left %}<strong>Now:</strong> not working, because the app was closed. Press <strong>Continue</strong> to go on where it was.<br>{% endif %}
@@ -157,6 +162,7 @@
   {% if not active_books and not snap.rejected and not snap.failed %}
   <p class="muted">No books reviewed or queued yet in this run.</p>
   {% endif %}
+  </details>
 </article>
 {% endfor %}
 {% else %}

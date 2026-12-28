@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+{% block title %}Help{% endblock %}
+{# docs/guide for someone who has the app open: nothing about installing or the command line.
+   Keep it in step with docs/guide/web-ui.md when a screen changes. #}
+{% block body %}
+<div class="help">
+<h1>Help</h1>
+<p>The app finds novels on web-novel sites, leaves out the ones you do not want, has AI judge the quality of the rest
+<strong>before</strong> anything is downloaded, and saves only the good ones as EPUB. You have the last word on every book.</p>
+
+<ul class="help-contents">
+<li><a href="#first-run">Your first run</a></li>
+<li><a href="#dashboard">Following a run</a></li>
+<li><a href="#change">Changing or continuing a run</a></li>
+<li><a href="#failures">When something fails</a></li>
+<li><a href="#books">Deciding about the books</a></li>
+<li><a href="#rejected">Getting back a rejected book</a></li>
+<li><a href="#rules">Teaching it your taste</a></li>
+<li><a href="#favorites">Favorites and new chapters</a></li>
+<li><a href="#russian">Russian books</a></li>
+<li><a href="#one-book">Adding one book yourself</a></li>
+<li><a href="#duplicates">Duplicates</a></li>
+<li><a href="#review">How a book is judged</a></li>
+<li><a href="#config">Settings and sites</a></li>
+<li><a href="#files">Where the files are</a></li>
+</ul>
+
+<h2 id="first-run">Your first run</h2>
+<ol>
+<li>Open <a href="/run">New run</a> and choose the <strong>Language</strong>.</li>
+<li>Pick one or more categories.</li>
+<li>Say how many books you want: a number for each category, a total that the categories share, or both. With both, a
+category you give a number keeps it, and the empty ones share what is left.</li>
+<li>Tick sites to use only those. None ticked means all sites of that language.</li>
+<li>Give the run a name if you like. Without one it is named after the date and the categories.</li>
+<li>Press <strong>Start run</strong>. The dashboard opens and shows what happens.</li>
+<li>When books arrive, decide about them on the <a href="/batches">Runs</a> page.</li>
+</ol>
+<p>An English and a Russian run can go at the same time; two of one language cannot.</p>
+
+<h2 id="dashboard">Following a run</h2>
+<p>The <a href="/dashboard">Dashboard</a> updates by itself. Each run that is going has its own panel.</p>
+<ul>
+<li><strong>Click a run's title to fold or open it.</strong> A folded run still shows how many books it has and what it is
+doing. With one run going the panel starts open; with two, both start folded. Your choice is remembered.</li>
+<li><strong>Pause</strong> holds the run, and <strong>Resume</strong> lets it go on. <strong>Stop</strong> ends it and keeps
+the books already downloaded. The buttons work on a folded run too.</li>
+<li><strong>Books in this run</strong> shows what is being reviewed or downloaded first. Below it are the failed and the
+rejected books, each with the reason.</li>
+<li><strong>Sites with problems</strong> names a site the run leaves alone for now, and why.</li>
+<li><strong>What happened last</strong> has the latest events. The <a href="/log">Log</a> has all of them.</li>
+</ul>
+<p>Under the panels are the latest run of each language, the books that failed, and the recent runs.</p>
+
+<h2 id="change">Changing or continuing a run</h2>
+<ul>
+<li><strong>Change categories</strong> changes how many books an unfinished run looks for, and adds or removes categories. A
+run that is going picks the change up by itself. A number cannot be lower than the books already accepted.</li>
+<li><strong>Continue</strong> takes up a run that ended without all its books, or that was going when the app was closed. It
+goes on in the same folder, for the books still missing.</li>
+<li>Starting a new run sets a paused one of the same language aside as stopped. You can still continue it later.</li>
+</ul>
+
+<h2 id="failures">When something fails</h2>
+<ul>
+<li>A book that fails is tried again at the end of the run and by later runs, six times in all.
+<strong>Try the failed books again in this run</strong> does it now.</li>
+<li>After three failures in a row a site is left alone for 10 minutes, then for 20, and then for the rest of the run. Its
+books keep their tries.</li>
+<li>Without a connection to the AI the run waits and tries the same book again. After about an hour it stops, and
+<strong>Continue</strong> takes it up again.</li>
+<li>If a site keeps failing, turn it off or move its books under <a href="/config#sites">Config</a>.</li>
+</ul>
+
+<h2 id="books">Deciding about the books</h2>
+<p>The <a href="/batches">Runs</a> page has one folder per run, newest first. Click a run's name to see its books.</p>
+<table>
+<tr><th>Button</th><th>What it does</th></tr>
+<tr><td>Open</td><td>Opens the EPUB in your usual reader.</td></tr>
+<tr><td>Add to favorites</td><td>Marks a book you like. The file stays where it is.</td></tr>
+<tr><td>Already read</td><td>Moves the book to <a href="/read">Already read</a>. It is never fetched again.
+<strong>Back to inbox</strong> there undoes it.</td></tr>
+<tr><td>Reject&hellip;</td><td>Asks what was wrong, moves the book to Discarded, and can turn your answer into a rule.</td></tr>
+<tr><td>Discard (no reason)</td><td>Discards the ticked books without a question.</td></tr>
+<tr><td>Undo</td><td>Puts a discarded book back.</td></tr>
+<tr><td>Move</td><td>Moves the book to another run's folder of the same language.</td></tr>
+</table>
+<p>Discarding does not delete the file, so a mistake can be undone. You can also create, rename, and delete empty run
+folders on this page.</p>
+<p>Click a book's title for everything known about it: the synopsis, the sample chapters, the result of each check, and the
+AI's scores.</p>
+
+<h2 id="rejected">Getting back a rejected book</h2>
+<p>Open the book from the run or from <a href="/candidates">Candidates</a>, which lists every book the app has seen and
+can be filtered.</p>
+<ul>
+<li><strong>Approve</strong> or <strong>Download now</strong> puts it back into the run that rejected it, and downloads it
+without another review.</li>
+<li><strong>Confirm rejection</strong> records that you agree, so you know you have already looked at it.</li>
+<li><strong>Re-review</strong> clears the results, and a later run judges the book afresh.</li>
+</ul>
+
+<h2 id="rules">Teaching it your taste</h2>
+<p>When you reject a book, tick the reasons or write your own, then press <strong>Ask Claude about it</strong>. It asks up to
+three questions and proposes a rule, which you can edit, save or refuse. Later books that clearly break a saved rule are
+rejected.</p>
+<p><a href="/rules">My rules</a> lists the rules. You can write one yourself, limit it to a category, switch it off or delete
+it. A <strong>chapters only</strong> rule is checked on the sample chapters, not on the synopsis.</p>
+<p><a href="/ai-vs-you">AI vs you</a> shows how often the AI agrees with your decisions, and which score limit would agree
+most.</p>
+
+<h2 id="favorites">Favorites and new chapters</h2>
+<ul>
+<li>Sort your <a href="/favorites">Favorites</a> into your own categories and subcategories. A book can be in several.</li>
+<li><strong>Check for new chapters</strong> asks each book's site how many chapters it has now. It downloads nothing.</li>
+<li><strong>Download new chapters</strong> replaces your file only if the new one has more. Close the book in your reader
+first.</li>
+<li><strong>I already have them</strong> clears a count that is wrong.</li>
+</ul>
+
+<h2 id="russian">Russian books</h2>
+<p>Russian books have their own runs, categories and settings. Choose <strong>Russian</strong> under
+<strong>Language</strong> on <a href="/run">New run</a>.</p>
+<p>A good book with no free copy, usually a paid one, goes to the <a href="/manual">Manual list</a> with its link and the
+reason. It does not count as one of the books you asked for. To finish it:</p>
+<ol>
+<li>Get the file yourself: an <code>.epub</code>, <code>.fb2</code> or <code>.fb2.zip</code> of up to 200 MB.</li>
+<li>Open the book's <strong>details</strong> from the list.</li>
+<li>Choose the file and the run's folder under <strong>Import file</strong>. An FB2 is converted to EPUB.</li>
+</ol>
+<p>If you will not get a book, tick it and press <strong>Dismiss ticked</strong>.</p>
+
+<h2 id="one-book">Adding one book yourself</h2>
+<p>Paste its address on <a href="/add">Add URL</a>, then open the book from the link you get. <strong>Download now</strong>
+downloads it without a review; otherwise a later run judges it like any other. For a book found this way,
+<strong>Download now</strong> has to wait until no run of its language is going.</p>
+
+<h2 id="duplicates">Duplicates</h2>
+<p>A book you have, have read, discarded or rejected is not fetched again, even from another site. When the app is not sure,
+it holds the book and asks on <a href="/duplicates">Duplicates</a>: answer <strong>Same book</strong> or
+<strong>Different book</strong>. It remembers your answer.</p>
+
+<h2 id="review">How a book is judged</h2>
+<p>Books are taken best rated first, and go from the cheapest check to the costliest. A book that fails one check goes no
+further.</p>
+<ol>
+<li><strong>Listing</strong>: genre, number of chapters, status, rating and your exclusions.</li>
+<li><strong>Synopsis</strong>: excluded words, then the AI checks it against the rules.</li>
+<li><strong>Sample chapters</strong>: the first ones and the last one are fetched.</li>
+<li><strong>Text checks</strong>: empty or very short chapters, wrong language, untranslated text, ads, repeated text.</li>
+<li><strong>AI review</strong>: a score from 0 to 10 for category fit, prose, grammar and translation, pacing, characters and
+originality. Their weighted average decides.</li>
+<li><strong>Download</strong>: the whole book as EPUB.</li>
+</ol>
+<p>A book <strong>waiting for a second opinion</strong> goes to a stronger AI model at the end of the run, at half price. The
+answer can take up to 24 hours, and your next run applies it.</p>
+<p>Without an AI key nothing is reviewed by AI: every book that passes the other checks is downloaded, and you decide about
+each one. The dashboard says so when the key is missing.</p>
+
+<h2 id="config">Settings and sites</h2>
+<p><a href="/config">Config</a> has the settings for each language.</p>
+<ul>
+<li><strong>Turn off</strong> keeps a site's settings, but later runs do not use it. <strong>Turn off and move its
+books</strong> also looks for its books on your other sites.</li>
+<li><strong>Find new sites</strong> tests which other sites can be used, and <strong>Check my sites</strong> tests the ones you
+have. Moving books and finding sites work for the English sites.</li>
+<li>The editor changes everything else, such as categories, exclusions and the score a book needs
+(<code>accept_at</code>). <strong>Save</strong> refuses a file with mistakes and says what is wrong. The previous file is
+kept as <code>.bak</code>.</li>
+<li>The <strong>Inbox</strong>, one list of all books waiting for you, is hidden in the menu. You can turn its link on
+here.</li>
+</ul>
+
+<h2 id="files">Where the files are</h2>
+<p>The books are plain EPUB files in your library folder, <code>library_dir</code> in <a href="/config">Config</a>, with a
+folder for each language:</p>
+<ul>
+<li><code>_inbox</code>: downloaded books, one folder per run</li>
+<li><code>_read</code>: books you have read</li>
+<li><code>_discarded</code>: books you discarded</li>
+</ul>
+<p>Move books with the buttons in the app, not by hand, so that it knows where they are.</p>
+<p>The full documentation is at
+<a href="https://pavlovt.github.io/novel-review/" target="_blank" rel="noopener">pavlovt.github.io/novel-review</a>.</p>
+</div>
+{% endblock %}

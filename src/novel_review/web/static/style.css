@@ -35,9 +35,11 @@ svg.plot .dropped { fill: #c0392b; }
 details.stage-row { margin-bottom: .3rem; }
 details.stage-row dl { margin: .3rem 0 .3rem 1.5rem; }
 /* Searchable batch dropdown for importing books */
-.batch-picker { position: relative; display: inline-block; min-width: 15rem; max-width: 26rem; }
+.batch-picker { position: relative; display: inline-block; min-width: 15rem; max-width: min(26rem, 90vw); }
 .batch-picker-native { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; margin: 0; padding: 0; border: 0; }
 .batch-picker-trigger { display: inline-flex; align-items: center; justify-content: space-between; gap: .5rem; width: 100%; margin-bottom: 0; text-align: left; }
+/* beats ".actions button", which would let a long name push the button out over its neighbour */
+.batch-picker .batch-picker-trigger { width: 100%; }
 .batch-picker-trigger-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .batch-picker-caret { flex: 0 0 auto; font-size: .85em; }
 .batch-picker-menu { position: absolute; top: calc(100% + .25rem); left: 0; z-index: 50; min-width: 100%; width: max-content; max-width: min(32rem, 90vw); padding: .4rem; background: var(--pico-background-color); border: 1px solid var(--pico-form-element-border-color); border-radius: var(--pico-border-radius); box-shadow: 0 .4rem 1.2rem rgba(0, 0, 0, .25); }
@@ -90,9 +92,15 @@ summary.batch-summary:hover .batch-title { text-decoration: underline; }
 .run-sites-empty { color: var(--pico-muted-color); margin: 0; }
 /* Dashboard active run panel */
 .run-panel { border: 1px solid var(--pico-muted-border-color); border-radius: var(--pico-border-radius); padding: .9rem 1rem; margin: .75rem 0 1.25rem; }
-.run-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: .5rem; }
-.run-panel-head h2 { margin: 0; }
-.run-controls { display: flex; gap: .5rem; align-items: center; }
+.run-controls { float: right; display: flex; gap: .5rem; align-items: center; margin-left: 1rem; }
+/* Foldable: the title line stays, with a short line about the run that shows only while it is folded */
+details.run-fold { margin-bottom: 0; }
+.run-fold > summary { position: relative; padding-left: 1.5rem; line-height: 1.5; min-height: 2rem; }
+.run-fold > summary::after { position: absolute; left: 0; top: .4rem; margin: 0; float: none; }
+.run-fold > summary h2 { display: inline; margin: 0; }
+.run-fold > summary:hover h2 { text-decoration: underline; }
+.run-brief { display: block; margin: .35rem 0 0; font-size: .92em; color: var(--pico-color); }
+.run-fold[open] .run-brief { display: none; }
 .run-controls form { display: inline; margin: 0; }
 .run-controls button { width: auto; margin: 0; }
 .run-meta { margin: .35rem 0 .75rem; font-size: .92em; }
@@ -120,3 +128,8 @@ pre.log { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; padd
 /* sample chapters: set for reading, not as code */
 .chapter-text { max-width: 46rem; margin: .75rem auto 2rem; font-size: 1.25rem; line-height: 1.7; overflow-wrap: anywhere; }
 .chapter-text p { margin-bottom: .9em; font-size: inherit; line-height: inherit; }
+/* Help page */
+.help { max-width: 52rem; }
+.help h2 { margin-top: 2rem; scroll-margin-top: 1rem; }
+.help h3 { font-size: 1.05rem; margin: 1.1rem 0 .4rem; }
+.help-contents { columns: 14rem; padding: .75rem 1rem .75rem 2rem; border: 1px solid var(--pico-muted-border-color); border-radius: var(--pico-border-radius); }

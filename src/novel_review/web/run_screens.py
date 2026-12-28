@@ -45,6 +45,16 @@ PIPELINE = [("stage1", "Metadata filter"), ("stage2_keywords", "Keyword screen")
 _HAS_FILE = {"downloaded", "inbox", "discarded", "read"}
 
 
+def short_run(name: str, limit: int = 48) -> str:
+    """A run's name cut to fit a dropdown. A number at its end, as in "... (2)", is kept: it may be
+    all that tells two runs of a day apart."""
+    if len(name) <= limit:
+        return name
+    number = re.search(r" \(\d+\)$", name)
+    end = "\u2026" + (number.group() if number else "")
+    return name[:limit - len(end)].rstrip(" ,") + end
+
+
 def _fmt(v) -> str:
     if isinstance(v, dict):
         return ", ".join(f"{k}: {_fmt(x)}" for k, x in v.items())
@@ -267,6 +277,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             return value or ""
 
     templates.env.filters["localtime"] = localtime
+    templates.env.filters["short_run"] = short_run
 
     # dashboard ---------------------------------------------------------------
     def _when_tried(st: State, book: dict, cfgs: dict) -> tuple[str, str]:
@@ -459,6 +470,11 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                 await asyncio.sleep(poll_seconds)
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache"})
+
+    @app.get("/help")
+    def help_page(request: Request):
+        """How to use the app: docs/guide without the installing and the command line."""
+        return page(request, "help.html", {})
 
     # new run -----------------------------------------------------------------
     @app.get("/run")

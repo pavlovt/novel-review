@@ -8,7 +8,7 @@ lists the checks each one went through. Use it to look up a book, to see why it 
 filter that is stricter than you want. Open a title for its details and actions.</p>
 <form class="filters" method="get" action="/candidates">
   <select name="run" aria-label="run"><option value="">any run</option>
-    {% for b in runs %}<option value="{{ b.id }}" {% if b.id|string == f_run %}selected{% endif %}>{{ b.folder }} ({{ b.language }})</option>{% endfor %}
+    {% for b in runs %}<option value="{{ b.id }}" title="{{ b.folder }}" {% if b.id|string == f_run %}selected{% endif %}>{{ b.folder | short_run }} ({{ b.language }})</option>{% endfor %}
   </select>
   <select name="state"><option value="">any state</option>
     {% for s in states %}<option value="{{ s }}" {% if s == f_state %}selected{% endif %}>{{ s }}</option>{% endfor %}
