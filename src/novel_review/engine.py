@@ -30,6 +30,7 @@ _ZIP_RE = re.compile(r"^\w+ \([^)]*\):\s*(.+\.(?:zip|epub))\s*$", re.MULTILINE)
 _BUSY_RE = re.compile(r"OperationalError\) (disk I/O error|database is locked|unable to open database file)"
                       r"|PermissionError: \[WinError (5|32)\][^|]*config\.json")
 _BUSY_WAITS = (3, 10)
+_SLEPT = 30   # a gap this long between two looks at a running program is the computer's sleep
 _FRAME_RE = re.compile("[\u2500\u256d\u256e\u2570\u256f]+|[+]?-{5,}[+]?")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -113,13 +114,14 @@ def _execute(cmd: list[str], *, timeout: float, stall: float, env: dict, **popen
              ) -> subprocess.CompletedProcess:
     """Run `cmd` and collect its output. lncrawl reports every chapter it fetches, so silence for
     `stall` seconds means it hangs: it is then killed instead of being waited for until `timeout`.
+    Time the computer was asleep counts toward neither limit.
 
     stdin must be closed: the desktop app's server keeps a thread blocked reading its own stdin,
     and a Python child that inherits that pipe hangs on Windows before it runs any code."""
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, env=env, **popen)
     got: tuple[list[bytes], list[bytes]] = ([], [])
-    started = last = time.monotonic()
+    started = last = tick = time.monotonic()
 
     def read(stream, chunks: list[bytes]) -> None:
         nonlocal last
@@ -141,6 +143,10 @@ def _execute(cmd: list[str], *, timeout: float, stall: float, env: dict, **popen
             break
         except subprocess.TimeoutExpired:
             now = time.monotonic()
+            if now - tick > _SLEPT:   # half a second's wait took this long: the computer slept
+                started += now - tick
+                last = now
+            tick = now
             if now - started < timeout and now - last < stall:
                 continue
         _kill_tree(proc)

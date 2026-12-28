@@ -202,7 +202,7 @@ def test_call_settings_give_room_for_thinking_and_set_effort():
     r.review("T", "fantasy", ["ch"])
     screen, review = c.calls
     assert screen["max_tokens"] == 2000 and screen["output_config"] == {"effort": "low"}
-    assert review["max_tokens"] == 4000 and review["output_config"] == {"effort": "medium"}
+    assert review["max_tokens"] == 16000 and review["output_config"] == {"effort": "medium"}
 
 
 def test_synchronous_opus_pass_uses_high_effort():

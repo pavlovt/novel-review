@@ -30,6 +30,10 @@ What is going on now, updated live while a run is `running` or `paused`.
 - **When something fails**: a book that fails is tried once more at the end of the run, and again by the next runs, six
   times in all. Books that failed earlier are taken up before new ones. After three failures in a row a site is left alone for 10 minutes, then for 20, and then for the rest of
   the run; its books keep their tries. A site whose security certificate is not valid is not used at all in that run.
+- **No connection to the Anthropic API** is not a book's failure: the run waits and tries the same book again, after 15
+  seconds at first and then less often. Pause and Stop work meanwhile. After about an hour without a connection the run
+  stops, and **Continue** takes it up again.
+- **A computer that sleeps** during a download: the time asleep does not count toward the download's time limit.
 - **Try the failed books again in this run** puts them back into the run they belong to, on top of its numbers, whether
   the run is going or over: they are reviewed first, and the accepted ones are downloaded.
 - **Failed books**: how many wait for another try, with the reasons counted, and a button that gives the ones that

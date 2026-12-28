@@ -19,6 +19,8 @@ from concurrent.futures import wait as wait_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import anthropic
+
 from . import adding, discovery, engine, library, redirect, russian_sources, samlib
 from .ai_review import AIFatal
 from .config import Config
@@ -39,6 +41,9 @@ _DONE = ("rejected", *_TAKEN)
 UNKNOWN_CHAPTERS = 500   # what a book counts for in a site's queue when its chapter count is unknown
 MAX_ERROR_ATTEMPTS = 6    # a run tries a failing book twice, so this is three runs
 _pause = time.sleep   # tests replace this
+# seconds to wait before each new try when the Anthropic API cannot be reached: about an hour in
+# all, after which the run stops
+_API_WAITS = (15, 30, 60, 120) + (300,) * 11
 
 
 def _error_exhausted(state: State, nid: int) -> bool:
@@ -1120,6 +1125,26 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         inflight[fut] = (nid, cat, row, tmp)
         inflight_by_cat[cat] += 1
 
+    def when_reachable(review: Callable[[], str], cat: str) -> str:
+        """`review`, tried again while the Anthropic API cannot be reached: that is no fault of the
+        book, and the next one would fail the same way. Downloads go on being filed meanwhile."""
+        for wait in _API_WAITS:
+            try:
+                return review()
+            except anthropic.APIConnectionError as e:
+                event(f"no connection to the Anthropic API, trying again in {wait} s: {e}", logging.WARNING)
+                ctrl.set_activity("No connection to the Anthropic API; trying again at "
+                                  f"{time.strftime('%H:%M:%S', time.localtime(time.time() + wait))}\u2026",
+                                  category=cat)
+                for _ in range(wait * 4):
+                    checkpoint()   # Pause and Stop work during the wait
+                    harvest()
+                    _pause(0.25)
+        try:
+            return review()
+        except anthropic.APIConnectionError as e:
+            raise AIFatal(f"the Anthropic API could not be reached ({e})") from e
+
     def consider(c: Candidate, cat: str, nid: int | None = None):
         checkpoint()
         nid = nid or adding.store(state, c)
@@ -1184,8 +1209,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             )
 
         try:
-            out = review_novel(state, nid, cat, cfg, reviewer, sample, hcfg,
-                               defer=cfg.review.use_batches, on_stage=on_stage)
+            out = when_reachable(lambda: review_novel(state, nid, cat, cfg, reviewer, sample, hcfg,
+                                                      defer=cfg.review.use_batches, on_stage=on_stage), cat)
         except (AIFatal, RunStopped):
             raise
         except russian_sources.PermanentSampleError as e:

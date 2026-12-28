@@ -49,7 +49,7 @@ def test_submit_batch_builds_one_cheap_opus_request_per_novel():
     reqs = b.created[0]
     assert [r["custom_id"] for r in reqs] == ["7", "9"]
     p = reqs[0]["params"]
-    assert p["model"] == "claude-opus-5-5" and p["max_tokens"] == 4000
+    assert p["model"] == "claude-opus-5-5" and p["max_tokens"] == 16000
     assert p["messages"] == [{"role": "user", "content": "prompt A"}]
     assert p["output_config"]["effort"] == "high"
     assert p["output_config"]["format"]["type"] == "json_schema"

@@ -108,7 +108,7 @@ class ReviewResult(BaseModel):
         return {k: getattr(self, k) for k in CRITERIA}
 
 
-SCREEN_TOKENS, REVIEW_TOKENS = 2000, 4000   # the models think by default and that counts too
+SCREEN_TOKENS, REVIEW_TOKENS = 2000, 16000   # the models think by default and that counts too
 FREE_SCREEN_TOKENS = 4000                   # free models often reason first, and that counts
 # Effort per call: a synopsis screen is routine, the borderline pass is where depth pays.
 SCREEN_EFFORT = "low"

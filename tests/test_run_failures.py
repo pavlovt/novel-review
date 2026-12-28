@@ -3,7 +3,10 @@ import logging
 import subprocess
 import sys
 import threading
+import time
+from types import SimpleNamespace
 
+import anthropic
 import pytest
 from fastapi.testclient import TestClient
 
@@ -264,3 +267,63 @@ def test_the_page_says_when_a_failed_book_is_tried_again():
 def test_errors_are_shown_without_frames_and_program_words():
     assert plain("lncrawl failed (1): " + "\u2500" * 200 + "\u256e") == "lncrawl failed (1):"
     assert "garbled" in plain("1 validation error for ReviewResult Invalid JSON")
+
+
+# the computer sleeps, the connection drops -----------------------------------
+def test_time_the_computer_slept_counts_toward_neither_limit(monkeypatch):
+    monkeypatch.setattr(engine, "find_lncrawl", lambda exe: sys.executable)
+    real, began = time.monotonic, time.monotonic()
+    # ten hours pass at once, a second into the run
+    monkeypatch.setattr(engine, "time", SimpleNamespace(
+        monotonic=lambda: real() + (36_000 if real() - began > 1 else 0), sleep=time.sleep))
+    out, _ = engine._run_full(["-c", "import time; time.sleep(3); print('done')"], None, 60, stall=30)
+    assert "done" in out
+
+
+class Unreachable(FakeReviewer):
+    """The API cannot be reached for the first `failures` reviews."""
+
+    def __init__(self, failures):
+        super().__init__()
+        self.failures = failures
+
+    def review(self, *a, **kw):
+        if self.failures:
+            self.failures -= 1
+            raise anthropic.APIConnectionError(request=None)
+        return super().review(*a, **kw)
+
+
+def error_rows(w):
+    return w.state.db.execute("SELECT COUNT(*) FROM stage_results WHERE stage='error'").fetchone()[0]
+
+
+def test_a_lost_connection_is_waited_out_and_the_same_book_is_reviewed(tmp_path, monkeypatch):
+    waited = []
+    monkeypatch.setattr(runner, "_pause", waited.append)
+    w = World(tmp_path, [cand(FANTASY[0], "Fantasy")])
+    rv, ctrl = Unreachable(3), runner.RunControl()
+    s = w.run({"fantasy": 1}, rv, control=ctrl)
+    assert s.downloaded == [FANTASY[0]] and not s.errors and not error_rows(w)
+    assert sum(waited) == 15 + 30 + 60
+    assert rv.screened == [FANTASY[0]]   # what was done before the connection dropped is not redone
+    assert sum("no connection" in text for _, text in ctrl.snapshot()["events"]) == 3
+
+
+def test_a_connection_that_stays_lost_stops_the_run_and_spends_no_book(tmp_path, monkeypatch):
+    waited = []
+    monkeypatch.setattr(runner, "_pause", waited.append)
+    w = World(tmp_path, [cand(t, "Fantasy") for t in FANTASY[:3]])
+    rv = Unreachable(10_000)
+    s = w.run({"fantasy": 3}, rv)
+    assert sum(waited) == sum(runner._API_WAITS) and len(rv.screened) == 1
+    assert any("could not be reached" in e for e in s.errors) and not error_rows(w)
+    assert w.state.get_run(s.run_id)["status"] == "failed"
+
+
+def test_stop_works_while_waiting_for_the_connection(tmp_path, monkeypatch):
+    ctrl = runner.RunControl()
+    monkeypatch.setattr(runner, "_pause", lambda seconds: ctrl.stop())
+    w = World(tmp_path, [cand(FANTASY[0], "Fantasy")])
+    s = w.run({"fantasy": 1}, Unreachable(10_000), control=ctrl)
+    assert w.state.get_run(s.run_id)["status"] == "stopped"
