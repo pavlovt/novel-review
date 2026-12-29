@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -20,7 +20,7 @@ from ..config import load_config
 from ..filters import Candidate, matching_categories
 from ..site_health import plain
 from ..state import State
-from .run_screens import _back, configs_by_language, pipeline_stages, safe_next
+from .run_screens import _back, configs_by_language, pipeline_stages, posted, safe_next
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -359,8 +359,8 @@ def create_app(db_path, config_path=None, run_starter=None, opener=None,
         return HTMLResponse(f'<p class="msg">Download finished.{refresh}</p>')
 
     @app.post("/novel/{novel_id}/action")
-    async def action(request: Request, novel_id: int):
-        form = parse_qs((await request.body()).decode("utf-8", "replace"))
+    def action(novel_id: int, body: bytes = Depends(posted)):
+        form = parse_qs((body).decode("utf-8", "replace"))
         act = (form.get("action") or [""])[0]
         if act not in ACTIONS:
             raise HTTPException(400, "unknown action")

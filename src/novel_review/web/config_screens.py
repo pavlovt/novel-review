@@ -7,13 +7,13 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import yaml
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 
 from ..adding import adapter_for, queue_url
 from ..config import ConfigError, parse_config, update_ui_yaml
 from ..sources_index import SourceIndex
 from ..state import State
-from .run_screens import _back, configs_by_language
+from .run_screens import _back, configs_by_language, posted
 
 
 def _config_target(cpath: Path, raw_lang: str | None) -> tuple[str, Path]:
@@ -67,16 +67,16 @@ def register6(app: FastAPI, templates, config_path, db_path, fetch=None) -> None
             ctx = {**app.state.rules_ctx(), "rmsg": q.get("rmsg", ""), "rerr": q.get("rerr", ""), **ctx}
         return templates.TemplateResponse(request, name, ctx)
 
-    async def form(request: Request) -> dict:
-        return parse_qs((await request.body()).decode("utf-8", "replace"))
+    def form(body: bytes) -> dict:
+        return parse_qs((body).decode("utf-8", "replace"))
 
     @app.get("/add")
     def add_form(request: Request):
         return render(request, "add.html", {"url": ""})
 
     @app.post("/add")
-    async def add_post(request: Request):
-        url = ((await form(request)).get("url") or [""])[0].strip()
+    def add_post(request: Request, body: bytes = Depends(posted)):
+        url = ((form(body)).get("url") or [""])[0].strip()
         ctx: dict = {"url": url}
         if not url.lower().startswith(("http://", "https://")):
             ctx["err"] = "enter a full http(s) URL"
@@ -129,8 +129,8 @@ def register6(app: FastAPI, templates, config_path, db_path, fetch=None) -> None
         return render(request, "config.html", {**base, **config_ctx(text)})
 
     @app.post("/config")
-    async def config_post(request: Request):
-        data = await form(request)
+    def config_post(request: Request, body: bytes = Depends(posted)):
+        data = form(body)
         lang, target = _config_target(cpath, (data.get("lang") or [""])[0])
         base = {"lang": lang, "filename": target.name}
         text = (data.get("yaml") or [""])[0].replace("\r\n", "\n")
@@ -145,8 +145,8 @@ def register6(app: FastAPI, templates, config_path, db_path, fetch=None) -> None
         return render(request, "config.html", {**base, **config_ctx(text), "msg": "configuration saved"})
 
     @app.post("/config/ui")
-    async def config_ui_post(request: Request):
-        data = await form(request)
+    def config_ui_post(body: bytes = Depends(posted)):
+        data = form(body)
         lang, _ = _config_target(cpath, (data.get("lang") or [""])[0])
         show_raw = (data.get("show_inbox") or [""])[0].strip().lower()
         show_inbox = show_raw in ("1", "true", "on", "yes")

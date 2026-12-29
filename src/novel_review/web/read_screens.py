@@ -2,12 +2,12 @@
 run_screens."""
 from __future__ import annotations
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import RedirectResponse
 
 from .. import engine, read_downloads
 from ..state import State
-from .run_screens import _back, _form, _int, _one, configs_by_language, safe_next
+from .run_screens import _back, _form, _int, _one, configs_by_language, posted, safe_next
 
 
 def register(app: FastAPI, templates, db_path, config_path, download_fn=None) -> None:
@@ -31,9 +31,9 @@ def register(app: FastAPI, templates, db_path, config_path, download_fn=None) ->
                                           {"job": jobs.job, "job_url": "/read/job"}, headers=headers)
 
     @app.post("/read/download")
-    async def download(request: Request):
+    def download(body: bytes = Depends(posted)):
         """The chosen books, or with none chosen every read book that has no file."""
-        form = _form(await request.body())
+        form = _form(body)
         back = safe_next(_one(form, "next"), default="/read")
         chosen = {_int(x) for x in form.get("id", [])}
         with State(db_path) as st:

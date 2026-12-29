@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import RedirectResponse
 
 from .. import library
@@ -13,7 +13,7 @@ from ..config import load_config
 from ..filters import Candidate, matching_categories
 from ..library import LibraryError
 from ..state import State
-from .run_screens import _back, _form, _one, configs_by_language
+from .run_screens import _back, _form, _one, configs_by_language, posted
 
 log = logging.getLogger(__name__)
 LANGUAGE_NAMES = {"en": "English", "ru": "Russian"}
@@ -112,8 +112,8 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         return page(request, "reject.html", {"novel": novel, "reasons": REASONS, "favorite": favorite})
 
     @app.post("/novel/{novel_id}/reject")
-    async def reject(request: Request, novel_id: int):
-        form = _form(await request.body())
+    def reject(novel_id: int, body: bytes = Depends(posted)):
+        form = _form(body)
         tags = [t for t in form.get("tag", []) if t in REASONS]
         note = _one(form, "note").strip()
         if not tags and not note:
@@ -155,8 +155,8 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
             "proposal": last if stage == "propose" else None, "categories": categories})
 
     @app.post("/rejection/{rid}/answer")
-    async def rejection_answer(rid: int, request: Request):
-        text = _one(_form(await request.body()), "text").strip()
+    def rejection_answer(rid: int, body: bytes = Depends(posted)):
+        text = _one(_form(body), "text").strip()
         try:
             cfg()             # no usable config.yaml: the answer is not stored (the chat needs it)
             with State(db_path) as st:
@@ -170,8 +170,8 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         return RedirectResponse(f"/rejection/{rid}", status_code=303)
 
     @app.post("/rejection/{rid}/rule")
-    async def rejection_rule(rid: int, request: Request):
-        form = _form(await request.body())
+    def rejection_rule(rid: int, body: bytes = Depends(posted)):
+        form = _form(body)
         text, scope = _one(form, "text").strip(), _one(form, "scope") or "all"
         with State(db_path) as st:
             if st.get_rejection(rid) is None:
@@ -213,8 +213,8 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         return back_rules()
 
     @app.post("/rules/add")
-    async def rule_add(request: Request):
-        form = _form(await request.body())
+    def rule_add(body: bytes = Depends(posted)):
+        form = _form(body)
         text, scope = _one(form, "text").strip(), _one(form, "scope") or "all"
         try:
             allowed = ["all", *dict(scopes())]
@@ -235,8 +235,8 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         return page(request, "delete_rule.html", {"rule": rule})
 
     @app.post("/rules/{rule_id}/update")
-    async def rule_update(rule_id: int, request: Request):
-        form = _form(await request.body())
+    def rule_update(rule_id: int, body: bytes = Depends(posted)):
+        form = _form(body)
         act = _one(form, "action")
         with State(db_path) as st:
             rule = next((r for r in st.rules() if r["id"] == rule_id), None)

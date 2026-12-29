@@ -5,13 +5,13 @@ from __future__ import annotations
 import os
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import RedirectResponse
 
 from .. import cycle_store, engine, favorites, library
 from ..library import LibraryError
 from ..state import State
-from .run_screens import _back, _form, _int, _one, configs_by_language, safe_next
+from .run_screens import _back, _form, _int, _one, configs_by_language, posted, safe_next
 
 
 def category_tree(categories: list[dict]) -> list[dict]:
@@ -92,8 +92,8 @@ def register(app: FastAPI, templates, db_path, config_path, count_fn=None, downl
         return RedirectResponse(back, status_code=303)
 
     @app.post("/favorites/check")
-    async def check(request: Request):
-        back = safe_next(_one(_form(await request.body()), "next"), default="/favorites")
+    def check(body: bytes = Depends(posted)):
+        back = safe_next(_one(_form(body), "next"), default="/favorites")
         cfgs = configs_by_language(config_path)
         if not cfgs:
             return _back(back, err="cannot load config")
@@ -101,9 +101,9 @@ def register(app: FastAPI, templates, db_path, config_path, count_fn=None, downl
                       lambda job: favorites.check_all(job, db_path, cfgs, count_fn, download_fn))
 
     @app.post("/cycles/check")
-    async def check_cycles(request: Request):
+    def check_cycles(body: bytes = Depends(posted)):
         """New books of the chosen cycles; with all=yes also those that were not found before."""
-        form = _form(await request.body())
+        form = _form(body)
         ids = [i for i in (_int(x) for x in form.get("id", [])) if i is not None]
         back = safe_next(_one(form, "next"), default="/manual")
         cfgs = configs_by_language(config_path)
@@ -113,8 +113,8 @@ def register(app: FastAPI, templates, db_path, config_path, count_fn=None, downl
             job, db_path, cfgs, ids, count_fn, download_fn, all_missing=_one(form, "all") == "yes"))
 
     @app.post("/favorites/update")
-    async def update(request: Request):
-        form = _form(await request.body())
+    def update(body: bytes = Depends(posted)):
+        form = _form(body)
         back = safe_next(_one(form, "next"), default="/favorites")
         ids = [i for i in (_int(x) for x in form.get("id", [])) if i is not None]
         cfgs = configs_by_language(config_path)
@@ -125,8 +125,8 @@ def register(app: FastAPI, templates, db_path, config_path, count_fn=None, downl
         return _start(back, "update",
                       lambda job: favorites.update_books(job, db_path, cfgs, ids, count_fn, download_fn))
 
-    async def _change(request: Request, fn) -> RedirectResponse:
-        form = _form(await request.body())
+    def _change(body: bytes, fn) -> RedirectResponse:
+        form = _form(body)
         back = safe_next(_one(form, "next"), default="/favorites")
         try:
             with State(db_path) as st:
@@ -136,7 +136,7 @@ def register(app: FastAPI, templates, db_path, config_path, count_fn=None, downl
         return _back(back, msg=msg)
 
     @app.post("/favorites/uptodate")
-    async def up_to_date(request: Request):
+    def up_to_date(body: bytes = Depends(posted)):
         """You say you have what the source lists (a count that was stale when the book came)."""
         def fn(st, form):
             nid = _int(_one(form, "id"))
@@ -145,10 +145,10 @@ def register(app: FastAPI, templates, db_path, config_path, count_fn=None, downl
                 raise LibraryError("check the book first")
             st.set_chapters(nid, check["seen"])
             return "marked as up to date"
-        return await _change(request, fn)
+        return _change(body, fn)
 
     @app.post("/favorites/categories")
-    async def book_categories(request: Request):
+    def book_categories(body: bytes = Depends(posted)):
         def fn(st, form):
             nid = _int(_one(form, "id"))
             if nid is None:
@@ -156,25 +156,25 @@ def register(app: FastAPI, templates, db_path, config_path, count_fn=None, downl
             chosen = [i for i in (_int(x) for x in form.get("category", [])) if i is not None]
             library.set_categories(st, nid, chosen)
             return "categories saved"
-        return await _change(request, fn)
+        return _change(body, fn)
 
     @app.post("/categories/create")
-    async def category_create(request: Request):
+    def category_create(body: bytes = Depends(posted)):
         def fn(st, form):
             library.create_category(st, _one(form, "name"), _int(_one(form, "parent")))
             return "category created"
-        return await _change(request, fn)
+        return _change(body, fn)
 
     @app.post("/categories/{category_id}/rename")
-    async def category_rename(request: Request, category_id: int):
+    def category_rename(category_id: int, body: bytes = Depends(posted)):
         def fn(st, form):
             library.rename_category(st, category_id, _one(form, "name"))
             return "category renamed"
-        return await _change(request, fn)
+        return _change(body, fn)
 
     @app.post("/categories/{category_id}/delete")
-    async def category_delete(request: Request, category_id: int):
-        form = _form(await request.body())
+    def category_delete(request: Request, category_id: int, body: bytes = Depends(posted)):
+        form = _form(body)
         back = safe_next(_one(form, "next"), default="/favorites")
         with State(db_path) as st:
             category = st.get_category(category_id)

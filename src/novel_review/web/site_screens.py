@@ -7,14 +7,14 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import yaml
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 
 from .. import discovery, redirect, site_finder
 from ..config import ConfigError, add_site, load_config, set_site_enabled
 from ..sources_index import SourceIndex, default_index_path, host_of
 from ..state import State
 from .config_screens import _config_target, save_config
-from .run_screens import _back
+from .run_screens import _back, posted
 
 
 def site_table(cfg, state: State) -> list[dict]:
@@ -32,8 +32,8 @@ def register_sites(app: FastAPI, templates, db_path, config_path, check_fn: Call
     cpath = Path(config_path or "config.yaml")
     jobs = app.state.site_jobs = site_finder.SiteJobs()
 
-    async def target(request: Request) -> tuple[str, Path, str, dict]:
-        form = parse_qs((await request.body()).decode("utf-8", "replace"))
+    def target(body: bytes) -> tuple[str, Path, str, dict]:
+        form = parse_qs((body).decode("utf-8", "replace"))
         lang, path = _config_target(cpath, (form.get("lang") or [""])[0])
         return lang, path, (form.get("host") or [""])[0].strip().lower(), form
 
@@ -55,9 +55,9 @@ def register_sites(app: FastAPI, templates, db_path, config_path, check_fn: Call
         return jobs.start("move", lang, work)
 
     @app.post("/config/sites/switch")
-    async def switch(request: Request):
+    def switch(body: bytes = Depends(posted)):
         """Switch a site off or on; `move` also moves its books to the other sites."""
-        lang, path, host, form = await target(request)
+        lang, path, host, form = target(body)
         on, moving = (form.get("on") or [""])[0] == "1", bool(form.get("move"))
         if moving and jobs.running():
             return back(lang, err="wait until the site search or move that is going has finished")
@@ -71,16 +71,16 @@ def register_sites(app: FastAPI, templates, db_path, config_path, check_fn: Call
         return back(lang, msg=f"{host} is {'on' if on else 'off'}; this counts from the next run")
 
     @app.post("/config/sites/move")
-    async def move_books(request: Request):
-        lang, path, host, _ = await target(request)
+    def move_books(body: bytes = Depends(posted)):
+        lang, path, host, _ = target(body)
         if not start_move(lang, path, host):
             return back(lang, err="wait until the site search or move that is going has finished")
         return back(lang)
 
     @app.post("/config/sites/find")
-    async def find(request: Request):
+    def find(body: bytes = Depends(posted)):
         """Test the sites lncrawl knows (or, with `mine`, the ones in the config)."""
-        lang, path, _, form = await target(request)
+        lang, path, _, form = target(body)
         try:
             cfg = load_config(path)
             if form.get("mine"):
@@ -103,16 +103,16 @@ def register_sites(app: FastAPI, templates, db_path, config_path, check_fn: Call
         return back(lang)
 
     @app.post("/config/sites/stop")
-    async def stop(request: Request):
-        lang, *_ = await target(request)
+    def stop(body: bytes = Depends(posted)):
+        lang, *_ = target(body)
         if jobs.running():
             jobs.job.stopping.set()
         return back(lang)
 
     @app.post("/config/sites/add")
-    async def add(request: Request):
+    def add(body: bytes = Depends(posted)):
         """Add a site that the search found; only those can be added here."""
-        lang, path, host, _ = await target(request)
+        lang, path, host, _ = target(body)
         found = next((r for r in (jobs.job.found if jobs.job else []) if r.host == host), None)
         if found is None:
             return back(lang, err=f"{host or 'the site'} is not among the sites found; search again")

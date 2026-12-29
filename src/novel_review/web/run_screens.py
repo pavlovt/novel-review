@@ -18,8 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from fastapi import FastAPI, Request
-from fastapi.concurrency import run_in_threadpool
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import RedirectResponse, StreamingResponse
 from markupsafe import Markup
 
@@ -40,6 +39,22 @@ MIN_POLL_SECONDS = 1.0
 MAX_POLL_SECONDS = 60.0
 MOST_BOOKS = 9999   # per category, when you change a run
 CYCLE_UPLOAD = 5    # the files uploaded together for a cycle may be this many times the largest book
+
+
+async def posted(request: Request) -> bytes:
+    """What a form sent. It is read here, on the server's loop, so that the handler that asks for it can be
+    a plain function: the server runs those in a worker thread, and a slow file move or a site that
+    does not answer no longer holds up the live dashboard and every other page."""
+    return await request.body()
+
+
+async def uploaded(request: Request) -> bytes | None:
+    """`posted` for file uploads: None, unread, when the browser announces more than any import takes."""
+    from ..fb2 import MAX_BOOK_BYTES
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > MAX_BOOK_BYTES * CYCLE_UPLOAD + 1024 * 1024:
+        return None
+    return await request.body()
 
 
 class Watch:
@@ -390,7 +405,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                                    for nid in ids).most_common(5)}
 
     @app.post("/errors/clear")
-    async def clear_errors():
+    def clear_errors():
         with State(db_path) as st:
             ids = [nid for (nid,) in st.db.execute(
                 "SELECT n.id FROM novels n JOIN stage_results s ON s.novel_id = n.id AND s.stage = 'error' "
@@ -655,13 +670,13 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return _back("/dashboard", msg=msg_prefix + (f"{total} in all: " if shared else "") + ", ".join(f"{cat} {n}" for cat, n in quotas.items()))
 
     @app.post("/run/ru")
-    async def run_start_ru(request: Request):
+    def run_start_ru(body: bytes = Depends(posted)):
         """A run for Russian books: reviewed on author.today, downloaded from a free site."""
-        return await run_in_threadpool(_start_run, _form(await request.body()), forced_lang="ru")
+        return _start_run(_form(body), forced_lang="ru")
 
     @app.post("/run")
-    async def run_start(request: Request):
-        return await run_in_threadpool(_start_run, _form(await request.body()))
+    def run_start(body: bytes = Depends(posted)):
+        return _start_run(_form(body))
 
     @app.post("/run/{run_id}/pause")
     def pause_run_route(run_id: int):
@@ -724,9 +739,9 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             "cats": cats, "run_config": {lang: {"categories": cats}}})
 
     @app.post("/run/{run_id}/edit")
-    async def run_edit(request: Request, run_id: int):
+    def run_edit(run_id: int, body: bytes = Depends(posted)):
         """Change the numbers of an unfinished run, add categories to it or take some out."""
-        form = _form(await request.body())
+        form = _form(body)
         back = f"/run/{run_id}/edit"
         changes: dict[str, int | None] = {}
         total_text, ticked = _one(form, "total"), form.get("cat", [])
@@ -866,9 +881,9 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                                              and app.state.jobs.job.kind == "cycle" else None})
 
     @app.post("/manual/dismiss-missing")
-    async def dismiss_missing(request: Request):
+    def dismiss_missing(body: bytes = Depends(posted)):
         """You do not want the missing books of these cycles: no list and no check has them any more."""
-        ids = [i for i in (_int(x) for x in _form(await request.body()).get("id", [])) if i is not None]
+        ids = [i for i in (_int(x) for x in _form(body).get("id", [])) if i is not None]
         if not ids:
             return _back("/manual", err="tick at least one cycle")
         n = 0
@@ -880,8 +895,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return _back("/manual", msg=f"missing books dismissed: {n}")
 
     @app.post("/manual/dismiss")
-    async def manual_dismiss(request: Request):
-        ids = [i for i in (_int(x) for x in _form(await request.body()).get("id", [])) if i is not None]
+    def manual_dismiss(body: bytes = Depends(posted)):
+        ids = [i for i in (_int(x) for x in _form(body).get("id", [])) if i is not None]
         if not ids:
             return _back("/manual", err="tick at least one book")
         done = 0
@@ -967,7 +982,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return _back(back, msg=msg, err=f"not a valid book file: {', '.join(bad)}" if bad else "")
 
     @app.post("/novel/{novel_id}/import")
-    async def import_book_file(request: Request, novel_id: int):
+    def import_book_file(request: Request, novel_id: int, body: bytes | None = Depends(uploaded)):
         """Attach a manually downloaded .epub, .fb2, or .fb2.zip file to this book and move it to the inbox;
         a book on the read list stays there."""
         from .. import fb2
@@ -976,11 +991,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             is_cycle = bool((st.get_novel(novel_id) or {}).get("cycle"))
         limit = fb2.MAX_BOOK_BYTES * (CYCLE_UPLOAD if is_cycle else 1) + 1024 * 1024
         too_large = "the files are too large together: import them in several goes" if is_cycle else "file is too large"
-        length = request.headers.get("content-length")
-        if length and length.isdigit() and int(length) > limit:
-            return _back(back, err=too_large)
-        body = await request.body()
-        if len(body) > limit:
+        if body is None or len(body) > limit:
             return _back(back, err=too_large)
         uploaded, fields = _multipart_fields(request.headers.get("content-type", ""), body)
         if not uploaded or not any(name or data for name, data in uploaded):
@@ -1064,8 +1075,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                                             "batch_names": names, "batch_langs": langs})
 
     @app.post("/inbox/action")
-    async def inbox_action(request: Request):
-        form = _form(await request.body())
+    def inbox_action(request: Request, body: bytes = Depends(posted)):
+        form = _form(body)
         act = _one(form, "action")
         ids = [i for i in (_int(x) for x in form.get("id", [])) if i is not None]
         if act not in ("favorite", "unfavorite", "discard", "open", "undo", "read", "unread") or not ids:
@@ -1153,8 +1164,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return page(request, "delete_discarded.html", {"files": files})
 
     @app.post("/inbox/delete-discarded")
-    async def delete_discarded(request: Request):
-        if _one(_form(await request.body()), "confirm") != "yes":
+    def delete_discarded(body: bytes = Depends(posted)):
+        if _one(_form(body), "confirm") != "yes":
             return _back("/inbox", err="deletion not confirmed")
         try:
             c = cfg()
@@ -1263,8 +1274,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         })
 
     @app.post("/batches/create")
-    async def batch_create(request: Request):
-        form = _form(await request.body())
+    def batch_create(body: bytes = Depends(posted)):
+        form = _form(body)
         filter_lang = _one(form, "filter_lang")
         if filter_lang not in ("en", "ru"):
             filter_lang = ""
@@ -1280,8 +1291,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return _back(_batches_url(filter_lang, open_id), msg="run folder created")
 
     @app.post("/batches/{batch_id}/rename")
-    async def batch_rename(request: Request, batch_id: int):
-        form = _form(await request.body())
+    def batch_rename(batch_id: int, body: bytes = Depends(posted)):
+        form = _form(body)
         back = safe_next(_one(form, "next"), default="/batches")
         try:
             with State(db_path) as st:
@@ -1293,8 +1304,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return _back(back, msg="run renamed")
 
     @app.post("/batches/{batch_id}/delete")
-    async def batch_delete(request: Request, batch_id: int):
-        form = _form(await request.body())
+    def batch_delete(batch_id: int, body: bytes = Depends(posted)):
+        form = _form(body)
         back = safe_next(_one(form, "next"), default="/batches")
         try:
             with State(db_path) as st:
@@ -1309,8 +1320,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return _back(clean_back, msg="run deleted")
 
     @app.post("/batches/move")
-    async def batch_move_books(request: Request):
-        form = _form(await request.body())
+    def batch_move_books(body: bytes = Depends(posted)):
+        form = _form(body)
         back = safe_next(_one(form, "next"), default="/batches")
         ids = [i for i in (_int(x) for x in form.get("id", [])) if i is not None]
         target_batch_id = _int(_one(form, "target_batch"))
@@ -1343,8 +1354,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return page(request, "duplicates.html", {"pairs": pairs})
 
     @app.post("/duplicates/resolve")
-    async def duplicates_resolve(request: Request):
-        form = _form(await request.body())
+    def duplicates_resolve(body: bytes = Depends(posted)):
+        form = _form(body)
         a, b, answer = _int(_one(form, "a")), _int(_one(form, "b")), _one(form, "answer")
         if a is None or b is None or answer not in ("same", "different"):
             return _back("/duplicates", err="invalid answer")
