@@ -277,14 +277,19 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
             "('downloaded','inbox','rejected')) ORDER BY updated", (run["id"], run["started"]))
     # Runs of one language can go side by side, and the lists above are picked by time: a book in the
     # folder of another run that went meanwhile is that run's, unless this one took it up.
-    beside = {r[0] for r in state.db.execute(
-        "SELECT batch_id FROM runs WHERE id != ? AND batch_id IS NOT NULL AND batch_id IS NOT ? "
-        "AND started <= ? AND (finished IS NULL OR finished >= ?)",
-        (run["id"], run["batch_id"], run["finished"] or "9999", run["started"]))}
+    # The run that took a book up is stored with it (seen_run); the folder says it for the books
+    # that were decided before that was stored.
+    others = state.db.execute(
+        "SELECT id, batch_id FROM runs WHERE id != ? AND started <= ? AND (finished IS NULL OR finished >= ?)",
+        (run["id"], run["finished"] or "9999", run["started"])).fetchall()
+    beside_runs = {r["id"] for r in others}
+    beside = {r["batch_id"] for r in others if r["batch_id"] not in (None, run["batch_id"])}
     touched = set(live["touched_books"]) if live else set()
 
     def of_another_run(n: dict) -> bool:
-        return n["batch_id"] in beside and n["run_id"] != run["id"] and n["id"] not in touched
+        if run["id"] in (n["seen_run"], n["run_id"]) or n["id"] in touched:
+            return False
+        return n["seen_run"] in beside_runs or n["batch_id"] in beside
 
     accepted, rejected = [], []
     seen_ids: set[int] = set()

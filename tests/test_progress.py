@@ -176,3 +176,18 @@ def test_runs_side_by_side_do_not_list_each_others_books(tmp_path):
             titles = {b["title"] for b in [*snap["accepted"], *snap["rejected"]]}
             assert titles == {f"rejected of {name}", f"approved of {name}", "approved long ago",
                               *(["put back into B"] if name == "B" else [])}
+
+
+def test_a_book_is_listed_by_the_run_that_took_it_up_whatever_its_folder(tmp_path):
+    with State(tmp_path / "s.db") as st:
+        old = st.add_batch("en", "Old", "2026-12-01 Old")
+        a = st.start_run({"fantasy": 3}, st.add_batch("en", "A", "2026-12-29 A"))
+        b = st.start_run({"fantasy": 3}, st.add_batch("en", "B", "2026-12-29 B"))
+        nid = novel(st, "found earlier, rejected by B")    # it keeps the folder of the run that found it
+        st.assign_batch(nid, old)
+        st.seen_by_run(nid, b)
+        st.set_state(nid, "rejected", "x")
+        assert st.get_novel(nid)["seen_run"] == b          # a rejection does not clear it
+        listed = {rid: [x["title"] for x in progress.snapshot(st, rid)["rejected"]] for rid in (a, b)}
+        assert listed == {a: [], b: ["found earlier, rejected by B"]}
+

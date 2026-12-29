@@ -184,6 +184,9 @@ MIGRATIONS = [
      " skip INTEGER NOT NULL DEFAULT 0,"  # you do not want it
      " PRIMARY KEY (novel_id, url));"
      " CREATE INDEX idx_cycle_parts_url ON cycle_parts(url);"),
+    # the run that last took the book up (reviewed it, fetched its batch answer, downloaded it), so
+    # that runs going side by side each list their own books
+    "ALTER TABLE novels ADD COLUMN seen_run INTEGER;",
 ]
 
 _JSON_COLS = ("alt_names", "genres", "tags")
@@ -425,6 +428,13 @@ class State:
             self.db.execute(
                 "UPDATE novels SET run_id=?, batch_id=COALESCE((SELECT batch_id FROM runs WHERE id=?), "
                 "batch_id) WHERE id=?", (run_id, run_id, novel_id))
+
+    def seen_by_run(self, novel_id: int, run_id: int) -> None:
+        """This run took the book up. Unlike `run_id` it changes nothing else: it only says whose
+        lists the book is in while runs go side by side."""
+        with self.db:
+            self.db.execute("UPDATE novels SET seen_run=? WHERE id=? AND seen_run IS NOT ?",
+                            (run_id, novel_id, run_id))
 
     def confirm_rejection(self, novel_id: int) -> None:
         """You agree with the rejection. The reason stays, and so does `updated`: the run that

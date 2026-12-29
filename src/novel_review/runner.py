@@ -1177,6 +1177,12 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
               sites, search_fn, batch_id, run_id, ctrl: RunControl, resumed=False):
     sm = RunSummary(run_id)
     this_run: set[int] = set()
+
+    def touched(nid: int) -> None:
+        """The run took this book up: it is in the run's lists from now on."""
+        ctrl.mark_touched(nid)
+        state.seen_by_run(nid, run_id)
+
     todo = [c for c in cfg.categories if c in quotas]   # categories to work through; a changed one comes back
     aimed: dict[str, int] = dict(quotas)   # category -> its number as this run last took it up
     passes: Counter = Counter()          # category -> how many times it was worked through
@@ -1494,7 +1500,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 continue
             waiting = state.pending_in_batch(bid)
             for nid in waiting:
-                ctrl.mark_touched(nid)
+                touched(nid)
                 if apply_batch_answer(state, nid, answers.get(nid, "missing from the batch results")) == "dropped":
                     gave_up.add(nid)
 
@@ -1619,7 +1625,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             return   # manual list, or permanent/exhausted error: not retried automatically
         if not take(nid):
             return
-        ctrl.mark_touched(nid)
+        touched(nid)
         state.assign_batch(nid, batch_id)   # a book found by an earlier run keeps that run's batch
         row = state.get_novel(nid)
         cand = Candidate.from_row(row)
@@ -1654,7 +1660,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             row = state.get_novel(nid)
             if (row and row["run_id"] and row["state"] == "approved" and not row["file_path"]
                     and not any(v[0] == nid for v in inflight.values())):
-                ctrl.mark_touched(nid)
+                touched(nid)
                 start_download(nid, None, row)
 
     def start_download(nid: int, cat: str | None, row: dict) -> None:
@@ -1728,7 +1734,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         if state.is_pending(nid):
             if not ai:
                 return   # its answer cannot be fetched now: leave it, and look for another book
-            ctrl.mark_touched(nid)
+            touched(nid)
             add_pending(cat, nid)   # its answer comes with a batch
             return
         cands = matching_categories(Candidate.from_row(row), cfg)
@@ -1740,7 +1746,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             try:
                 cycle = cycle_store.group(state, cfg, row)
             except Exception as e:  # noqa: BLE001 - it must not be judged alone by mistake: tried again
-                ctrl.mark_touched(nid)
+                touched(nid)
                 err(nid, "cycle lookup", e)
                 failed_once(cat, c, nid)
                 return
@@ -1750,7 +1756,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 if nid in extras:   # the place you asked for goes to the cycle
                     extras[cycle["id"]] = extras.pop(nid)
                 if cycle["state"] == "rejected":
-                    ctrl.mark_touched(cycle["id"])
+                    touched(cycle["id"])
                 consider(Candidate.from_row(cycle), cat, cycle["id"])
                 return
         if site_full(row):
@@ -1758,7 +1764,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             hold(row, cat, c)   # not reviewed yet: a slow site must not fill the whole quota
             return
         # stage 1 duplicate check, before any AI money is spent
-        ctrl.mark_touched(nid)
+        touched(nid)
         me = Candidate.from_row(row)
         known, owner = cycle_store.known_copies(state, row, state.known_for_dedup(nid))
         v = check_duplicate(me, known, cfg.dedup, state.decided_pairs())

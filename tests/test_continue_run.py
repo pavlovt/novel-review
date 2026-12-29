@@ -100,7 +100,7 @@ def test_the_last_interrupted_run_becomes_paused_on_upgrade(tmp_path):
             st.finish_run(i, "failed", "interrupted: the run stopped before it finished")
         st.db.executescript("ALTER TABLE runs DROP COLUMN sites; ALTER TABLE novels DROP COLUMN confirmed;"
                             " ALTER TABLE novels DROP COLUMN run_id; ALTER TABLE run_quotas DROP COLUMN shared;"
-                            " DROP TABLE cycle_parts; ALTER TABLE novels DROP COLUMN cycle; ALTER TABLE novels DROP COLUMN cycle_url;"
+                            " DROP TABLE cycle_parts; ALTER TABLE novels DROP COLUMN cycle; ALTER TABLE novels DROP COLUMN cycle_url; ALTER TABLE novels DROP COLUMN seen_run;"
                             " PRAGMA user_version=9;")
     with State(tmp_path / "t.db") as st:
         assert [st.get_run(i)["status"] for i in ids] == ["failed", "paused"]

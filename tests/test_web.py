@@ -142,7 +142,7 @@ def test_books_rejected_by_hand_before_the_upgrade_count_as_confirmed(tmp_path):
         st.db.executescript("ALTER TABLE novels DROP COLUMN confirmed;"
                             " ALTER TABLE novels DROP COLUMN run_id;"
                             " ALTER TABLE run_quotas DROP COLUMN shared;"
-                            " DROP TABLE cycle_parts; ALTER TABLE novels DROP COLUMN cycle; ALTER TABLE novels DROP COLUMN cycle_url; PRAGMA user_version=10;")
+                            " DROP TABLE cycle_parts; ALTER TABLE novels DROP COLUMN cycle; ALTER TABLE novels DROP COLUMN cycle_url; ALTER TABLE novels DROP COLUMN seen_run; PRAGMA user_version=10;")
     with State(tmp_path / "t.db") as st:
         assert [bool(n["confirmed"]) for n in st.all_novels()] == [True, False]
 
