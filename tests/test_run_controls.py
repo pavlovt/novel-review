@@ -552,3 +552,24 @@ def test_dashboard_renders_active_details_and_hides_finished_from_top(tmp_path):
         assert "Not downloaded" in html
     finally:
         runner.unregister_control(rid, ctrl)
+
+
+def test_a_long_rejected_list_shows_its_newest_and_folds_the_rest(tmp_path):
+    db, _cfg_path, client = _make_web_app(tmp_path)
+    with State(db) as st:
+        rid = st.start_run({"fantasy": 3}, st.add_batch("en", "Winter", "2026-12-21 Winter"))
+        for i in range(53):
+            nid = st.add_novel(url=f"https://novelfull.com/r{i}", site="novelfull.com", title=f"Reject {i:02d}")
+            st.set_state(nid, "rejected", "stage1: too short")
+    ctrl = runner.RunControl(language="en", sites=["novelfull.com"])
+    runner.register_control(rid, ctrl)
+    try:
+        html = client.get("/dashboard").text
+    finally:
+        runner.unregister_control(rid, ctrl)
+    assert "Rejected: 53" in html
+    older = html.index(f'data-fold="{rid}:rejected-older">')        # folded until you open it
+    assert "The 3 rejected before these" in html
+    assert html.count("Reject ", 0, older) == 50 and html.count("Reject ", older) == 3
+    assert html.index("Reject 52") < older < html.index("Reject 02")   # the newest come first
+

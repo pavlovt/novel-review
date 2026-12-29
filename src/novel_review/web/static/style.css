@@ -105,6 +105,9 @@ details.run-fold { margin-bottom: 0; }
 /* The lists of books in a run fold too: a long one hides where the next starts */
 details.run-list { margin: 1rem 0 0; }
 .run-list > summary { margin-bottom: .25rem; }
+/* the older part of a long list: a plain line, not a title */
+details.run-older { margin: .5rem 0 0; }
+.run-older > summary { color: var(--pico-muted-color); }
 /* Set widths, so that a long text in one cell cannot squeeze the review: it gets all the room that is left */
 table.run-books { table-layout: fixed; width: 100%; }
 table.run-books th.col-book { width: 20%; }

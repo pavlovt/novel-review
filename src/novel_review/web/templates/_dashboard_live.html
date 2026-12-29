@@ -1,4 +1,5 @@
 {% from "_stages.html" import state_badge %}
+{% set REJECTED_SHOWN = 50 %}
 {% macro failed_buttons(run_id) %}<div class="actions">
 <form method="post" action="/run/{{ run_id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>
 <form method="post" action="/run/{{ run_id }}/replace-failed"><button type="submit" class="secondary">Replace the failed books with new ones</button></form>
@@ -145,11 +146,13 @@
   {% endif %}
 
   {% if snap.rejected %}
+  {# the newest first; a long list shows its newest 50, and the rest in a fold of its own #}
+  {% set rejected = snap.rejected|reverse|list %}
   <details class="run-list" data-fold="{{ r.id }}:rejected" open>
-  <summary><h3>Rejected: {{ snap.rejected|length }}</h3></summary>
+  <summary><h3>Rejected: {{ rejected|length }}</h3></summary>
   <table class="run-books">
     <tr><th class="col-book">Book</th><th class="col-short">Stage</th><th>Review / Why</th><th class="col-short">Download</th></tr>
-    {% for rbook in snap.rejected|reverse %}
+    {% for rbook in rejected[:REJECTED_SHOWN] %}
     <tr>
       <td>
         <a href="/novel/{{ rbook.id }}">{{ rbook.title }}</a>{{ cycle_tag(rbook) }}{% if rbook.confirmed %} {{ state_badge(rbook) }}{% endif %}
@@ -167,6 +170,31 @@
     </tr>
     {% endfor %}
   </table>
+  {% if rejected|length > REJECTED_SHOWN %}
+  <details class="run-list run-older" data-fold="{{ r.id }}:rejected-older">
+  <summary>The {{ rejected|length - REJECTED_SHOWN }} rejected before these</summary>
+  <table class="run-books">
+    <tr><th class="col-book">Book</th><th class="col-short">Stage</th><th>Review / Why</th><th class="col-short">Download</th></tr>
+    {% for rbook in rejected[REJECTED_SHOWN:] %}
+    <tr>
+      <td>
+        <a href="/novel/{{ rbook.id }}">{{ rbook.title }}</a>{{ cycle_tag(rbook) }}{% if rbook.confirmed %} {{ state_badge(rbook) }}{% endif %}
+        <br><small class="muted">{{ rbook.site }}{% if rbook.author %} &middot; {{ rbook.author }}{% endif %}</small>
+      </td>
+      <td>{% if rbook.stage_label %}{{ rbook.stage_label }} <small class="muted">({{ rbook.stage }})</small>{% elif rbook.stage %}{{ rbook.stage }}{% else %}&ndash;{% endif %}</td>
+      <td>
+        {% if rbook.score is not none %}<strong>AI {{ "%.2f"|format(rbook.score) }}</strong>{% if rbook.model %} <small>({{ rbook.model }})</small>{% endif %}{% endif %}
+        {% if rbook.review_text %}{% if rbook.score is not none %}<br>{% endif %}{{ rbook.review_text }}{% elif rbook.reason %}{% if rbook.score is not none %}<br>{% endif %}{{ rbook.reason }}{% else %}<small class="muted">No review details</small>{% endif %}
+        {% if rbook.stage_reason and rbook.stage_reason != rbook.review_text %}<br><small class="muted">{{ rbook.stage_reason }}</small>{% endif %}
+        {% if rbook.criteria %}<br><small class="muted">{% for k, v in rbook.criteria.items() %}{{ k }}: {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</small>{% endif %}
+        {% if rbook.red_flags %}<br><small class="flag-note">Red flags: {{ rbook.red_flags | join(", ") }}</small>{% endif %}
+      </td>
+      <td><small class="muted">Not downloaded</small></td>
+    </tr>
+    {% endfor %}
+  </table>
+  </details>
+  {% endif %}
   </details>
   {% endif %}
 
