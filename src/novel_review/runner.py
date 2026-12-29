@@ -550,6 +550,34 @@ def failed_books(state: State, cfg: Config, run_id: int) -> list[int]:
             and cats & set(matching_categories(Candidate.from_row(r), cfg))]
 
 
+def replace_failed(state: State, cfg: Config, run_id: int, ids: list[int]) -> int:
+    """Give up on these failed books (`failed_books`) and have the run look for one new book in place
+    of each. The places the run still lacks are used first; its numbers go up only by what is left.
+    Returns how many books were given up: one that is being downloaded now is left to finish."""
+    ctrl = get_control(run_id)
+    way = on_the_way(state, cfg, run_id)
+    loading = ctrl.on_way() if ctrl else {}
+    status = state.quota_status(run_id)
+    lost: Counter = Counter()
+    for nid in ids:
+        if nid in loading:
+            continue
+        fits = matching_categories(Candidate.from_row(state.get_novel(nid)), cfg)
+        lost[next(c for c in cfg.categories if c in status and c in fits)] += 1
+        state.give_up_on_error(nid)
+    for cat, n in lost.items():
+        got, wanted = status[cat]
+        extra = n - (wanted - got - way.get(cat, 0))
+        if extra > 0:
+            state.raise_quota(run_id, cat, extra)
+    books = sum(lost.values())
+    if ctrl is not None and books:
+        ctrl.request_edit(list(lost))
+        ctrl.add_event(f"looking for new books in place of {books} failed one{'s' if books > 1 else ''}")
+    log.info("run #%s: replacing %s failed books", run_id, books)
+    return books
+
+
 def batch_busy(state: State, batch_id: int) -> bool:
     """Whether a run is working on this batch, or is paused in a live process (one left paused by a
     closed app is not: nothing writes to its folder)."""
@@ -1745,7 +1773,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         taken = 0
         for nid in ctrl.take_retries():
             row = state.get_novel(nid)
-            if row is None or row["state"] not in ("candidate", "approved") or nid in extras:
+            if (row is None or row["state"] not in ("candidate", "approved") or nid in extras
+                    or _error_exhausted(state, nid)):   # replaced since you asked
                 continue
             c = Candidate.from_row(row)
             wants = state.quota_status(run_id)
@@ -1824,7 +1853,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 lcat, lc, lid = item
                 r = state.get_novel(lid)
                 host = host_of(lc.url)
-                if r is None or r["state"] in _DONE:
+                if r is None or r["state"] in _DONE or _error_exhausted(state, lid):
                     later.remove(item)
                 elif host in health.dead:
                     later.remove(item)

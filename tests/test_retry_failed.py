@@ -78,6 +78,41 @@ def test_a_working_run_takes_them_when_asked(world):
     assert FANTASY[2] in s.downloaded
 
 
+def test_replaced_books_give_way_to_new_ones(world):
+    ids = [failed(world.state, t) for t in FANTASY[1:3]]
+    world.books += [cand("Some Other Book", "Fantasy"), cand("Yet One More", "Fantasy")]
+    rid, st = world.first.run_id, world.state
+    assert runner.replace_failed(st, world.cfg, rid, ids) == 2
+    assert st.quota_status(rid) == {"fantasy": (1, 3)} and runner.failed_books(st, world.cfg, rid) == []
+    s = world.run({}, FakeReviewer(), resume_id=rid)
+    assert sorted(s.downloaded) == ["Some Other Book", "Yet One More"] and st.quota_status(rid) == {"fantasy": (3, 3)}
+
+
+def test_a_short_run_replaces_into_the_places_it_lacks_first(world):
+    rid, st = world.first.run_id, world.state
+    st.raise_quota(rid, "fantasy", 2)
+    ids = [failed(st, t) for t in FANTASY[1:4]]
+    assert runner.replace_failed(st, world.cfg, rid, ids) == 3
+    assert st.quota_status(rid) == {"fantasy": (1, 4)}
+
+
+def test_a_working_run_looks_for_new_books_in_their_place(world, monkeypatch):
+    world.books = [cand(FANTASY[1], "Fantasy"), cand("Some Other Book", "Fantasy")]
+    replaced = []
+
+    def sample(url, first=3, last=1):
+        if not replaced:   # you press the button while the run reviews its first book
+            rid = world.state.db.execute("SELECT MAX(id) FROM runs").fetchone()[0]
+            replaced.extend(failed(world.state, t) for t in FANTASY[2:4])   # one place is free
+            assert runner.replace_failed(world.state, world.cfg, rid, replaced) == 2
+        return World.sample(world, url, first, last)
+
+    monkeypatch.setattr(world, "sample", sample)
+    s = world.run({"fantasy": 1}, FakeReviewer(), control=runner.RunControl())
+    assert sorted(s.downloaded) == sorted([FANTASY[1], "Some Other Book"])
+    assert world.state.quota_status(s.run_id) == {"fantasy": (2, 2)}
+
+
 def test_which_books_can_be_tried_again(world):
     cfg, st, rid = world.cfg, world.state, world.first.run_id
     cfg.off_sites = {"off.com": Site(enabled=False)}
@@ -123,6 +158,21 @@ def test_the_button_shows_only_on_a_run_that_has_books_to_try(web):
     page = web.client.get("/dashboard").text
     assert f"/run/{rid}/retry-failed" not in page
     assert "it fits none of the categories in Config" in page and "1 cannot be tried as things are" in page
+
+
+def test_the_replace_button_continues_the_run_for_new_books(web):
+    with State(web.db) as st:
+        rid = st.start_run({"fantasy": 1}, st.add_batch("en", "One", "One"))
+        st.add_to_quota(rid, "fantasy")
+        nid = failed(st, FANTASY[1])
+        st.finish_run(rid, "finished", "")
+    assert f"/run/{rid}/replace-failed" in web.client.get("/dashboard").text
+    page = web.client.post(f"/run/{rid}/replace-failed").text
+    assert "new books in place of 1 failed book" in page and f"/run/{rid}/replace-failed" not in page
+    assert "you replaced it" in page and web.started[0][1] == {"resume_id": rid}
+    with State(web.db) as st:
+        assert st.quota_status(rid) == {"fantasy": (1, 2)} and st.get_stage(nid, "error")["data"]["replaced"]
+    assert "no failed books" in web.client.post(f"/run/{rid}/replace-failed").text
 
 
 def test_failed_books_say_what_they_wait_for(web):

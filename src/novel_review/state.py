@@ -416,6 +416,12 @@ class State:
                 (novel_id, stage, verdict, reason, json.dumps(data or {}), _now()),
             )
 
+    def give_up_on_error(self, novel_id: int) -> None:
+        """No run tries this failed book again until its failure is cleared. The time of the failure stays."""
+        with self.db:
+            self.db.execute("UPDATE stage_results SET data=json_set(data, '$.permanent', json('true'), "
+                            "'$.replaced', json('true')) WHERE novel_id=? AND stage='error'", (novel_id,))
+
     def get_stage(self, novel_id: int, stage: str) -> dict | None:
         row = self.db.execute("SELECT * FROM stage_results WHERE novel_id=? AND stage=?",
                               (novel_id, stage)).fetchone()

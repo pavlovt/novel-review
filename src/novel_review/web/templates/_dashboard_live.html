@@ -1,4 +1,8 @@
 {% from "_stages.html" import state_badge %}
+{% macro failed_buttons(run_id) %}<div class="actions">
+<form method="post" action="/run/{{ run_id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>
+<form method="post" action="/run/{{ run_id }}/replace-failed"><button type="submit" class="secondary">Replace the failed books with new ones</button></form>
+</div>{% endmacro %}
 {% if active_runs %}
 {% for item in active_runs %}{% set r = item.run %}{% set snap = item.live %}{% set ctrl = item.control %}{% set c = snap.counts %}
 <article class="run-panel">
@@ -120,8 +124,9 @@
 
   {% if snap.failed %}
   <h3>Failed: {{ snap.failed|length }}</h3>
-  {% if item.retryable %}<p><form method="post" action="/run/{{ r.id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>
-  <small class="muted">They are reviewed first; the accepted ones are downloaded on top of the numbers above.</small></p>{% endif %}
+  {% if item.retryable %}{{ failed_buttons(r.id) }}
+  <p><small class="muted">Trying again reviews them first, and downloads the accepted ones on top of the numbers above.
+  Replacing gives up on them and looks for one new book in place of each.</small></p>{% endif %}
   <table>
     <tr><th>Book</th><th>Failed at</th><th>Why</th><th>Tried again</th></tr>
     {% for b in snap.failed %}
@@ -176,12 +181,12 @@
 {% if latest.action == "continue" %}<form method="post" action="/run/{{ latest.id }}/resume"><button type="submit">Continue</button></form>
 <p><a href="/run/{{ latest.id }}/edit">Change categories</a></p>{% endif %}
 <ul>{% for cat, q in latest.quotas.items() %}<li>{{ cat }} {{ q[0] }} / {{ q[1] }}</li>{% endfor %}</ul>
-{% if g.retryable %}<form method="post" action="/run/{{ latest.id }}/retry-failed"><button type="submit">Try the failed books again in this run</button></form>{% endif %}
+{% if g.retryable %}{{ failed_buttons(latest.id) }}{% endif %}
 {% if latest.summary %}<pre>{{ latest.summary }}</pre>{% endif %}
 {% else %}<p>No runs yet. <a href="/run">Start one</a>.</p>{% endfor %}
 {% if failed_books %}
 <h2>Failed books: {{ failed_books.total }}</h2>
-<p>{{ failed_books.waiting }} will be tried again by a later run that covers {{ "it" if failed_books.waiting == 1 else "them" }}{% if failed_books.blocked %}; {{ failed_books.blocked }} cannot be tried as things are{% endif %}{% if failed_books.gave_up %}; {{ failed_books.gave_up }} failed too often, and no run tries them again until you say so{% endif %}.</p>
+<p>{{ failed_books.waiting }} will be tried again by a later run that covers {{ "it" if failed_books.waiting == 1 else "them" }}{% if failed_books.blocked %}; {{ failed_books.blocked }} cannot be tried as things are{% endif %}{% if failed_books.gave_up %}; {{ failed_books.gave_up }} failed too often or {{ "was" if failed_books.gave_up == 1 else "were" }} replaced, and no run tries {{ "it" if failed_books.gave_up == 1 else "them" }} again until you say so{% endif %}.</p>
 <ul>{% for b in failed_books.books %}<li><a href="/novel/{{ b.id }}">{{ b.title }}</a>{{ cycle_tag(b) }}: {{ b.when }}</li>{% endfor %}{% if failed_books.more %}<li class="muted">and {{ failed_books.more }} more</li>{% endif %}</ul>
 <p>Why they failed:</p>
 <ul>{% for why, n in failed_books.reasons %}<li>{{ n }}&times; {{ why }}</li>{% endfor %}</ul>

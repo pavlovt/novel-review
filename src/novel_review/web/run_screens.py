@@ -298,7 +298,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         """(waiting, blocked or gave_up, what it waits for) of a failed book: a run takes it up only
         when its language, site and category are the run's."""
         if runner._error_exhausted(st, book["id"]):
-            return "gave_up", "failed too often: only when you allow it, below"
+            replaced = st.get_stage(book["id"], "error")["data"].get("replaced")
+            return "gave_up", ("you replaced it" if replaced else "failed too often") + ": only when you allow it, below"
         if st.get_stage(book["id"], "manual"):
             return "blocked", "on the Manual list: you fetch it yourself"
         lang = library.book_language(st, book, list(cfgs.values()))
@@ -692,29 +693,68 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                 return _back(back, err=str(e))
         return _back("/dashboard", msg=f"run #{run_id} changed: {text}" if text else f"run #{run_id}: nothing was changed")
 
-    @app.post("/run/{run_id}/retry-failed")
-    def retry_failed(run_id: int):
-        """Put the failed books back into a run, on top of its numbers, whether it is going or over."""
+    def failed_of(run_id: int, doing: str):
+        """(config, its path, the run's failed books, None), or why nothing can be done with them now."""
         with State(db_path) as st:
             if st.get_run(run_id) is None:
-                return _back("/dashboard", err=f"run #{run_id} not found")
+                return None, None, [], f"run #{run_id} not found"
             c, path = run_config(st, run_id)
             ctrl = runner.get_control(run_id)
             if c is None or (ctrl is None and runner.run_active(c, runner.lock_file(c))):
-                return _back("/dashboard", err="the failed books cannot be tried now: "
-                             + ("the config cannot be loaded" if c is None else "another run is going"))
-            ids, sites, left = runner.failed_books(st, c, run_id), st.run_sites(run_id), runner.missing(st, run_id)
+                return None, None, [], (f"the failed books cannot be {doing} now: "
+                                        + ("the config cannot be loaded" if c is None else "another run is going"))
+            if ctrl is not None and ctrl.is_stopped():
+                return None, None, [], f"run #{run_id} is stopping: try again when it has stopped"
+            ids = runner.failed_books(st, c, run_id)
         if not ids:
-            return _back("/dashboard", err=f"run #{run_id} has no failed books that can be tried again now")
-        books = f"{len(ids)} failed book{'s' if len(ids) > 1 else ''}"
+            return None, None, [], f"run #{run_id} has no failed books that can be {doing} now"
+        return c, path, ids, None
+
+    def go_on(run_id: int, path, **retry) -> str | None:
+        """Continue a run that nothing works on; says why when it cannot."""
+        with State(db_path) as st:
+            sites, left = st.run_sites(run_id), runner.missing(st, run_id)
+        try:
+            run_starter(db_path, path, left, sites, resume_id=run_id, **retry)
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            return f"could not continue run #{run_id}: {e}"
+        return None
+
+    def count_books(n: int) -> str:
+        return f"{n} failed book{'s' if n > 1 else ''}"
+
+    @app.post("/run/{run_id}/retry-failed")
+    def retry_failed(run_id: int):
+        """Put the failed books back into a run, on top of its numbers, whether it is going or over."""
+        _, path, ids, why = failed_of(run_id, "tried")
+        if why:
+            return _back("/dashboard", err=why)
+        ctrl = runner.get_control(run_id)
         if ctrl is not None:
             ctrl.request_retry(ids)
-            return _back("/dashboard", msg=f"run #{run_id} tries {books} again when its other books are done")
-        try:
-            run_starter(db_path, path, left, sites, resume_id=run_id, retry=ids)
-        except Exception as e:  # noqa: BLE001 - shown to the user
-            return _back("/dashboard", err=f"could not continue run #{run_id}: {e}")
-        return _back("/dashboard", msg=f"run #{run_id} goes on and tries {books} again")
+            return _back("/dashboard",
+                         msg=f"run #{run_id} tries {count_books(len(ids))} again when its other books are done")
+        why = go_on(run_id, path, retry=ids)
+        if why:
+            return _back("/dashboard", err=why)
+        return _back("/dashboard", msg=f"run #{run_id} goes on and tries {count_books(len(ids))} again")
+
+    @app.post("/run/{run_id}/replace-failed")
+    def replace_failed(run_id: int):
+        """Give up on the failed books and have the run look for new ones in their place."""
+        c, path, ids, why = failed_of(run_id, "replaced")
+        if why:
+            return _back("/dashboard", err=why)
+        going = runner.get_control(run_id) is not None
+        with State(db_path) as st:
+            n = runner.replace_failed(st, c, run_id, ids)
+        if not n:
+            return _back("/dashboard", err=f"run #{run_id}: its failed books are being downloaded right now")
+        if not going:
+            why = go_on(run_id, path)
+            if why:
+                return _back("/dashboard", err=f"{why}. The {count_books(n)} will be replaced when you press Continue")
+        return _back("/dashboard", msg=f"run #{run_id} looks for new books in place of {count_books(n)}")
 
     @app.post("/run/{run_id}/stop")
     def stop_run_route(run_id: int):
