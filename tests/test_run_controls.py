@@ -544,6 +544,9 @@ def test_dashboard_renders_active_details_and_hides_finished_from_top(tmp_path):
         assert "Queued (not started)" in html
         assert "Downloaded (in inbox)" in html
         assert 'href="/manual"' in html
+        assert "no free copy found" not in html   # the long reason is on the manual list, not in this narrow column
+        for name in ("books", "rejected"):        # each list of a run folds on its own
+            assert f'<details class="run-list" data-fold="{rid}:{name}" open>' in html
         assert "Flat dialogue throughout" in html
         assert "Red flags: telling" in html
         assert "Not downloaded" in html

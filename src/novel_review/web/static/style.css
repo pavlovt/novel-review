@@ -97,10 +97,19 @@ summary.batch-summary:hover .batch-title { text-decoration: underline; }
 .run-controls { float: right; position: relative; z-index: 1; display: flex; gap: .5rem; align-items: center; margin-left: 1rem; }
 /* Foldable: the title line stays, with a short line about the run that shows only while it is folded */
 details.run-fold { margin-bottom: 0; }
-.run-fold > summary { position: relative; padding-left: 1.5rem; line-height: 1.5; min-height: 2rem; }
-.run-fold > summary::after { position: absolute; left: 0; top: .4rem; margin: 0; float: none; }
-.run-fold > summary h2 { display: inline; margin: 0; }
-.run-fold > summary:hover h2 { text-decoration: underline; }
+.run-fold > summary, .run-list > summary { position: relative; padding-left: 1.5rem; line-height: 1.5; min-height: 2rem; }
+.run-fold > summary::after, .run-list > summary::after { position: absolute; left: 0; top: .4rem; margin: 0; float: none; }
+.run-fold > summary h2, .run-list > summary h3 { display: inline; margin: 0; }
+.run-fold > summary:hover h2, .run-list > summary:hover h3 { text-decoration: underline; }
+/* The lists of books in a run fold too: a long one hides where the next starts */
+details.run-list { margin: 1rem 0 0; }
+.run-list > summary { margin-bottom: .25rem; }
+/* Set widths, so that a long text in one cell cannot squeeze the review: it gets all the room that is left */
+table.run-books { table-layout: fixed; width: 100%; }
+table.run-books th.col-book { width: 20%; }
+table.run-books th.col-short { width: 9.5rem; }
+table.run-books td { overflow-wrap: anywhere; }
+table.run-books progress { margin-bottom: .2rem; }
 .run-brief { display: block; margin: .35rem 0 0; font-size: .92em; color: var(--pico-color); }
 .run-fold[open] .run-brief { display: none; }
 .run-controls form { display: inline; margin: 0; }

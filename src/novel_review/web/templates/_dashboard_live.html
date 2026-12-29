@@ -24,7 +24,7 @@
     <form method="post" action="/run/{{ r.id }}/stop"><button type="submit" class="secondary">Stop</button></form>
   </div>
   {% endif %}
-  <details class="run-fold" data-run="{{ r.id }}"{% if active_runs|length == 1 %} open{% endif %}>
+  <details class="run-fold" data-fold="{{ r.id }}" data-run="{{ r.id }}"{% if active_runs|length == 1 %} open{% endif %}>
   <summary id="run-fold-{{ r.id }}">
     <h2>Current run &middot; {{ item.label }} &middot; #{{ r.id }}
       {% if ctrl and ctrl.stopping %}<span class="state state-stopped">stopping&hellip;</span>
@@ -87,9 +87,10 @@
 
   {% set active_books = snap.active %}
   {% if active_books %}
-  <h3>Books in this run</h3>
-  <table>
-    <tr><th>Book</th><th>Status</th><th>Review</th><th>Download</th></tr>
+  <details class="run-list" data-fold="{{ r.id }}:books" open>
+  <summary><h3>Books in this run: {{ active_books|length }}</h3></summary>
+  <table class="run-books">
+    <tr><th class="col-book">Book</th><th class="col-short">Status</th><th>Review</th><th class="col-short">Download</th></tr>
     {% for b in active_books %}
     <tr>
       <td>
@@ -97,7 +98,7 @@
         <br><small class="muted">{{ b.site }}{% if b.author %} &middot; {{ b.author }}{% endif %}</small>
       </td>
       <td><span class="state state-{{ b.status_class }}">{{ b.status_label }}</span></td>
-      <td class="why">
+      <td>
         {% if b.error_plain and not b.is_reviewing %}<strong class="flag-note">{{ "Download" if b.error_step == "download" else "Review" }} failed ({{ b.error_attempts }}&times;): {{ b.error_plain }}</strong><br>{% endif %}
         {% if b.score is not none %}<strong>AI {{ "%.2f"|format(b.score) }}</strong>{% if b.model %} <small>({{ b.model }})</small>{% endif %}{% endif %}
         {% if b.review_text %}{% if b.score is not none %}<br>{% endif %}{{ b.review_text }}{% elif b.is_reviewing and b.review_stage %}<small>{{ b.review_stage }}&hellip;</small>{% elif b.score is none and not b.error_plain %}<small class="muted">Not reviewed yet</small>{% endif %}
@@ -106,7 +107,7 @@
       </td>
       <td>
         {% if b.download_status == "downloaded" %}<span class="state state-approved">{{ b.download_label }}</span>
-        {% elif b.download_status == "manual" %}<a href="/manual">manual list</a>: no free copy{% if b.manual_reason %}<br><small class="muted">{{ b.manual_reason }}</small>{% endif %}
+        {% elif b.download_status == "manual" %}<a href="/manual">manual list</a>: no free copy
         {% elif b.download_status == "started" %}
           {% if b.progress and b.progress.total and b.progress.started %}
             <progress max="{{ b.progress.total }}" value="{{ b.progress.done }}"></progress>
@@ -120,30 +121,34 @@
     </tr>
     {% endfor %}
   </table>
+  </details>
   {% endif %}
 
   {% if snap.failed %}
-  <h3>Failed: {{ snap.failed|length }}</h3>
+  <details class="run-list" data-fold="{{ r.id }}:failed" open>
+  <summary><h3>Failed: {{ snap.failed|length }}</h3></summary>
   {% if item.retryable %}{{ failed_buttons(r.id) }}
   <p><small class="muted">Trying again reviews them first, and downloads the accepted ones on top of the numbers above.
   Replacing gives up on them and looks for one new book in place of each.</small></p>{% endif %}
-  <table>
-    <tr><th>Book</th><th>Failed at</th><th>Why</th><th>Tried again</th></tr>
+  <table class="run-books">
+    <tr><th class="col-book">Book</th><th class="col-short">Failed at</th><th>Why</th><th class="col-short">Tried again</th></tr>
     {% for b in snap.failed %}
     <tr>
       <td><a href="/novel/{{ b.id }}">{{ b.title }}</a>{{ cycle_tag(b) }}<br><small class="muted">{{ b.site }}</small></td>
       <td>{{ b.error_when | localtime }}</td>
-      <td class="why"><strong class="flag-note">{{ "Download" if b.error_step == "download" else "Review" }} failed ({{ b.error_attempts }}&times;): {{ b.error_plain }}</strong></td>
+      <td><strong class="flag-note">{{ "Download" if b.error_step == "download" else "Review" }} failed ({{ b.error_attempts }}&times;): {{ b.error_plain }}</strong></td>
       <td>{{ b.next_try }}</td>
     </tr>
     {% endfor %}
   </table>
+  </details>
   {% endif %}
 
   {% if snap.rejected %}
-  <h3>Rejected</h3>
-  <table>
-    <tr><th>Book</th><th>Stage</th><th>Review / Why</th><th>Download</th></tr>
+  <details class="run-list" data-fold="{{ r.id }}:rejected" open>
+  <summary><h3>Rejected: {{ snap.rejected|length }}</h3></summary>
+  <table class="run-books">
+    <tr><th class="col-book">Book</th><th class="col-short">Stage</th><th>Review / Why</th><th class="col-short">Download</th></tr>
     {% for rbook in snap.rejected|reverse %}
     <tr>
       <td>
@@ -162,6 +167,7 @@
     </tr>
     {% endfor %}
   </table>
+  </details>
   {% endif %}
 
   {% if not active_books and not snap.rejected and not snap.failed %}
