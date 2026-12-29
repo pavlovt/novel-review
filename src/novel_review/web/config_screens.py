@@ -63,6 +63,8 @@ def register6(app: FastAPI, templates, config_path, db_path, fetch=None) -> None
     def render(request: Request, name: str, ctx: dict):
         q = request.query_params
         ctx = {"msg": q.get("msg", ""), "err": q.get("err", ""), **ctx}
+        if name == "config.html":   # My rules is a section of it
+            ctx = {**app.state.rules_ctx(), "rmsg": q.get("rmsg", ""), "rerr": q.get("rerr", ""), **ctx}
         return templates.TemplateResponse(request, name, ctx)
 
     async def form(request: Request) -> dict:

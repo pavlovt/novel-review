@@ -1,4 +1,5 @@
 """Rejecting downloaded books with a reason, the chat that turns it into a rule, and the rules."""
+import re
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -271,3 +272,17 @@ def test_a_chapters_only_rule_is_left_out_of_the_synopsis_screen_but_used_in_the
     assert all(row["chapters_only"] for row in st.rules())
     assert Reviewer(None, CFG, [("all", "old style two-part rule")]).user_rules == [("all", "old style two-part rule", False)]
     st.close()
+
+
+def test_my_rules_is_a_section_of_config_and_the_menu_has_its_order(tmp_path):
+    w = Web(tmp_path, [])
+    w.post("/rules/add", text="No tentacles", scope="all")
+    old = w.client.get("/rules", follow_redirects=False)       # the page it used to be
+    assert old.status_code == 303 and old.headers["location"] == "/config#rules"
+    page = w.client.get("/config").text
+    assert '<h2 id="rules">My rules</h2>' in page and 'value="No tentacles"' in page
+    menu = page.split('<nav class="top">')[1].split("</nav>")[0]
+    assert re.findall(r">([^<]+)</a>", menu) == [
+        "Dashboard", "Runs", "New run", "Favorites", "Candidates", "Already read", "Duplicates", "Manual list",
+        "Add URL", "Config", "Log", "Help"]
+    assert "AI vs you" in w.client.get("/ai-vs-you").text       # hidden, not gone

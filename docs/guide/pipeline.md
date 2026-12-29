@@ -43,7 +43,7 @@ First the free part: a word from `exclude.keywords` in the title or synopsis rej
 in any case; one ending in `*` also matches longer words, which helps for Russian endings.
 
 Then the screen model (`review.screen_model`) reads the title and synopsis and checks them against the exclusion
-rules: `exclude.rules` from the config and your own rules from the **My rules** screen. A book that clearly breaks
+rules: `exclude.rules` from the config and your own rules from **My rules** on the Config page. A book that clearly breaks
 a rule is rejected, with the rule as the reason. A book that does not seem to fit its category is not rejected
 here: a good book is welcome anyway.
 

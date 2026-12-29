@@ -2,6 +2,7 @@
 :root { --pico-font-size: 93.75%; --pico-spacing: .75rem; --pico-form-element-spacing-vertical: .35rem; --pico-form-element-spacing-horizontal: .7rem; }
 h1 { --pico-font-size: 1.6rem; }
 h2 { --pico-font-size: 1.2rem; margin-top: 1.5rem; }
+h3 { --pico-font-size: 1.05rem; }
 nav.top { display: block; margin: 1rem 0; }
 nav.top a { margin-right: 1rem; }
 th, td { vertical-align: top; }

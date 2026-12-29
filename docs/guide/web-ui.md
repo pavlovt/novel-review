@@ -1,8 +1,8 @@
 # Web UI
 
 `novel-review serve` starts it at http://127.0.0.1:8000. The desktop app shows the same screens in its own window.
-The menu at the top of every page: Dashboard, New run, Log, Manual list, Favorites, Runs, Already read, Duplicates,
-My rules, Candidates, AI vs you, Add URL, Config and [Help](#help). The **Inbox** link is hidden by default; set
+The menu at the top of every page: Dashboard, Runs, New run, Favorites, Candidates, Already read, Duplicates,
+Manual list, Add URL, Config, Log and [Help](#help). The **Inbox** link is hidden by default; set
 `ui.show_inbox: true` in `config.yaml` (or toggle **Show Inbox link in the header** on the **Config** page) to
 show it again. The `/inbox` URL still works directly.
 
@@ -118,12 +118,12 @@ The reject form has eight reasons to tick, such as "weak prose" or "content I do
 words. After **Reject and continue**, the chat page offers **Ask Claude about it** or **Skip**.
 
 Claude asks up to three questions, then proposes a rule. You can edit it, choose whether it applies to every
-category or one, and **Save rule**, choose **No rule**, or tell Claude what to change. A saved rule appears on
-**My rules**. The chat stays linked from the book in Discarded.
+category or one, and **Save rule**, choose **No rule**, or tell Claude what to change. A saved rule appears under
+**My rules** on the Config page. The chat stays linked from the book in Discarded.
 
 ## My rules
 
-Extra exclusion rules for every synopsis screen and review. A book that clearly breaks one is rejected, with the
+A section of the **Config** page. Extra exclusion rules for every synopsis screen and review. A book that clearly breaks one is rejected, with the
 rule as the reason. Each rule has its text, its category (or every category) and a **chapters only** box: such a
 rule is not checked on the synopsis, only on the sample chapters. **Save** keeps an edit, **Switch off** keeps a
 rule without using it, and **Delete…** asks first. **Add a rule** writes one yourself.
@@ -225,7 +225,7 @@ A book with a file has the favorite, inbox, read or discarded buttons for its st
 
 ## AI vs you
 
-How often the AI agrees with you. Each of your decisions on a book with an AI score counts: accepting, approving
+This page is not in the menu: open `/ai-vs-you` yourself. How often the AI agrees with you. Each of your decisions on a book with an AI score counts: accepting, approving
 or marking as read is a keep; discarding or rejecting is a drop. The page shows how many decisions the current
 `review.accept_at` gets right, a plot of the scores, and the agreement for every threshold from 4.0 to 9.0, so you
 can see where to move it. It always uses `review.accept_at` from `config.yaml`, also for Russian books.

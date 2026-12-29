@@ -26,6 +26,9 @@
 <tr><th>{{ k }}</th><td>{{ cfg.exclude | attr(k) | join(", ") }}</td></tr>
 {% endfor %}
 </table>
+{% endif %}
+{% include "_rules.html" %}
+{% if cfg %}
 <h2>Thresholds</h2>
 <table>
 <tr><th>review.accept_at</th><td>{{ cfg.review.accept_at }}</td></tr>

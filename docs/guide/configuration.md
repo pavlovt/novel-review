@@ -56,7 +56,7 @@ exclude:
        sci-fi or fantasy is fine; reject only when the love story drives most of the plot"
 ```
 
-Rules you add on the **My rules** screen are used next to these. They live in the database, not in the file.
+Rules you add under **My rules** on the Config page are used next to these. They live in the database, not in the file.
 
 ## filters
 
@@ -99,7 +99,7 @@ rating at all, is rejected at stage 1: the AI review never sees it.
 - `free_screen_model`: an optional other model for the stage 2 screen of English runs, with its own API key. Leave
   it empty to use `screen_model`. The README describes it.
 
-To tune `accept_at`, compare the AI with your own decisions on the **AI vs you** screen, or run
+To tune `accept_at`, compare the AI with your own decisions on the AI vs you page (`/ai-vs-you`, not in the menu), or run
 [`novel-review calibrate`](cli.md#calibrate).
 
 ## sites

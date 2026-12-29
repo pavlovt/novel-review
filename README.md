@@ -6,7 +6,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.43.0). All build phases from the plan are coded and tested
+**Status:** early development (0.44.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -54,8 +54,8 @@ to change).
 | `novel-review compare-screen [--model ID] [--limit N]` | Runs an OpenRouter free model over synopses Haiku already screened and counts where they agree. Needs `OPENROUTER_API_KEY`; calls nothing from Anthropic. |
 
 The web UI has these screens: Dashboard (live run details, per-book review and download status,
-pause/resume/stop controls, recent runs with duration), New run, Manual list, Favorites, Runs, Already read, Duplicates, My
-rules, Candidates, Novel detail, AI vs you, Add URL and Configuration (the Inbox link is hidden by
+pause/resume/stop controls, recent runs with duration), Runs, New run, Favorites, Candidates, Novel detail, Already read,
+Duplicates, Manual list, Add URL, Configuration (with your own rules), Log and Help (the Inbox link is hidden by
 default; set `ui.show_inbox: true` to show it, or visit `/inbox` directly).
 
 With `review.use_batches: true` (the default) a borderline novel is not sent to the borderline model at once. It

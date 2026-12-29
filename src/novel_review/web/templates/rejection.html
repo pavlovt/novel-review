@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Rejected: {{ novel.title }}{% endblock %}
 {% block body %}
-<p><a class="back secondary" role="button" href="/rules">&larr; Back</a></p>
+<p><a class="back secondary" role="button" href="/config#rules">&larr; Back</a></p>
 <h1>Rejected: <a href="/novel/{{ novel.id }}">{{ novel.title }}</a></h1>
 <p>{% if rej.tags %}<strong>{{ rej.tags|join(", ") }}</strong>{% endif %}{% if rej.note %} &mdash; {{ rej.note }}{% endif %}</p>
 <div class="card">
@@ -28,6 +28,6 @@
 <form method="post" action="/rejection/{{ rej.id }}/rule"><button name="action" value="skip">Skip</button></form>
 {% else %}
 {% for r in saved %}<p>Rule saved: {{ r.text }} ({{ "every category" if r.scope == "all" else r.scope }})</p>{% endfor %}
-<p><a href="/inbox">Back to the inbox</a> &middot; <a href="/rules">My rules</a></p>
+<p><a href="/inbox">Back to the inbox</a> &middot; <a href="/config#rules">My rules</a></p>
 {% endif %}
 {% endblock %}

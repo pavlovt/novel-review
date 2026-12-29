@@ -3,6 +3,7 @@ page where you keep those rules. The rules are added to the exclusion rules of e
 from __future__ import annotations
 
 import logging
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
@@ -89,7 +90,7 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         except Exception as e:  # noqa: BLE001 - any failure of the API must not lose the rejection
             log.warning("rejection chat failed: %s", e)
             st.add_chat(rid, "system", f"Claude could not be reached ({e}). "
-                                       "You can write the rule yourself on the My rules page.")
+                                       "You can write the rule yourself under My rules on the Config page.")
             return
         if turn.rule:
             st.add_chat(rid, "assistant", turn.comment, turn.rule, turn.scope)
@@ -186,18 +187,30 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
                 return _back(f"/rejection/{rid}", err="write the rule and choose where it applies")
             st.add_rule(text, scope, rid)
             st.add_chat(rid, "system", "closed")
-        return _back("/rules", msg="rule saved: it applies to the next review")
+        return back_rules(msg="rule saved: it applies to the next review")
 
-    # your rules ---------------------------------------------------------------------------------
-    @app.get("/rules")
-    def rules_page(request: Request):
+    # your rules: a section of the Config page ---------------------------------------------------
+    def rules_ctx() -> dict:
+        """What the My rules section shows."""
         with State(db_path) as st:
             rules = st.rules()
         try:
             categories = scopes()
         except LibraryError:
             categories = []
-        return page(request, "rules.html", {"rules": rules, "categories": categories})
+        return {"rules": rules, "rule_scopes": categories}
+
+    app.state.rules_ctx = rules_ctx
+
+    def back_rules(msg: str = "", err: str = "") -> RedirectResponse:
+        """Back to the section, with what was done said there (the top of the page is out of view)."""
+        q = urlencode({k: v for k, v in (("rmsg", msg), ("rerr", err)) if v})
+        return RedirectResponse("/config" + (f"?{q}" if q else "") + "#rules", status_code=303)
+
+    @app.get("/rules")
+    def rules_page():
+        """The page this section used to be: old links still arrive."""
+        return back_rules()
 
     @app.post("/rules/add")
     async def rule_add(request: Request):
@@ -206,19 +219,19 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         try:
             allowed = ["all", *dict(scopes())]
         except LibraryError as e:
-            return _back("/rules", err=str(e))
+            return back_rules(err=str(e))
         if not text or scope not in allowed:
-            return _back("/rules", err="write the rule and choose where it applies")
+            return back_rules(err="write the rule and choose where it applies")
         with State(db_path) as st:
             st.add_rule(text, scope, chapters_only=_one(form, "chapters_only") == "1")
-        return _back("/rules", msg="rule added")
+        return back_rules(msg="rule added")
 
     @app.get("/rules/{rule_id}/delete")
     def rule_delete_confirm(request: Request, rule_id: int):
         with State(db_path) as st:
             rule = next((r for r in st.rules() if r["id"] == rule_id), None)
         if rule is None:
-            return _back("/rules", err="no such rule")
+            return back_rules(err="no such rule")
         return page(request, "delete_rule.html", {"rule": rule})
 
     @app.post("/rules/{rule_id}/update")
@@ -228,25 +241,25 @@ def register(app: FastAPI, templates, db_path, config_path, chatter=None) -> Non
         with State(db_path) as st:
             rule = next((r for r in st.rules() if r["id"] == rule_id), None)
             if rule is None:
-                return _back("/rules", err="no such rule")
+                return back_rules(err="no such rule")
             if act == "delete":
                 if _one(form, "confirm") != "yes":
                     return RedirectResponse(f"/rules/{rule_id}/delete", status_code=303)
                 st.delete_rule(rule_id)
-                return _back("/rules", msg="rule deleted")
+                return back_rules(msg="rule deleted")
             if act == "toggle":
                 st.update_rule(rule_id, active=not rule["active"])
-                return _back("/rules", msg="rule switched " + ("off" if rule["active"] else "on"))
+                return back_rules(msg="rule switched " + ("off" if rule["active"] else "on"))
             text, scope = _one(form, "text").strip(), _one(form, "scope") or rule["scope"]
             try:
                 allowed = ["all", *dict(scopes())]
             except LibraryError as e:
-                return _back("/rules", err=str(e))
+                return back_rules(err=str(e))
             if not text or scope not in allowed:
-                return _back("/rules", err="write the rule and choose where it applies")
+                return back_rules(err="write the rule and choose where it applies")
             st.update_rule(rule_id, text=text, scope=scope,
                            chapters_only=_one(form, "chapters_only") == "1")
-        return _back("/rules", msg="rule saved")
+        return back_rules(msg="rule saved")
 
 
 __all__ = ["REASONS", "chat_stage", "default_chatter", "register"]

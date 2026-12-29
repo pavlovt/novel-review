@@ -46,7 +46,7 @@ Every run is a batch. Its books are kept together in one inbox folder, so you ca
 A downloaded book lands in `<lang>/_inbox/<batch>/`. The **Inbox** link in the header is hidden by default
 (`ui.show_inbox: false`) in favour of **Batches**, though `/inbox` still works directly. From either screen you
 add a book to your favorites, mark it read, or discard or reject it. Every decision is stored next to the AI's score,
-and the **AI vs you** screen compares the two.
+and the AI vs you page (`/ai-vs-you`, not in the menu) compares the two.
 
 ## Favorites
 
