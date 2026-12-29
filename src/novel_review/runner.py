@@ -46,6 +46,8 @@ _pause = time.sleep   # tests replace this
 # seconds to wait before each new try when the Anthropic API cannot be reached: about an hour in
 # all, after which the run stops
 _API_WAITS = (15, 30, 60, 120) + (300,) * 11
+# ... and when it answers that it is overloaded, out of order or that we ask too fast: no fault of the book either
+_API_DOWN = (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.InternalServerError)
 
 
 def _error_exhausted(state: State, nid: int) -> bool:
@@ -990,7 +992,7 @@ def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = en
         raise
     finally:
         state.unclaim(owner)
-        lock.unlink(missing_ok=True)
+        _drop(lock)   # not unlink: Windows refuses while another process reads the lock
 
 
 def download_for_run(state: State, cfg: Config, nid: int, download_fn: Callable = engine.download,
@@ -1583,7 +1585,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         site_ok(host_of(row["url"]))
         state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
         files_by_host[host_of(row["url"])] += 1
-        if not (state.get_novel(nid) or {}).get("run_id"):   # else add_to_inbox counted it for its run
+        # one put back into a run (no category) was counted for that run by add_to_inbox
+        if cat is not None and not (state.get_novel(nid) or {}).get("run_id"):
             state.add_to_quota(run_id, cat)
         sm.downloaded.append(row["title"])
 
@@ -1676,14 +1679,17 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         ctrl.set_on_way(nid, cat)
 
     def when_reachable(review: Callable[[], str], cat: str) -> str:
-        """`review`, tried again while the Anthropic API cannot be reached: that is no fault of the
-        book, and the next one would fail the same way. Downloads go on being filed meanwhile."""
+        """`review`, tried again while the Anthropic API cannot be reached, or is overloaded or limits
+        our requests: that is no fault of the book, and the next one would fail the same way. Downloads
+        go on being filed meanwhile."""
         for wait in _API_WAITS:
             try:
                 return review()
-            except anthropic.APIConnectionError as e:
-                event(f"no connection to the Anthropic API, trying again in {wait} s: {e}", logging.WARNING)
-                ctrl.set_activity("No connection to the Anthropic API; trying again at "
+            except _API_DOWN as e:
+                down = isinstance(e, anthropic.APIConnectionError)
+                what = "No connection to the Anthropic API" if down else "The Anthropic API is busy or out of order"
+                event(f"{what[0].lower()}{what[1:]}, trying again in {wait} s: {e}", logging.WARNING)
+                ctrl.set_activity(f"{what}; trying again at "
                                   f"{time.strftime('%H:%M:%S', time.localtime(time.time() + wait))}\u2026",
                                   category=cat)
                 for _ in range(wait * 4):
@@ -1692,7 +1698,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                     _pause(0.25)
         try:
             return review()
-        except anthropic.APIConnectionError as e:
+        except _API_DOWN as e:
             raise AIFatal(f"the Anthropic API could not be reached ({e})") from e
 
     def consider(c: Candidate, cat: str, nid: int | None = None):

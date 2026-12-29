@@ -275,11 +275,22 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
         novels = state.db.execute(
             "SELECT * FROM novels WHERE run_id = ? OR state = 'approved' OR (updated >= ? AND state IN "
             "('downloaded','inbox','rejected')) ORDER BY updated", (run["id"], run["started"]))
+    # Runs of one language can go side by side, and the lists above are picked by time: a book in the
+    # folder of another run that went meanwhile is that run's, unless this one took it up.
+    beside = {r[0] for r in state.db.execute(
+        "SELECT batch_id FROM runs WHERE id != ? AND batch_id IS NOT NULL AND batch_id IS NOT ? "
+        "AND started <= ? AND (finished IS NULL OR finished >= ?)",
+        (run["id"], run["batch_id"], run["finished"] or "9999", run["started"]))}
+    touched = set(live["touched_books"]) if live else set()
+
+    def of_another_run(n: dict) -> bool:
+        return n["batch_id"] in beside and n["run_id"] != run["id"] and n["id"] not in touched
+
     accepted, rejected = [], []
     seen_ids: set[int] = set()
     for r in novels:
         n = dict(r)
-        if library.book_language(state, n, cfgs) != lang:   # the one rule: batch first, then the site
+        if library.book_language(state, n, cfgs) != lang or of_another_run(n):   # the one rule: batch first, then the site
             continue
         item = _enrich_item(state, n, run, live)
         seen_ids.add(item["id"])
@@ -336,7 +347,7 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
             if r["id"] in seen_ids:
                 continue
             n = dict(r)
-            if library.book_language(state, n, cfgs) != lang:
+            if library.book_language(state, n, cfgs) != lang or of_another_run(n):
                 continue
             has_activity = (
                 state.is_pending(n["id"])

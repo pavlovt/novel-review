@@ -7,6 +7,7 @@ import time
 from types import SimpleNamespace
 
 import anthropic
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -283,14 +284,15 @@ def test_time_the_computer_slept_counts_toward_neither_limit(monkeypatch):
 class Unreachable(FakeReviewer):
     """The API cannot be reached for the first `failures` reviews."""
 
-    def __init__(self, failures):
+    def __init__(self, failures, error=None):
         super().__init__()
         self.failures = failures
+        self.error = error or anthropic.APIConnectionError(request=None)
 
     def review(self, *a, **kw):
         if self.failures:
             self.failures -= 1
-            raise anthropic.APIConnectionError(request=None)
+            raise self.error
         return super().review(*a, **kw)
 
 
@@ -308,6 +310,19 @@ def test_a_lost_connection_is_waited_out_and_the_same_book_is_reviewed(tmp_path,
     assert sum(waited) == 15 + 30 + 60
     assert rv.screened == [FANTASY[0]]   # what was done before the connection dropped is not redone
     assert sum("no connection" in text for _, text in ctrl.snapshot()["events"]) == 3
+
+
+@pytest.mark.parametrize("status, kind", [(429, anthropic.RateLimitError), (529, anthropic.InternalServerError)])
+def test_a_busy_api_is_waited_out_like_a_lost_connection(tmp_path, monkeypatch, status, kind):
+    waited = []
+    monkeypatch.setattr(runner, "_pause", waited.append)
+    w = World(tmp_path, [cand(FANTASY[0], "Fantasy")])
+    busy = kind("overloaded", response=httpx.Response(status, request=httpx.Request("POST", "https://x")), body=None)
+    ctrl = runner.RunControl()
+    s = w.run({"fantasy": 1}, Unreachable(2, busy), control=ctrl)
+    assert s.downloaded == [FANTASY[0]] and not s.errors and not error_rows(w)   # the book is not spent
+    assert sum(waited) == 15 + 30
+    assert sum("busy or out of order" in text for _, text in ctrl.snapshot()["events"]) == 2
 
 
 def test_a_connection_that_stays_lost_stops_the_run_and_spends_no_book(tmp_path, monkeypatch):

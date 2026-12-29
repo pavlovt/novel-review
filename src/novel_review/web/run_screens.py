@@ -412,7 +412,8 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             active_ids = [r[0] for r in st.db.execute(
                 "SELECT id FROM runs WHERE status IN ('running', 'paused') ORDER BY id DESC")]
             active_rows = [{**st.get_run(i), "quotas": st.quota_status(i)} for i in active_ids]
-            counts = Counter(n["state"] for n in st.all_novels())
+            # counted in the database: this runs for every update of the page, and the library grows
+            counts = dict(st.db.execute("SELECT state, COUNT(*) FROM novels GROUP BY state").fetchall())
             try:
                 by_language = language_configs(config_path or "config.yaml")
             except Exception:  # noqa: BLE001 - the quota names still tell the language

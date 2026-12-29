@@ -152,3 +152,27 @@ def test_the_dashboard_uses_the_batch_language_of_a_book(tmp_path):
     titles = [a["title"] for a in progress.snapshot(st, rid)["accepted"]]
     assert titles == ["Dragon of the North"]        # the English run does not list the Russian import
     st.close()
+
+
+def test_runs_side_by_side_do_not_list_each_others_books(tmp_path):
+    with State(tmp_path / "s.db") as st:
+        runs = {}
+        for name in ("A", "B"):
+            batch = st.add_batch("en", name, f"2026-12-29 {name}")
+            runs[name] = (st.start_run({"fantasy": 3}, batch), batch)
+        for name, (_, batch) in runs.items():
+            for state in ("rejected", "approved"):
+                nid = novel(st, f"{state} of {name}")
+                st.assign_batch(nid, batch)
+                st.set_state(nid, state, "x")
+        asked = novel(st, "put back into B")     # found by run A, and you asked run B for it
+        st.assign_batch(asked, runs["A"][1])
+        st.set_state(asked, "approved", "x")
+        st.put_in_run(asked, runs["B"][0])
+        earlier = novel(st, "approved long ago")   # of no run that is going: every run may download it
+        st.set_state(earlier, "approved", "x")
+        for name, (rid, _) in runs.items():
+            snap = progress.snapshot(st, rid)
+            titles = {b["title"] for b in [*snap["accepted"], *snap["rejected"]]}
+            assert titles == {f"rejected of {name}", f"approved of {name}", "approved long ago",
+                              *(["put back into B"] if name == "B" else [])}
