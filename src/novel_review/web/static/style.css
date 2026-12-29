@@ -93,7 +93,8 @@ summary.batch-summary:hover .batch-title { text-decoration: underline; }
 .run-sites-empty { color: var(--pico-muted-color); margin: 0; }
 /* Dashboard active run panel */
 .run-panel { border: 1px solid var(--pico-muted-border-color); border-radius: var(--pico-border-radius); padding: .9rem 1rem; margin: .75rem 0 1.25rem; }
-.run-controls { float: right; display: flex; gap: .5rem; align-items: center; margin-left: 1rem; }
+/* above the fold's title, which is positioned and as wide as the panel: else it takes their clicks */
+.run-controls { float: right; position: relative; z-index: 1; display: flex; gap: .5rem; align-items: center; margin-left: 1rem; }
 /* Foldable: the title line stays, with a short line about the run that shows only while it is folded */
 details.run-fold { margin-bottom: 0; }
 .run-fold > summary { position: relative; padding-left: 1.5rem; line-height: 1.5; min-height: 2rem; }
