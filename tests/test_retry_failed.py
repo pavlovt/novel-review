@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 from fastapi.testclient import TestClient
 
-from novel_review import engine, runner
+from novel_review import engine, redirect, runner
 from novel_review.config import Site, load_config
 from novel_review.dedup import normalize_url
 from novel_review.state import State
@@ -40,6 +40,18 @@ def test_failed_books_go_into_a_full_run_and_no_others(world):
     assert world.state.quota_status(rid) == {"fantasy": (3, 3)} and world.state.get_run(rid)["status"] == "finished"
     batch = world.state.get_run(rid)["batch_id"]
     assert all(world.state.get_novel(i)["batch_id"] == batch and not world.state.get_stage(i, "error") for i in ids)
+
+
+def test_a_book_tried_again_is_first_looked_for_on_another_site(world, monkeypatch):
+    here, gone = [failed(world.state, t) for t in FANTASY[1:3]]
+    world.cfg.sites["novelbin.com"] = Site(adapter="novelfull")
+    copy = cand(FANTASY[1], "Fantasy", host="novelbin.com")
+    monkeypatch.setattr(redirect, "find_copy", lambda cfg, row, **kw: copy if row["id"] == here else None)
+    rid, st = world.first.run_id, world.state
+    s = world.run({}, FakeReviewer(), resume_id=rid, retry=[here, gone])
+    assert sorted(s.downloaded) == sorted(FANTASY[1:3]) and st.quota_status(rid) == {"fantasy": (3, 3)}
+    assert st.get_novel(here)["site"] == "novelbin.com" and copy.url in world.downloads
+    assert st.get_novel(gone)["site"] == "novelfull.com"      # no other site has it: its own site again
 
 
 def test_a_book_that_is_not_accepted_gives_its_place_back(world, monkeypatch):

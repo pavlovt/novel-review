@@ -48,7 +48,9 @@ What is going on now, updated live while a run is `running` or `paused`.
   stops, and **Continue** takes it up again.
 - **A computer that sleeps** during a download: the time asleep does not count toward the download's time limit.
 - **Try the failed books again in this run** puts them back into the run they belong to, on top of its numbers, whether
-  the run is going or over: they are reviewed first, and the accepted ones are downloaded. The button shows only when
+  the run is going or over. Their site did not give them, so the run first looks for each on your other sites (the same
+  title and author, with at least 90% of the chapters) and tries it from there; a book that no other site has, and a
+  cycle, is tried on its own site again. They are reviewed first, and the accepted ones are downloaded. The button shows only when
   the run has such books, so books that fail again bring it back, until they have had their six tries.
 - **Replace the failed books with new ones**, next to it, gives up on those books and has the run look for one new book
   in place of each. The places the run still lacks are used first; its numbers go up only by what is left. A replaced

@@ -129,7 +129,8 @@
   <details class="run-list" data-fold="{{ r.id }}:failed" open>
   <summary><h3>Failed: {{ snap.failed|length }}</h3></summary>
   {% if item.retryable %}{{ failed_buttons(r.id) }}
-  <p><small class="muted">Trying again reviews them first, and downloads the accepted ones on top of the numbers above.
+  <p><small class="muted">Trying again looks for each of them on your other sites first, and takes its own site again
+  when no other has it. They are reviewed first, and the accepted ones are downloaded on top of the numbers above.
   Replacing gives up on them and looks for one new book in place of each.</small></p>{% endif %}
   <table class="run-books">
     <tr><th class="col-book">Book</th><th class="col-short">Failed at</th><th>Why</th><th class="col-short">Tried again</th></tr>

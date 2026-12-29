@@ -1903,6 +1903,22 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             ctrl.mark_download_finished(nid)
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def elsewhere(row: dict) -> dict:
+        """A failed book you asked for again: its site did not give it, so it is looked for on your
+        other sites first, once per run, and tried from there. The book as it is to be tried: from
+        its own site again when no other has it."""
+        nid = row["id"]
+        if row["cycle"] or nid in looked_for or not take(nid):   # a cycle is not one book that another site lists
+            return row
+        looked_for.add(nid)
+        ctrl.set_activity(f"Looking for \u201c{row['title']}\u201d on another site\u2026")
+        try:
+            ok, what = redirect.redirect(state, cfg, row, skip=set(health.dead) | set(health.paused), only=only)
+        except Exception as e:  # noqa: BLE001 - the look failed, the book is still tried
+            ok, what = False, f"\u201c{row['title']}\u201d: looking on the other sites failed: {plain(e)}"
+        event(what if ok else f"{what}; trying {row['site']} again")
+        return state.get_novel(nid) if ok else row
+
     def take_retries() -> None:
         """Put the failed books you asked for back in line, each with a place of its own."""
         taken = 0
@@ -1916,9 +1932,10 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             cat = next((k for k in cfg.categories if k in wants and k in matching_categories(c, cfg)), None)
             if cat is None:
                 continue
+            checkpoint()
             extras[nid] = cat
             state.raise_quota(run_id, cat)
-            try_later(cat, c, nid)
+            try_later(cat, Candidate.from_row(elsewhere(row)), nid)
             taken += 1
         if taken:
             event(f"trying {taken} failed book{'s' if taken > 1 else ''} again")
