@@ -80,7 +80,9 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
     sm = cfg.review.sample
     first, last = sm.get("first", 3), sm.get("last", 1)
     passed4, stored = state.get_stage(nid, "stage4"), state.samples(nid)
-    if passed4 and passed4["verdict"] == "pass" and len(stored) == first + last:
+    # a book with fewer chapters than the sample asks for has them all: what was asked for is noted
+    whole = bool(passed4 and stored) and passed4["data"].get("asked") == [first, last]
+    if passed4 and passed4["verdict"] == "pass" and (len(stored) == first + last or whole):
         # a retry after a stage 5 hold: the sample passed its checks already, so reuse it
         texts = [s["text"] for s in stored]
     else:
@@ -98,7 +100,7 @@ def review_novel(state: State, nid: int, category: str, cfg: Config, reviewer: R
         h = heuristics.check_chapters(texts, hcfg)
         if not h.passed:
             return _reject(state, nid, "stage4", h.reasons, {"metrics": h.metrics})
-        state.set_stage(nid, "stage4", "pass", data={"metrics": h.metrics})
+        state.set_stage(nid, "stage4", "pass", data={"metrics": h.metrics, "asked": [first, last]})
 
     if not ai:
         state.set_stage(nid, "stage5", "hold", NOT_REVIEWED)

@@ -19,7 +19,8 @@ import zipfile
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from xml.etree import ElementTree as ET
+
+from lxml import etree
 
 from . import engine, fb2
 from .config import Config
@@ -756,21 +757,21 @@ def replace_epub(state: State, cfg: Config, nid: int, new_path: str | Path, list
 # import -------------------------------------------------------------------
 def read_epub_meta(path: Path) -> tuple[str, str | None]:
     """(title, author) from the EPUB's OPF; raises LibraryError if unreadable."""
+    # the file may be one you were sent: no entities are expanded and nothing is fetched
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
     try:
         with zipfile.ZipFile(path) as z:
-            container = ET.fromstring(
-                _read_zip_member(z, "META-INF/container.xml", MAX_EPUB_XML_BYTES)
-            )
-            rootfile = next(e for e in container.iter() if e.tag.endswith("rootfile"))
-            opf = ET.fromstring(
-                _read_zip_member(z, rootfile.attrib["full-path"], MAX_EPUB_XML_BYTES)
-            )
-    except (zipfile.BadZipFile, KeyError, StopIteration, ET.ParseError, OSError) as e:
+            container = etree.fromstring(
+                _read_zip_member(z, "META-INF/container.xml", MAX_EPUB_XML_BYTES), parser=parser)
+            rootfile = next(e for e in container.iter() if isinstance(e.tag, str) and e.tag.endswith("rootfile"))
+            opf = etree.fromstring(
+                _read_zip_member(z, rootfile.attrib["full-path"], MAX_EPUB_XML_BYTES), parser=parser)
+    except (zipfile.BadZipFile, KeyError, StopIteration, etree.XMLSyntaxError, ValueError, OSError) as e:
         raise LibraryError(f"cannot read {path}: {e}") from e
 
     def first(tag: str) -> str | None:
         for e in opf.iter():
-            if e.tag.endswith("}" + tag) and e.text and e.text.strip():
+            if isinstance(e.tag, str) and e.tag.endswith("}" + tag) and e.text and e.text.strip():
                 return e.text.strip()
         return None
 

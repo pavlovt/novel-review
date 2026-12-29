@@ -244,7 +244,7 @@ def test_a_stage5_retry_reuses_the_stored_sample(tmp_path):
     assert c.calls[0]["messages"][0]["content"].count("<sample_chapter") == 2
 
 
-def test_a_short_stored_sample_is_fetched_again(tmp_path):
+def test_a_book_shorter_than_the_sample_is_not_fetched_again(tmp_path):
     s = State(tmp_path / "t.db")
     nid = novel(s)
     calls = []
@@ -256,4 +256,20 @@ def test_a_short_stored_sample_is_fetched_again(tmp_path):
     for answers in ([FIT, None], [review_result(8)]):
         c = FakeClient({HAIKU: answers})
         outs.append(pipeline.review_novel(s, nid, "fantasy", CFG2, Reviewer(c, CFG2), sample, H))
-    assert outs == ["candidate", "approved"] and len(calls) == 2
+    assert outs == ["candidate", "approved"] and len(calls) == 1      # it has all its chapters
+
+
+def test_a_sample_of_another_size_is_fetched_again(tmp_path):
+    s = State(tmp_path / "t.db")
+    nid = novel(s)
+    calls = []
+
+    def sample(url, first, last):
+        calls.append((first, last))
+        return None, [SimpleNamespace(text=good(0) + "\n\n" + good(1))]
+    bigger = copy.deepcopy(CFG2)
+    bigger.review.sample = {"first": 2, "last": 1}
+    pipeline.review_novel(s, nid, "fantasy", CFG2, Reviewer(FakeClient({HAIKU: [FIT, None]}), CFG2), sample, H)
+    pipeline.review_novel(s, nid, "fantasy", bigger, Reviewer(FakeClient({HAIKU: [review_result(8)]}), bigger),
+                          sample, H)
+    assert calls == [(1, 1), (2, 1)]
