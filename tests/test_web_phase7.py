@@ -105,6 +105,40 @@ def test_dashboard_events_resend_on_change_while_running(env, monkeypatch):
     assert "fantasy 0 / 2" in chunks[1] and "fantasy 1 / 2" in chunks[2] and "short" in chunks[3]
 
 
+def test_the_dashboard_is_built_again_only_when_something_changed(env, monkeypatch):
+    import asyncio
+
+    from novel_review import progress
+    from novel_review.web import run_screens
+
+    async def fake_sleep(secs):
+        pass
+
+    built = []
+    snapshot = progress.snapshot
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(run_screens.time, "time", lambda: 1e9)   # the minute does not turn in the test
+    monkeypatch.setattr(progress, "snapshot", lambda *a, **k: built.append(1) or snapshot(*a, **k))
+    with State(env.db) as st:
+        rid = st.start_run({"fantasy": 2})
+    route = next(r for r in env.client.app.routes if getattr(r, "path", "") == "/dashboard/events")
+
+    async def collect():
+        resp = await route.endpoint(poll_seconds=0.01)
+        chunks = []
+        async for chunk in resp.body_iterator:
+            chunks.append(chunk)
+            if len(chunks) == 5:        # three updates with nothing new, then the run ends
+                with State(env.db) as st:
+                    st.finish_run(rid, "short")
+        return chunks
+
+    chunks = asyncio.run(collect())
+    assert len(chunks) == 6 and len(built) == 1          # the ended run is not active: no snapshot of it
+    assert [("event: dashboard" in c) for c in chunks[1:]] == [True, False, False, False, True]
+    assert all("event: tick" in c for c in chunks[1:])
+
+
 def test_download_now(env):
     with State(env.db) as st:
         nid = st.add_novel(url="https://x.com/1", site="x.com", title="One")

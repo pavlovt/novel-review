@@ -205,4 +205,4 @@ def test_dashboard_events_clamps_poll_seconds_and_offloads_ctx(tmp_path, monkeyp
     chunks = asyncio.run(run())
     assert len(chunks) >= 2
     assert sleeps == [expected]
-    assert threaded and all(name == "dashboard_ctx" for name in threaded)
+    assert threaded and all(name == "build" for name in threaded)   # it builds the page: off the loop

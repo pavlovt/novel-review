@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -39,6 +40,48 @@ MIN_POLL_SECONDS = 1.0
 MAX_POLL_SECONDS = 60.0
 MOST_BOOKS = 9999   # per category, when you change a run
 CYCLE_UPLOAD = 5    # the files uploaded together for a cycle may be this many times the largest book
+
+
+class Watch:
+    """Whether anything the dashboard shows may have changed, found out cheaply: the page is built
+    again only then, not every two seconds for every open tab. SQLite counts the changes other
+    connections make to a database (PRAGMA data_version), so one connection kept open tells; the
+    live state of the runs going here has a counter of its own. The times on the page move by the
+    minute, and the config decides what is shown."""
+
+    def __init__(self, db_path, config_path) -> None:
+        self.paths = {"app": Path(db_path)}
+        self.config = Path(config_path or "config.yaml")
+        self.dbs: dict[str, sqlite3.Connection] = {}
+
+    def _version(self, name: str) -> int | None:
+        if name == "lncrawl" and name not in self.paths:   # it may come to be while a run goes
+            found = progress.lncrawl_db_path()
+            if found is None:
+                return None
+            self.paths[name] = found
+        try:
+            if name not in self.dbs:
+                self.dbs[name] = sqlite3.connect(f"file:{self.paths[name].as_posix()}?mode=ro", uri=True,
+                                                 timeout=3, check_same_thread=False)
+            return self.dbs[name].execute("PRAGMA data_version").fetchone()[0]
+        except sqlite3.Error:   # busy or gone: say "changed", so that the page is built as before
+            self.close(name)
+            return time.monotonic_ns()
+
+    def signature(self) -> tuple:
+        try:
+            config = self.config.stat().st_mtime_ns
+        except OSError:
+            config = None
+        return (self._version("app"), self._version("lncrawl"), tuple(sorted(runner.live_versions().items())),
+                config, int(time.time() // 60))
+
+    def close(self, name: str | None = None) -> None:
+        for key in [name] if name else list(self.dbs):
+            db = self.dbs.pop(key, None)
+            if db is not None:
+                db.close()
 
 
 # The fixed pipeline, in order (PLAN §3): (stage key in stage_results, label).
@@ -481,20 +524,36 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
             poll_seconds = 2.0
         poll_seconds = max(MIN_POLL_SECONDS, min(poll_seconds, MAX_POLL_SECONDS))
 
+        def build(watch: Watch, seen):
+            """(what was looked at, the page's live part and whether a run is going); None for the
+            page when nothing changed since `seen`. The signature is taken first: a change made
+            while the page is built shows in the next one."""
+            sig = watch.signature()
+            if sig == seen:
+                return sig, None
+            ctx = dashboard_ctx()
+            return sig, (templates.get_template("_dashboard_live.html").render(ctx), bool(ctx["active_runs"]))
+
         async def stream():
-            last = None
-            yield "retry: 5000\n\n"
-            while True:
-                ctx = await asyncio.to_thread(dashboard_ctx)
-                html = templates.get_template("_dashboard_live.html").render(ctx)
-                changed = "" if html == last else "event: dashboard\n" + "".join(
-                    f"data: {line}\n" for line in html.splitlines()) + "\n"
-                last = html
-                # the tick is sent also when nothing changed: it shows that the page is still live
-                yield changed + f"event: tick\ndata: {time.strftime('%H:%M:%S')}\n\n"
-                if not ctx["active_runs"]:
-                    return
-                await asyncio.sleep(poll_seconds)
+            last, seen, going = None, None, True
+            watch = Watch(db_path, config_path)
+            try:
+                yield "retry: 5000\n\n"
+                while True:
+                    seen, built = await asyncio.to_thread(build, watch, seen)
+                    changed = ""
+                    if built is not None:
+                        html, going = built
+                        if html != last:
+                            changed = "event: dashboard\n" + "".join(f"data: {line}\n" for line in html.splitlines()) + "\n"
+                        last = html
+                    # the tick is sent also when nothing changed: it shows that the page is still live
+                    yield changed + f"event: tick\ndata: {time.strftime('%H:%M:%S')}\n\n"
+                    if not going:
+                        return
+                    await asyncio.sleep(poll_seconds)
+            finally:
+                watch.close()
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache"})
 

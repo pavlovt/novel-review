@@ -331,6 +331,12 @@ def get_control(run_id: int) -> RunControl | None:
         return _ACTIVE_RUNS.get(run_id)
 
 
+def live_versions() -> dict[int, int]:
+    """{run: a number that goes up with every change of what the run shows}, for the runs going here."""
+    with _ACTIVE_LOCK:
+        return {rid: ctrl._version for rid, ctrl in _ACTIVE_RUNS.items()}
+
+
 def live_info(run_id: int) -> dict | None:
     ctrl = get_control(run_id)
     return ctrl.snapshot() if ctrl is not None else None
