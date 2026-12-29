@@ -33,7 +33,9 @@ What is going on now, updated live while a run is `running` or `paused`.
     badge, review details when available (AI score, model, review text, criteria, red flags, or stage reason /
     current reviewing stage), and unambiguous download status (`Downloaded (in inbox)`, `Downloading` with a
     chapter progress bar when available, `Queued (not started)`, `Waiting`, `Only if accepted`, `manual list`,
-    or `Not downloaded`);
+    or `Not downloaded`). Each list folds with a click on its title. **Rejected** has the newest first: a long one
+    shows its newest 50, and the ones before them in a fold of their own below. Runs that go side by side each list
+    the books they took up themselves;
   - **Sites with problems** (a site the run leaves alone, and why) and **What happened last**, the latest events.
 - **Change categories** opens a page where you change how many books an unfinished run looks for, add categories of its
   language from the same dropdown as on New run or take some out (×), or set a total that the categories without a number share. A run that is going takes the change up by itself; a stopped or paused one uses it when you

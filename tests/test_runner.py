@@ -587,3 +587,19 @@ def test_two_runs_at_once_share_no_book_and_take_turns_on_a_site(world):
     assert max(most) == 1
     assert not list(world.lock.parent.glob("*.run-*.lock"))
     assert not world.state.db.execute("SELECT * FROM claims").fetchall()
+
+
+def test_a_step_of_a_run_can_be_called_by_itself(world):
+    st = world.state
+    rid = st.start_run({"fantasy": 2}, st.add_batch("en", "One", "One"))
+    ctrl = runner.RunControl()
+    ctrl.owner = "test"
+    r = runner.Run(st, world.cfg, {"fantasy": 2}, FakeReviewer(), world.discover, world.sample, world.download,
+                   H, 1, 30, None, lambda *a, **k: [], st.get_run(rid)["batch_id"], rid, ctrl)
+    assert r.todo == ["fantasy"] and r.quota("fantasy") == (0, 2) and r.needs("fantasy")
+    nid = st.add_novel(url="https://novelfull.com/x", site="novelfull.com", title="X")
+    r.touched(nid)
+    assert st.get_novel(nid)["seen_run"] == rid and ctrl.snapshot()["touched_books"] == [nid]
+    st.add_to_quota(rid, "fantasy", 2)
+    assert not r.needs("fantasy")
+

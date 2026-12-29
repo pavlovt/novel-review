@@ -1179,518 +1179,543 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
         unregister_control(run_id, ctrl)
 
 
-def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg, pages, limit,
-              sites, search_fn, batch_id, run_id, ctrl: RunControl, resumed=False):
-    sm = RunSummary(run_id)
-    this_run: set[int] = set()
+class Run:
+    """One run at work. What was one long function is this object: the run's state is in its
+    attributes, and each step is a method, so that a step can be called and tested by itself.
+    `_run_body` makes one and calls `execute`. Everything here happens on the run's own thread; the
+    download workers only fetch files (see `start_download`)."""
 
-    def touched(nid: int) -> None:
+    def __init__(self, state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg, pages, limit,
+                 sites, search_fn, batch_id, run_id, ctrl: RunControl, resumed=False):
+        self.state = state
+        self.cfg = cfg
+        self.quotas = quotas
+        self.reviewer = reviewer
+        self.discover_fn = discover_fn
+        self.sample_fn = sample_fn
+        self.download_fn = download_fn
+        self.hcfg = hcfg
+        self.pages = pages
+        self.limit = limit
+        self.sites = sites
+        self.search_fn = search_fn
+        self.batch_id = batch_id
+        self.run_id = run_id
+        self.ctrl = ctrl
+        self.resumed = resumed
+        self.sm = RunSummary(self.run_id)
+        self.this_run: set[int] = set()
+
+        self.todo = [c for c in self.cfg.categories if c in self.quotas]   # categories to work through; a changed one comes back
+        self.aimed: dict[str, int] = dict(self.quotas)   # category -> its number as this run last took it up
+        self.passes: Counter = Counter()          # category -> how many times it was worked through
+        self.attempted: set[int] = set()          # books reviewed in this run: a further pass leaves them alone
+        self.ai = getattr(self.reviewer, "available", True)   # False without an API key: books are downloaded unreviewed
+        self.sm.no_ai = not self.ai
+        self.pending_seen: set[int] = set()       # books counted in sm.pending
+        self.spent: set[str] = set()              # categories that gave their missing books to the others
+        self.kept: set[int] = set()               # extras whose category you gave a new number, which includes them
+        self.only = {host_of(h) for h in self.sites} if self.sites else None
+        self.index = None
+        if self.cfg.search.enabled:
+            path = self.cfg.lncrawl_index or default_index_path()
+            try:
+                if not path:
+                    raise OSError("none found; set lncrawl_index in config.yaml")
+                self.index = SourceIndex.load(path)
+            except (OSError, ValueError) as e:
+                self.sm.errors.append(f"search: no lncrawl source index ({e}); mirrors are not filtered")
+
+        # Downloads run in worker threads, one worker per site: different sites download at the same
+        # time, one site never gets two at once, and the review of the next candidate goes on meanwhile.
+        # The workers only run lncrawl; every database change happens here, on the main thread.
+        self.executors: dict[str, ThreadPoolExecutor] = {}
+        self.inflight: dict[Future, tuple[int, str, dict, Path]] = {}   # future -> novel id, category, row, tmp dir
+        self.inflight_by_cat: Counter = Counter()
+        self.held: list[tuple[str, Candidate, int]] = []   # skipped for now: their site's download queue is full
+        self.aborted = threading.Event()
+        self.health = SiteHealth()
+        # a site that is switched off is as good as gone, also for the books stored from it earlier
+        self.switched_off = {host_of(h) for h in self.cfg.off_sites}
+        self.health.dead.update({h: "it is switched off in the configuration" for h in self.switched_off})
+        self.later: list[tuple[str, Candidate, int]] = []   # to try (again) at the end: failed books, sites left alone
+        self.retried: set[int] = set()                      # failed once in this run and put on `later`
+        self.extras: dict[int, str] = {}                     # failed books you asked for again -> category; above the quota
+        self.looked_for: set[int] = set()                   # books of dead sites that were looked for elsewhere
+        self.passed_over: dict[str, set[int]] = {}          # given-up site -> its books this run did not try
+        self.memos: dict[str, discovery.Memo] = {}   # per site: pages fetched so far and the pacing clock, for the whole run
+        self.ru_manual_mode = getattr(self.cfg, "language", "en") == "ru"
+        self.manual_by_cat: Counter = Counter()
+        self.manual_by_host: Counter = Counter()   # no free copy, per site, in this run ...
+        self.files_by_host: Counter = Counter()    # ... against the files the site did deliver
+
+        self.paid_hosts_set = {host_of(h) for h in PAID_HOSTS if self.is_paid_host(host_of(h))}
+
+        self.gave_up: set[int] = set()   # batch failed for good: not reviewed again before the next run
+
+        self.skipped = [0]
+        self.means = self.state.site_means()   # each site's own mean rating, for ordering candidates
+
+    def touched(self, nid: int) -> None:
         """The run took this book up: it is in the run's lists from now on."""
-        ctrl.mark_touched(nid)
-        state.seen_by_run(nid, run_id)
+        self.ctrl.mark_touched(nid)
+        self.state.seen_by_run(nid, self.run_id)
 
-    todo = [c for c in cfg.categories if c in quotas]   # categories to work through; a changed one comes back
-    aimed: dict[str, int] = dict(quotas)   # category -> its number as this run last took it up
-    passes: Counter = Counter()          # category -> how many times it was worked through
-    attempted: set[int] = set()          # books reviewed in this run: a further pass leaves them alone
-    ai = getattr(reviewer, "available", True)   # False without an API key: books are downloaded unreviewed
-    sm.no_ai = not ai
-    pending_seen: set[int] = set()       # books counted in sm.pending
-    spent: set[str] = set()              # categories that gave their missing books to the others
-    kept: set[int] = set()               # extras whose category you gave a new number, which includes them
-    only = {host_of(h) for h in sites} if sites else None
-    index = None
-    if cfg.search.enabled:
-        path = cfg.lncrawl_index or default_index_path()
-        try:
-            if not path:
-                raise OSError("none found; set lncrawl_index in config.yaml")
-            index = SourceIndex.load(path)
-        except (OSError, ValueError) as e:
-            sm.errors.append(f"search: no lncrawl source index ({e}); mirrors are not filtered")
-
-    # Downloads run in worker threads, one worker per site: different sites download at the same
-    # time, one site never gets two at once, and the review of the next candidate goes on meanwhile.
-    # The workers only run lncrawl; every database change happens here, on the main thread.
-    executors: dict[str, ThreadPoolExecutor] = {}
-    inflight: dict[Future, tuple[int, str, dict, Path]] = {}   # future -> novel id, category, row, tmp dir
-    inflight_by_cat: Counter = Counter()
-    held: list[tuple[str, Candidate, int]] = []   # skipped for now: their site's download queue is full
-    aborted = threading.Event()
-    health = SiteHealth()
-    # a site that is switched off is as good as gone, also for the books stored from it earlier
-    switched_off = {host_of(h) for h in cfg.off_sites}
-    health.dead.update({h: "it is switched off in the configuration" for h in switched_off})
-    later: list[tuple[str, Candidate, int]] = []   # to try (again) at the end: failed books, sites left alone
-    retried: set[int] = set()                      # failed once in this run and put on `later`
-    extras: dict[int, str] = {}                     # failed books you asked for again -> category; above the quota
-    looked_for: set[int] = set()                   # books of dead sites that were looked for elsewhere
-    passed_over: dict[str, set[int]] = {}          # given-up site -> its books this run did not try
-    memos: dict[str, discovery.Memo] = {}   # per site: pages fetched so far and the pacing clock, for the whole run
-    ru_manual_mode = getattr(cfg, "language", "en") == "ru"
-    manual_by_cat: Counter = Counter()
-    manual_by_host: Counter = Counter()   # no free copy, per site, in this run ...
-    files_by_host: Counter = Counter()    # ... against the files the site did deliver
-
-    def take(nid: int) -> bool:
+    def take(self, nid: int) -> bool:
         """Claim a book: runs that go side by side never work on the same one."""
-        return state.claim(nid, ctrl.owner, os.getpid(), _pid_alive)
+        return self.state.claim(nid, self.ctrl.owner, os.getpid(), _pid_alive)
 
-    def leave(nid: int) -> None:
-        state.unclaim(ctrl.owner, nid)
+    def leave(self, nid: int) -> None:
+        self.state.unclaim(self.ctrl.owner, nid)
 
-    def event(text: str, level: int = logging.INFO) -> None:
+    def event(self, text: str, level: int = logging.INFO) -> None:
         """Something that happened: shown on the dashboard and written to the log."""
-        ctrl.add_event(text)
-        log.log(level, "run #%s: %s", run_id, text)
+        self.ctrl.add_event(text)
+        log.log(level, "run #%s: %s", self.run_id, text)
 
-    def site_changed(decision: str) -> None:
-        ctrl.set_problems({**{h: f"left alone for now: {why}" for h, why in health.paused.items()},
-                           **{h: f"not used any more in this run: {why}" for h, why in health.dead.items() if h not in switched_off}})
+    def site_changed(self, decision: str) -> None:
+        self.ctrl.set_problems({**{h: f"left alone for now: {why}" for h, why in self.health.paused.items()},
+                           **{h: f"not used any more in this run: {why}" for h, why in self.health.dead.items() if h not in self.switched_off}})
         if decision:
-            event(decision, logging.WARNING)
+            self.event(decision, logging.WARNING)
 
-    def site_ok(host: str) -> None:
-        was_paused = host in health.paused
-        health.ok(host)
+    def site_ok(self, host: str) -> None:
+        was_paused = host in self.health.paused
+        self.health.ok(host)
         if was_paused:
-            site_changed(f"{host} works again")
+            self.site_changed(f"{host} works again")
 
-    def sample(url: str, **kw):
+    def sample(self, url: str, **kw):
         """The sampler, noting whether the site answers."""
         host = host_of(url)
         try:
-            out = sample_fn(url, **kw)
+            out = self.sample_fn(url, **kw)
         except russian_sources.PermanentSampleError:
             raise
         except Exception as e:
-            site_changed(health.failed(host, e))
+            self.site_changed(self.health.failed(host, e))
             raise
-        site_ok(host)
+        self.site_ok(host)
         return out
 
-    def cycle_sampler(parts: list[dict]):
+    def cycle_sampler(self, parts: list[dict]):
         """A cycle is judged by the chapters of its first book; when those can never be read (it is
         paid through and through), by the next one's."""
         def run(_url: str, **kw):
             for i, p in enumerate(parts[:3]):
                 try:
-                    return sample(p["source_url"], **kw)
+                    return self.sample(p["source_url"], **kw)
                 except russian_sources.PermanentSampleError:
                     if i == len(parts[:3]) - 1:
                         raise
         return run
 
-    def try_later(cat: str, c: Candidate, nid: int) -> None:
-        if not any(x[2] == nid for x in later):
-            later.append((cat, c, nid))
+    def try_later(self, cat: str, c: Candidate, nid: int) -> None:
+        if not any(x[2] == nid for x in self.later):
+            self.later.append((cat, c, nid))
 
-    def failed_once(cat: str, c: Candidate, nid: int) -> None:
+    def failed_once(self, cat: str, c: Candidate, nid: int) -> None:
         """A book that failed gets one more try at the end of the run."""
-        if nid not in retried and not _error_exhausted(state, nid):
-            retried.add(nid)
-            try_later(cat, c, nid)
+        if nid not in self.retried and not _error_exhausted(self.state, nid):
+            self.retried.add(nid)
+            self.try_later(cat, c, nid)
 
-    def site_ready(cat: str, c: Candidate, nid: int) -> bool:
+    def site_ready(self, cat: str, c: Candidate, nid: int) -> bool:
         """False when the book's site is left alone: the book then waits, or is left to a later run."""
         host = host_of(c.url)
-        if host in health.dead:
-            if not redirected(cat, nid):
-                passed_over.setdefault(host, set()).add(nid)
+        if host in self.health.dead:
+            if not self.redirected(cat, nid):
+                self.passed_over.setdefault(host, set()).add(nid)
             return False
-        if health.wait_left(host) > 0:
-            try_later(cat, c, nid)
+        if self.health.wait_left(host) > 0:
+            self.try_later(cat, c, nid)
             return False
         return True
 
-    def redirected(cat: str, nid: int) -> bool:
+    def redirected(self, cat: str, nid: int) -> bool:
         """An accepted book of a site that is gone: look for it on the other sites, once per run, and
         put it back in line from there."""
-        row = state.get_novel(nid)
-        if row is None or row["state"] != "approved" or nid in looked_for or ru_manual_mode or not take(nid):
+        row = self.state.get_novel(nid)
+        if row is None or row["state"] != "approved" or nid in self.looked_for or self.ru_manual_mode or not self.take(nid):
             return False
-        looked_for.add(nid)
-        ctrl.set_activity(f"Looking for \u201c{row['title']}\u201d on another site\u2026", category=cat)
-        ok, what = redirect.redirect(state, cfg, row, skip=set(health.dead) | set(health.paused), only=only)
-        event(what)
+        self.looked_for.add(nid)
+        self.ctrl.set_activity(f"Looking for \u201c{row['title']}\u201d on another site\u2026", category=cat)
+        ok, what = redirect.redirect(self.state, self.cfg, row, skip=set(self.health.dead) | set(self.health.paused), only=self.only)
+        self.event(what)
         if ok:
-            later[:] = [x for x in later if x[2] != nid]
-            try_later(cat, Candidate.from_row(state.get_novel(nid)), nid)
+            self.later[:] = [x for x in self.later if x[2] != nid]
+            self.try_later(cat, Candidate.from_row(self.state.get_novel(nid)), nid)
         return ok
 
-    def quota(cat: str) -> tuple[int, int]:
+    def quota(self, cat: str) -> tuple[int, int]:
         """(got, wanted) as it is now; (0, 0) for a category taken out of the run."""
-        return state.quota_status(run_id).get(cat, (0, 0))
+        return self.state.quota_status(self.run_id).get(cat, (0, 0))
 
-    def take_edits() -> None:
+    def take_edits(self) -> None:
         """You changed numbers: work through those categories (again), if they lack books."""
-        for cat in ctrl.take_edits():
-            got, wanted = quota(cat)
-            for nid in [n for n, c in extras.items() if c == cat]:
+        for cat in self.ctrl.take_edits():
+            got, wanted = self.quota(cat)
+            for nid in [n for n, c in self.extras.items() if c == cat]:
                 if wanted:
-                    kept.add(nid)
+                    self.kept.add(nid)
                 else:
-                    del extras[nid]
-            if not wanted and cat in todo:
-                todo.remove(cat)
+                    del self.extras[nid]
+            if not wanted and cat in self.todo:
+                self.todo.remove(cat)
             # one still in line, or only lowered, needs no further pass
-            if wanted > max(got, aimed.get(cat, 0)) and cat not in todo and cat in cfg.categories:
-                todo.append(cat)
-            if wanted > aimed.get(cat, 0):
-                spent.discard(cat)
-            aimed[cat] = wanted
+            if wanted > max(got, self.aimed.get(cat, 0)) and cat not in self.todo and cat in self.cfg.categories:
+                self.todo.append(cat)
+            if wanted > self.aimed.get(cat, 0):
+                self.spent.discard(cat)
+            self.aimed[cat] = wanted
 
-    def pass_on_shares() -> bool:
+    def pass_on_shares(self) -> bool:
         """What a category without a number of its own could not find, the others of its kind look
         for, so that the total is reached. True when one of them has more to do."""
-        shared, status = state.shared_categories(run_id) & set(cfg.categories), state.quota_status(run_id)
-        lacks = {c: status[c][1] - status[c][0] - sm.pending.get(c, 0) for c in shared}
+        shared, status = self.state.shared_categories(self.run_id) & set(self.cfg.categories), self.state.quota_status(self.run_id)
+        lacks = {c: status[c][1] - status[c][0] - self.sm.pending.get(c, 0) for c in shared}
         lacks = {c: n for c, n in lacks.items() if n > 0}
-        takers = {c: status[c][1] for c in cfg.categories if c in shared and c not in lacks and c not in spent}
+        takers = {c: status[c][1] for c in self.cfg.categories if c in shared and c not in lacks and c not in self.spent}
         if not lacks or not takers:
             return False
-        spent.update(lacks)
+        self.spent.update(lacks)
         gets = {c: n - takers[c] for c, n in spread(sum(lacks.values()), takers).items() if n > takers[c]}
-        state.move_shares(run_id, {**{c: -n for c, n in lacks.items()}, **gets})
+        self.state.move_shares(self.run_id, {**{c: -n for c, n in lacks.items()}, **gets})
         for cat, n in gets.items():
-            aimed[cat] = takers[cat] + n
-            todo.append(cat)
-        event(f"no more books found for {', '.join(lacks)}: "
+            self.aimed[cat] = takers[cat] + n
+            self.todo.append(cat)
+        self.event(f"no more books found for {', '.join(lacks)}: "
               + ", ".join(f"{n} more {c}" for c, n in gets.items()) + " instead")
         return True
 
-    def add_pending(cat: str, nid: int) -> None:
-        if nid not in pending_seen:   # it may fit several categories, or come up in a further pass
-            pending_seen.add(nid)
-            sm.pending[cat] = sm.pending.get(cat, 0) + 1
+    def add_pending(self, cat: str, nid: int) -> None:
+        if nid not in self.pending_seen:   # it may fit several categories, or come up in a further pass
+            self.pending_seen.add(nid)
+            self.sm.pending[cat] = self.sm.pending.get(cat, 0) + 1
 
-    def checkpoint() -> None:
-        ctrl.checkpoint(state, run_id, on_pause_wait=lambda: harvest(wait=False))
+    def checkpoint(self) -> None:
+        self.ctrl.checkpoint(self.state, self.run_id, on_pause_wait=lambda: self.harvest(wait=False))
 
-    def is_paid_host(host: str) -> bool:
-        if not ru_manual_mode or host not in PAID_HOSTS:
+    def is_paid_host(self, host: str) -> bool:
+        if not self.ru_manual_mode or host not in PAID_HOSTS:
             return False
-        site = cfg.sites.get(host)
+        site = self.cfg.sites.get(host)
         return not (site and site.free_only)
 
-    paid_hosts_set = {host_of(h) for h in PAID_HOSTS if is_paid_host(host_of(h))}
-
-    def manual_slots_full(cat: str, nid: int | None = None) -> bool:
+    def manual_slots_full(self, cat: str, nid: int | None = None) -> bool:
         """Manual books of `cat`, with the paid ones still on their way, fill its cap. A held book
         counts only those held before it, never itself."""
-        harvest()
-        _, wanted = quota(cat)
-        inflight_paid = sum(1 for v in inflight.values()
-                            if v[1] == cat and may_go_manual(host_of(v[2]["url"]), cat))
-        ids = [h[2] for h in held]
-        ahead = held[:ids.index(nid)] if nid in ids else held
+        self.harvest()
+        _, wanted = self.quota(cat)
+        inflight_paid = sum(1 for v in self.inflight.values()
+                            if v[1] == cat and self.may_go_manual(host_of(v[2]["url"]), cat))
+        ids = [h[2] for h in self.held]
+        ahead = self.held[:ids.index(nid)] if nid in ids else self.held
         waiting_paid = sum(1 for hcat, _, hid in ahead
                            if hcat == cat
-                           and (r := state.get_novel(hid)) is not None
+                           and (r := self.state.get_novel(hid)) is not None
                            and r["state"] == "approved"
-                           and is_paid_host(host_of(r["url"])))
-        return manual_by_cat[cat] + inflight_paid + waiting_paid >= wanted
+                           and self.is_paid_host(host_of(r["url"])))
+        return self.manual_by_cat[cat] + inflight_paid + waiting_paid >= wanted
 
-    def cap_reached(cat: str) -> bool:
+    def cap_reached(self, cat: str) -> bool:
         """The manual list really has its share of `cat`, whatever is still downloading."""
-        return manual_by_cat[cat] >= quota(cat)[1]
+        return self.manual_by_cat[cat] >= self.quota(cat)[1]
 
-    def may_go_manual(host: str, cat: str) -> bool:
+    def may_go_manual(self, host: str, cat: str) -> bool:
         """Sites the manual cap of `cat` holds back: the paid ones, and a free one that had no copy
         more often than it gave a file, a quota's worth of times (running downloads included)."""
-        if is_paid_host(host):
+        if self.is_paid_host(host):
             return True
-        missed = manual_by_host[host]
-        if missed <= files_by_host[host]:
+        missed = self.manual_by_host[host]
+        if missed <= self.files_by_host[host]:
             return False
-        running = sum(1 for v in inflight.values() if host_of(v[2]["url"]) == host)
-        return missed + running >= quota(cat)[1]
+        running = sum(1 for v in self.inflight.values() if host_of(v[2]["url"]) == host)
+        return missed + running >= self.quota(cat)[1]
 
-    def manual_room(cat: str, url: str, nid: int | None = None) -> bool:
+    def manual_room(self, cat: str, url: str, nid: int | None = None) -> bool:
         """False when the book at `url` must be passed over because `cat`'s manual cap is full. A
         cap that is full only on paper (a paid download may still arrive as a file) is waited out,
         so that no candidate is dropped for good on a guess."""
-        if not ru_manual_mode:
+        if not self.ru_manual_mode:
             return True
-        harvest()
-        if not may_go_manual(host_of(url), cat):
+        self.harvest()
+        if not self.may_go_manual(host_of(url), cat):
             return True
-        while manual_slots_full(cat, nid):
-            running = [f for f, v in inflight.items()
-                       if v[1] == cat and may_go_manual(host_of(v[2]["url"]), cat)]
-            if cap_reached(cat) or not running:
+        while self.manual_slots_full(cat, nid):
+            running = [f for f, v in self.inflight.items()
+                       if v[1] == cat and self.may_go_manual(host_of(v[2]["url"]), cat)]
+            if self.cap_reached(cat) or not running:
                 return False
-            checkpoint()
+            self.checkpoint()
             wait_futures(running, timeout=0.25, return_when=FIRST_COMPLETED)
         return True
 
-    def site_full(row: dict) -> bool:
+    def site_full(self, row: dict) -> bool:
         """Too many chapters already wait on this book's site. A book is always allowed on an idle
         site, and the limit is in chapters because the waiting time is chapters / the site's speed."""
-        cap = cfg.download.max_queued_chapters_per_site
+        cap = self.cfg.download.max_queued_chapters_per_site
         host = host_of(row["url"])
         queued = sum(v[2].get("chapters") or UNKNOWN_CHAPTERS
-                     for v in inflight.values() if host_of(v[2]["url"]) == host)
+                     for v in self.inflight.values() if host_of(v[2]["url"]) == host)
         return bool(cap) and queued > 0 and queued + (row.get("chapters") or UNKNOWN_CHAPTERS) > cap
 
-    def hold(row: dict, cat: str, c: Candidate | None = None) -> None:
-        if not any(h[2] == row["id"] for h in held):
-            held.append((cat, c or Candidate.from_row(row), row["id"]))
+    def hold(self, row: dict, cat: str, c: Candidate | None = None) -> None:
+        if not any(h[2] == row["id"] for h in self.held):
+            self.held.append((cat, c or Candidate.from_row(row), row["id"]))
 
-    def wait_one() -> None:
+    def wait_one(self) -> None:
         """Block until one running download is done, and file it."""
-        ctrl.set_activity(f"Waiting for active downloads ({len(inflight)} in flight)\u2026")
-        while inflight:
-            checkpoint()
-            done, _ = wait_futures(list(inflight), timeout=0.25, return_when=FIRST_COMPLETED)
-            harvest()
+        self.ctrl.set_activity(f"Waiting for active downloads ({len(self.inflight)} in flight)\u2026")
+        while self.inflight:
+            self.checkpoint()
+            done, _ = wait_futures(list(self.inflight), timeout=0.25, return_when=FIRST_COMPLETED)
+            self.harvest()
             if done:
                 return
-        harvest()
+        self.harvest()
 
-    def needs(cat):
+    def needs(self, cat):
         # books waiting for their Opus answer, or still downloading, count as expected, or a big
         # job would review (and pay for) far more candidates than it needs
-        harvest()
-        got, wanted = quota(cat)
-        return got + sm.pending.get(cat, 0) + inflight_by_cat[cat] < wanted
+        self.harvest()
+        got, wanted = self.quota(cat)
+        return got + self.sm.pending.get(cat, 0) + self.inflight_by_cat[cat] < wanted
 
-    def wants_more(cat):
+    def wants_more(self, cat):
         """Whether to review one more candidate for `cat`. Books that are already approved and only
         held back because their site is busy count as on their way: they will be downloaded, so
         no new book is reviewed (and paid for) in their place."""
-        if not needs(cat):
+        if not self.needs(cat):
             return False
-        got, wanted = quota(cat)
-        waiting = sum(1 for hcat, _, hid in held
-                      if hcat == cat and (state.get_novel(hid) or {}).get("state") == "approved")
-        return got + sm.pending.get(cat, 0) + inflight_by_cat[cat] + waiting < wanted
+        got, wanted = self.quota(cat)
+        waiting = sum(1 for hcat, _, hid in self.held
+                      if hcat == cat and (self.state.get_novel(hid) or {}).get("state") == "approved")
+        return got + self.sm.pending.get(cat, 0) + self.inflight_by_cat[cat] + waiting < wanted
 
-    gave_up: set[int] = set()   # batch failed for good: not reviewed again before the next run
-
-    def mine(nid: int) -> bool:
+    def mine(self, nid: int) -> bool:
         """A novel of this run's language (batches of the other language are left to its run)."""
-        row = state.get_novel(nid)
-        return row is not None and library.book_language(state, row, [cfg]) == getattr(cfg, "language", "en")
+        row = self.state.get_novel(nid)
+        return row is not None and library.book_language(self.state, row, [self.cfg]) == getattr(self.cfg, "language", "en")
 
-    def ours(row: dict) -> bool:
+    def ours(self, row: dict) -> bool:
         """A stored book this run may take up: of its language, and of its sites when the run is
         limited to some. (Held books and the approved ones `consider` meets come from these lists or
         from this run's own discovery, so this is the one place stored books are filtered.)"""
-        return (library.book_language(state, row, [cfg]) == getattr(cfg, "language", "en")
-                and (only is None or host_of(row["url"]) in only))
+        return (library.book_language(self.state, row, [self.cfg]) == getattr(self.cfg, "language", "en")
+                and (self.only is None or host_of(row["url"]) in self.only))
 
-    def collect_batches():
+    def collect_batches(self):
         """Apply the Opus answers of finished batches (the previous runs' borderline novels)."""
-        if not ai:
+        if not self.ai:
             return
-        in_flight = state.batches_in_flight()
+        in_flight = self.state.batches_in_flight()
         if in_flight:
-            ctrl.set_activity("Checking finished second-opinion batches\u2026")
+            self.ctrl.set_activity("Checking finished second-opinion batches\u2026")
         for bid in in_flight:
-            checkpoint()
-            if not all(mine(n) for n in state.pending_in_batch(bid)):
+            self.checkpoint()
+            if not all(self.mine(n) for n in self.state.pending_in_batch(bid)):
                 continue                       # another language's batch: its own run applies it
-            if not all(take(n) for n in state.pending_in_batch(bid)):
+            if not all(self.take(n) for n in self.state.pending_in_batch(bid)):
                 continue                       # another run that is going applies it
             try:
-                answers = reviewer.collect_batch(bid)
+                answers = self.reviewer.collect_batch(bid)
             except (AIFatal, RunStopped):
                 raise
             except Exception as e:  # noqa: BLE001 - try again at the next run
-                sm.errors.append(f"batch {bid}: {e}")
+                self.sm.errors.append(f"batch {bid}: {e}")
                 answers = None
             if answers is None:                # still running, or it could not be asked
-                for n in state.pending_in_batch(bid):
-                    leave(n)                   # whichever run asks next applies it
+                for n in self.state.pending_in_batch(bid):
+                    self.leave(n)                   # whichever run asks next applies it
                 continue
-            waiting = state.pending_in_batch(bid)
+            waiting = self.state.pending_in_batch(bid)
             for nid in waiting:
-                touched(nid)
-                if apply_batch_answer(state, nid, answers.get(nid, "missing from the batch results")) == "dropped":
-                    gave_up.add(nid)
+                self.touched(nid)
+                if apply_batch_answer(self.state, nid, answers.get(nid, "missing from the batch results")) == "dropped":
+                    self.gave_up.add(nid)
 
-    def submit_batches():
+    def submit_batches(self):
         """Send the borderline novels queued in this run (and earlier failures) to Opus."""
-        if not ai:
+        if not self.ai:
             return
-        waiting = [(n, p) for n, p in state.pending_unsubmitted().items() if mine(n) and take(n)]
+        waiting = [(n, p) for n, p in self.state.pending_unsubmitted().items() if self.mine(n) and self.take(n)]
         if waiting:
-            ctrl.set_activity(f"Submitting {len(waiting)} borderline book(s) for batch review\u2026")
+            self.ctrl.set_activity(f"Submitting {len(waiting)} borderline book(s) for batch review\u2026")
         for i in range(0, len(waiting), BATCH_SIZE):
-            checkpoint()
+            self.checkpoint()
             chunk = dict(waiting[i:i + BATCH_SIZE])
             try:
-                bid = reviewer.submit_batch(chunk)
+                bid = self.reviewer.submit_batch(chunk)
             except (AIFatal, RunStopped):
                 raise
             except Exception as e:  # noqa: BLE001 - they stay queued for the next run
-                sm.errors.append(f"batch submit: {e}")
+                self.sm.errors.append(f"batch submit: {e}")
                 return
-            state.set_batch(list(chunk), bid)
+            self.state.set_batch(list(chunk), bid)
 
-    def err(nid, stage, e, *, permanent: bool = False):
+    def err(self, nid, stage, e, *, permanent: bool = False):
         msg = f"#{nid} {stage}: {e}"
-        sm.errors.append(msg)
-        prev = state.get_stage(nid, "error")
+        self.sm.errors.append(msg)
+        prev = self.state.get_stage(nid, "error")
         prev_attempts = (prev["data"].get("attempts", 1) if prev else 0)
         attempts = MAX_ERROR_ATTEMPTS if permanent else prev_attempts + 1
         data = {"attempts": attempts, "stage": stage, **({"permanent": True} if permanent else {})}
-        state.set_stage(nid, "error", "hold", msg, data)
-        title = (state.get_novel(nid) or {}).get("title", f"#{nid}")
-        event(f"\u201c{title}\u201d: the {stage} failed: {plain(e)}", logging.WARNING)
-        log.warning("run #%s: #%s %s, attempt %s, in full: %s", run_id, nid, stage, attempts, e,
+        self.state.set_stage(nid, "error", "hold", msg, data)
+        title = (self.state.get_novel(nid) or {}).get("title", f"#{nid}")
+        self.event(f"\u201c{title}\u201d: the {stage} failed: {plain(e)}", logging.WARNING)
+        log.warning("run #%s: #%s %s, attempt %s, in full: %s", self.run_id, nid, stage, attempts, e,
                     exc_info=None if isinstance(e, engine.EngineError) else e)
 
-    def finish_download(fut: Future) -> None:
+    def finish_download(self, fut: Future) -> None:
         """A worker is done: file the book in the inbox (or record why not). Main thread only."""
-        nid = inflight[fut][0]
+        nid = self.inflight[fut][0]
         try:
-            file_download(fut)
+            self.file_download(fut)
         finally:
-            ctrl.set_on_way(nid, None)   # only now: until it is counted, it is on its way
+            self.ctrl.set_on_way(nid, None)   # only now: until it is counted, it is on its way
 
-    def file_download(fut: Future) -> None:
-        nid, cat, row, tmp = inflight.pop(fut)
-        inflight_by_cat[cat] -= 1
-        ctrl.mark_download_finished(nid)
+    def file_download(self, fut: Future) -> None:
+        nid, cat, row, tmp = self.inflight.pop(fut)
+        self.inflight_by_cat[cat] -= 1
+        self.ctrl.mark_download_finished(nid)
         try:
             try:
                 path = fut.result()
-                library.add_to_inbox(state, cfg, nid, path)
+                library.add_to_inbox(self.state, self.cfg, nid, path)
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
         except RunStopped:
             return
         except samlib.NoFreeCopy as e:
-            state.set_stage(nid, "manual", "hold", str(e))
+            self.state.set_stage(nid, "manual", "hold", str(e))
             if cat is None:
                 pass   # it counts for its own run once you have added the file
-            elif ru_manual_mode:
+            elif self.ru_manual_mode:
                 # Russian runs match manual books with automatically downloaded books: a manual
                 # book counts toward this category's manual cap, not toward the download quota.
-                manual_by_cat[cat] += 1
-                manual_by_host[host_of(row["url"])] += 1
+                self.manual_by_cat[cat] += 1
+                self.manual_by_host[host_of(row["url"])] += 1
             else:
-                state.add_to_quota(run_id, cat)
-            sm.manual.append(row["title"])
-            event(f"\u201c{row['title']}\u201d: no free copy found, it is on the manual list")
+                self.state.add_to_quota(self.run_id, cat)
+            self.sm.manual.append(row["title"])
+            self.event(f"\u201c{row['title']}\u201d: no free copy found, it is on the manual list")
             return
         except (zipfile.BadZipFile, library.LibraryError) as e:
-            err(nid, "download", e, permanent=True)
+            self.err(nid, "download", e, permanent=True)
             return
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-            err(nid, "download", e)
+            self.err(nid, "download", e)
             host = host_of(row["url"])
             # a Russian book's file comes from other sites than its own
             if host not in russian_sources.RU_HOSTS and not is_book_problem(e):
-                site_changed(health.failed(host, e))
+                self.site_changed(self.health.failed(host, e))
             if cat is not None:
-                failed_once(cat, Candidate.from_row(row), nid)
+                self.failed_once(cat, Candidate.from_row(row), nid)
             return
         if row["cycle"]:
-            lacks = len(cycle_store.missing(state.cycle_parts(nid)))
-            event(f"\u201c{row['title']}\u201d: {len(path.files)} books of the cycle downloaded"
+            lacks = len(cycle_store.missing(self.state.cycle_parts(nid)))
+            self.event(f"\u201c{row['title']}\u201d: {len(path.files)} books of the cycle downloaded"
                   + (f", {lacks} not found: they are on the manual list" if lacks else ""))
         else:
-            event(f"\u201c{row['title']}\u201d downloaded")
-        site_ok(host_of(row["url"]))
-        state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
-        files_by_host[host_of(row["url"])] += 1
+            self.event(f"\u201c{row['title']}\u201d downloaded")
+        self.site_ok(host_of(row["url"]))
+        self.state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
+        self.files_by_host[host_of(row["url"])] += 1
         # one put back into a run (no category) was counted for that run by add_to_inbox
-        if cat is not None and not (state.get_novel(nid) or {}).get("run_id"):
-            state.add_to_quota(run_id, cat)
-        sm.downloaded.append(row["title"])
+        if cat is not None and not (self.state.get_novel(nid) or {}).get("run_id"):
+            self.state.add_to_quota(self.run_id, cat)
+        self.sm.downloaded.append(row["title"])
 
-    def harvest(wait: bool = False, until_edit: bool = False) -> None:
+    def harvest(self, wait: bool = False, until_edit: bool = False) -> None:
         """File every finished download; with `wait`, first wait for all that are still running
         (with `until_edit`, only until you change the run's numbers).
         Books put back into a run are queued here first."""
         while True:
-            take_downloads()
-            running = list(inflight)
+            self.take_downloads()
+            running = list(self.inflight)
             if wait and running and not any(f.done() for f in running):
-                ctrl.set_activity(f"Waiting for remaining downloads ({len(running)} in flight)\u2026")
+                self.ctrl.set_activity(f"Waiting for remaining downloads ({len(running)} in flight)\u2026")
                 while running and not any(f.done() for f in running):
-                    if until_edit and ctrl.edited():
+                    if until_edit and self.ctrl.edited():
                         return
-                    checkpoint()
+                    self.checkpoint()
                     wait_futures(running, timeout=0.25, return_when=FIRST_COMPLETED)
-                    running = list(inflight)
+                    running = list(self.inflight)
             finished = [f for f in running if f.done()]
             for fut in finished:
-                finish_download(fut)
-            if not wait or not inflight or (until_edit and ctrl.edited()):
+                self.finish_download(fut)
+            if not wait or not self.inflight or (until_edit and self.ctrl.edited()):
                 return
 
-    def fetch(nid, cat):
+    def fetch(self, nid, cat):
         """Stage 6 for an approved novel: re-check duplicates, then start its download."""
-        if any(v[0] == nid for v in inflight.values()):
+        if any(v[0] == nid for v in self.inflight.values()):
             return   # already downloading
-        if state.get_stage(nid, "manual") or _error_exhausted(state, nid):
+        if self.state.get_stage(nid, "manual") or _error_exhausted(self.state, nid):
             return   # manual list, or permanent/exhausted error: not retried automatically
-        if not take(nid):
+        if not self.take(nid):
             return
-        touched(nid)
-        state.assign_batch(nid, batch_id)   # a book found by an earlier run keeps that run's batch
-        row = state.get_novel(nid)
+        self.touched(nid)
+        self.state.assign_batch(nid, self.batch_id)   # a book found by an earlier run keeps that run's batch
+        row = self.state.get_novel(nid)
         cand = Candidate.from_row(row)
         # a copy of this novel from another site may still be downloading: it counts as taken
         with _ACTIVE_LOCK:
-            beside = [c for c in _ACTIVE_RUNS.values() if c is not ctrl]
-        coming = {v[0] for v in inflight.values()}
+            beside = [c for c in _ACTIVE_RUNS.values() if c is not self.ctrl]
+        coming = {v[0] for v in self.inflight.values()}
         for seen in (c.snapshot() for c in beside):   # what the other runs are downloading is taken too
             coming |= seen["queued_downloads"] | seen["active_downloads"]
         taken, owner = cycle_store.known_copies(
-            state, row, state.novels_in_states(_TAKEN)
-            + [r for r in map(state.get_novel, coming - {nid}) if r is not None])
-        v = check_duplicate(cand, taken, cfg.dedup, state.decided_pairs())
+            self.state, row, self.state.novels_in_states(_TAKEN)
+            + [r for r in map(self.state.get_novel, coming - {nid}) if r is not None])
+        v = check_duplicate(cand, taken, self.cfg.dedup, self.state.decided_pairs())
         if v.kind != "new":
             other = owner[normalize_url(v.match.url)]
             if v.kind == "duplicate":
-                state.set_stage(nid, "dedup", "reject", v.reason)
-                state.set_state(nid, "rejected", f"duplicate of #{other['id']}: {v.reason}")
-                sm.duplicates += 1
+                self.state.set_stage(nid, "dedup", "reject", v.reason)
+                self.state.set_state(nid, "rejected", f"duplicate of #{other['id']}: {v.reason}")
+                self.sm.duplicates += 1
             else:
-                state.link_duplicates(nid, other["id"], "possible", v.score)
-                state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}")
-                sm.held += 1
+                self.state.link_duplicates(nid, other["id"], "possible", v.score)
+                self.state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}")
+                self.sm.held += 1
             return
-        start_download(nid, cat, row)
+        self.start_download(nid, cat, row)
 
-    def take_downloads() -> None:
+    def take_downloads(self) -> None:
         """Queue the books put back into a run: no review and no duplicate check, you asked for them."""
-        if ctrl.is_stopped():
+        if self.ctrl.is_stopped():
             return
-        for nid in ctrl.take_downloads():
-            row = state.get_novel(nid)
+        for nid in self.ctrl.take_downloads():
+            row = self.state.get_novel(nid)
             if (row and row["run_id"] and row["state"] == "approved" and not row["file_path"]
-                    and not any(v[0] == nid for v in inflight.values())):
-                touched(nid)
-                start_download(nid, None, row)
+                    and not any(v[0] == nid for v in self.inflight.values())):
+                self.touched(nid)
+                self.start_download(nid, None, row)
 
-    def start_download(nid: int, cat: str | None, row: dict) -> None:
+    def start_download(self, nid: int, cat: str | None, row: dict) -> None:
         """Queue the download on the book's site. `cat` is None for a book that was put back into
         a run: it takes no place of this run's categories."""
-        if not take(nid):
+        if not self.take(nid):
             return
         try:
-            tmp = library.inbox_dir(cfg) / f".tmp-{run_id}-{nid}"      # this run's language
+            tmp = library.inbox_dir(self.cfg) / f".tmp-{self.run_id}-{nid}"      # this run's language
             host = host_of(row["url"])
-            if host not in executors:
-                executors[host] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"download-{host}")
-            ctrl.mark_download_queued(nid)
-            fut = executors[host].submit(_download_worker, cfg, with_parts(state, row), download_fn, tmp, aborted, ctrl)
+            if host not in self.executors:
+                self.executors[host] = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"download-{host}")
+            self.ctrl.mark_download_queued(nid)
+            fut = self.executors[host].submit(_download_worker, self.cfg, with_parts(self.state, row), self.download_fn, tmp, self.aborted, self.ctrl)
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-            ctrl.mark_download_finished(nid)
-            err(nid, "download", e)
+            self.ctrl.mark_download_finished(nid)
+            self.err(nid, "download", e)
             return
-        event(f"\u201c{row['title']}\u201d: download queued from {host}")
-        inflight[fut] = (nid, cat, row, tmp)
-        inflight_by_cat[cat] += 1
-        ctrl.set_on_way(nid, cat)
+        self.event(f"\u201c{row['title']}\u201d: download queued from {host}")
+        self.inflight[fut] = (nid, cat, row, tmp)
+        self.inflight_by_cat[cat] += 1
+        self.ctrl.set_on_way(nid, cat)
 
-    def when_reachable(review: Callable[[], str], cat: str) -> str:
+    def when_reachable(self, review: Callable[[], str], cat: str) -> str:
         """`review`, tried again while the Anthropic API cannot be reached, or is overloaded or limits
         our requests: that is no fault of the book, and the next one would fail the same way. Downloads
         go on being filed meanwhile."""
@@ -1700,104 +1725,104 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             except _API_DOWN as e:
                 down = isinstance(e, anthropic.APIConnectionError)
                 what = "No connection to the Anthropic API" if down else "The Anthropic API is busy or out of order"
-                event(f"{what[0].lower()}{what[1:]}, trying again in {wait} s: {e}", logging.WARNING)
-                ctrl.set_activity(f"{what}; trying again at "
+                self.event(f"{what[0].lower()}{what[1:]}, trying again in {wait} s: {e}", logging.WARNING)
+                self.ctrl.set_activity(f"{what}; trying again at "
                                   f"{time.strftime('%H:%M:%S', time.localtime(time.time() + wait))}\u2026",
                                   category=cat)
                 for _ in range(wait * 4):
-                    checkpoint()   # Pause and Stop work during the wait
-                    harvest()
+                    self.checkpoint()   # Pause and Stop work during the wait
+                    self.harvest()
                     _pause(0.25)
         try:
             return review()
         except _API_DOWN as e:
             raise AIFatal(f"the Anthropic API could not be reached ({e})") from e
 
-    def consider(c: Candidate, cat: str, nid: int | None = None):
-        checkpoint()
-        nid = nid or adding.store(state, c)
-        row = state.get_novel(nid)
-        if row["state"] in _DONE or _error_exhausted(state, nid):
+    def consider(self, c: Candidate, cat: str, nid: int | None = None):
+        self.checkpoint()
+        nid = nid or adding.store(self.state, c)
+        row = self.state.get_novel(nid)
+        if row["state"] in _DONE or _error_exhausted(self.state, nid):
             return
-        if not site_ready(cat, c, nid):
+        if not self.site_ready(cat, c, nid):
             return
-        if not take(nid):
+        if not self.take(nid):
             return
         if row["state"] == "approved":
             if row["run_id"]:
                 if not row["file_path"]:
-                    ctrl.request_download(nid)
-            elif not row["file_path"] and not state.get_stage(nid, "manual") and not _error_exhausted(state, nid):
-                if site_full(row):
-                    leave(nid)
-                    hold(row, cat, c)
+                    self.ctrl.request_download(nid)
+            elif not row["file_path"] and not self.state.get_stage(nid, "manual") and not _error_exhausted(self.state, nid):
+                if self.site_full(row):
+                    self.leave(nid)
+                    self.hold(row, cat, c)
                 else:
-                    fetch(nid, cat)
+                    self.fetch(nid, cat)
             return
-        if nid in gave_up:
+        if nid in self.gave_up:
             return
-        state.assign_batch(nid, batch_id)   # the batch of the run that first looked at the book
-        if state.is_pending(nid):
-            if not ai:
+        self.state.assign_batch(nid, self.batch_id)   # the batch of the run that first looked at the book
+        if self.state.is_pending(nid):
+            if not self.ai:
                 return   # its answer cannot be fetched now: leave it, and look for another book
-            touched(nid)
-            add_pending(cat, nid)   # its answer comes with a batch
+            self.touched(nid)
+            self.add_pending(cat, nid)   # its answer comes with a batch
             return
-        cands = matching_categories(Candidate.from_row(row), cfg)
+        cands = matching_categories(Candidate.from_row(row), self.cfg)
         if cands and cat not in cands:
-            leave(nid)
+            self.leave(nid)
             return  # belongs to another category; considered when that one is processed
-        if ru_manual_mode and not row["cycle"]:
-            ctrl.set_activity(f"Looking whether \u201c{row['title']}\u201d is part of a cycle\u2026", category=cat)
+        if self.ru_manual_mode and not row["cycle"]:
+            self.ctrl.set_activity(f"Looking whether \u201c{row['title']}\u201d is part of a cycle\u2026", category=cat)
             try:
-                cycle = cycle_store.group(state, cfg, row)
+                cycle = cycle_store.group(self.state, self.cfg, row)
             except Exception as e:  # noqa: BLE001 - it must not be judged alone by mistake: tried again
-                touched(nid)
-                err(nid, "cycle lookup", e)
-                failed_once(cat, c, nid)
+                self.touched(nid)
+                self.err(nid, "cycle lookup", e)
+                self.failed_once(cat, c, nid)
                 return
             if cycle is not None:
-                event(f"\u201c{row['title']}\u201d is part of the cycle \u201c{cycle['title']}\u201d "
+                self.event(f"\u201c{row['title']}\u201d is part of the cycle \u201c{cycle['title']}\u201d "
                       f"({cycle['cycle']} books), which is accepted or rejected as a whole")
-                if nid in extras:   # the place you asked for goes to the cycle
-                    extras[cycle["id"]] = extras.pop(nid)
+                if nid in self.extras:   # the place you asked for goes to the cycle
+                    self.extras[cycle["id"]] = self.extras.pop(nid)
                 if cycle["state"] == "rejected":
-                    touched(cycle["id"])
-                consider(Candidate.from_row(cycle), cat, cycle["id"])
+                    self.touched(cycle["id"])
+                self.consider(Candidate.from_row(cycle), cat, cycle["id"])
                 return
-        if site_full(row):
-            leave(nid)
-            hold(row, cat, c)   # not reviewed yet: a slow site must not fill the whole quota
+        if self.site_full(row):
+            self.leave(nid)
+            self.hold(row, cat, c)   # not reviewed yet: a slow site must not fill the whole quota
             return
         # stage 1 duplicate check, before any AI money is spent
-        touched(nid)
+        self.touched(nid)
         me = Candidate.from_row(row)
-        known, owner = cycle_store.known_copies(state, row, state.known_for_dedup(nid))
-        v = check_duplicate(me, known, cfg.dedup, state.decided_pairs())
+        known, owner = cycle_store.known_copies(self.state, row, self.state.known_for_dedup(nid))
+        v = check_duplicate(me, known, self.cfg.dedup, self.state.decided_pairs())
         if v.kind == "duplicate":
             other = owner[normalize_url(v.match.url)]
-            if (other["cycle"] == row["cycle"] == 0 and other["id"] in this_run and other["state"] == "candidate"
-                    and pick_preferred(me, v.match, cfg.sites) is me):
-                state.set_stage(other["id"], "dedup", "reject", f"better copy #{nid}")
-                state.set_state(other["id"], "rejected", f"duplicate of #{nid}: preferred site")
+            if (other["cycle"] == row["cycle"] == 0 and other["id"] in self.this_run and other["state"] == "candidate"
+                    and pick_preferred(me, v.match, self.cfg.sites) is me):
+                self.state.set_stage(other["id"], "dedup", "reject", f"better copy #{nid}")
+                self.state.set_state(other["id"], "rejected", f"duplicate of #{nid}: preferred site")
             else:
-                state.set_stage(nid, "dedup", "reject", v.reason)
-                state.set_state(nid, "rejected", f"duplicate of #{other['id']}: {v.reason}")
-                sm.duplicates += 1
+                self.state.set_stage(nid, "dedup", "reject", v.reason)
+                self.state.set_state(nid, "rejected", f"duplicate of #{other['id']}: {v.reason}")
+                self.sm.duplicates += 1
                 return
         elif v.kind == "uncertain":
             other = owner[normalize_url(v.match.url)]
             if other["state"] != "rejected":  # a mere look-alike of a rejected book is not worth asking about
-                state.link_duplicates(nid, other["id"], "possible", v.score)
-                state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}: {v.reason}")
-                sm.held += 1
+                self.state.link_duplicates(nid, other["id"], "possible", v.score)
+                self.state.set_stage(nid, "dedup", "hold", f"possible duplicate of #{other['id']}: {v.reason}")
+                self.sm.held += 1
                 return
-        this_run.add(nid)
-        attempted.add(nid)
+        self.this_run.add(nid)
+        self.attempted.add(nid)
 
         def on_stage(stage_label: str) -> None:
-            checkpoint()
-            ctrl.set_activity(
+            self.checkpoint()
+            self.ctrl.set_activity(
                 f"Reviewing \u201c{row['title']}\u201d \u2014 {stage_label}",
                 category=cat,
                 book_id=nid,
@@ -1806,436 +1831,440 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             )
 
         try:
-            sampler = cycle_sampler(state.cycle_parts(nid)) if row["cycle"] else sample
-            out = when_reachable(lambda: review_novel(state, nid, cat, cfg, reviewer, sampler, hcfg,
-                                                      defer=cfg.review.use_batches, on_stage=on_stage), cat)
+            sampler = self.cycle_sampler(self.state.cycle_parts(nid)) if row["cycle"] else self.sample
+            out = self.when_reachable(lambda: review_novel(self.state, nid, cat, self.cfg, self.reviewer, sampler, self.hcfg,
+                                                      defer=self.cfg.review.use_batches, on_stage=on_stage), cat)
         except (AIFatal, RunStopped):
             raise
         except russian_sources.PermanentSampleError as e:
-            err(nid, "review", e, permanent=True)
+            self.err(nid, "review", e, permanent=True)
             return
         except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-            err(nid, "review", e)
-            failed_once(cat, c, nid)
+            self.err(nid, "review", e)
+            self.failed_once(cat, c, nid)
             return
         finally:
-            ctrl.clear_current_book()
+            self.ctrl.clear_current_book()
         if out in ("rejected", "approved", "pending"):
-            state.clear_stages(nid, ["error"])
-        reason = (state.get_novel(nid)["reason"] or "")[:160]
-        event(f"\u201c{row['title']}\u201d: {out}" + (f" \u2014 {reason}" if reason else ""))
+            self.state.clear_stages(nid, ["error"])
+        reason = (self.state.get_novel(nid)["reason"] or "")[:160]
+        self.event(f"\u201c{row['title']}\u201d: {out}" + (f" \u2014 {reason}" if reason else ""))
         if out == "rejected":
-            sm.rejections.setdefault(cat, Counter())[_reason_key(state.get_novel(nid))] += 1
+            self.sm.rejections.setdefault(cat, Counter())[_reason_key(self.state.get_novel(nid))] += 1
         elif out == "approved":
-            if nid in extras or needs(cat):
-                fetch(nid, cat)
+            if nid in self.extras or self.needs(cat):
+                self.fetch(nid, cat)
             else:   # you lowered or removed the category during the review
-                leave(nid)
-                event(f"\u201c{row['title']}\u201d is kept for a later run: {cat} needs no more books in this one")
+                self.leave(nid)
+                self.event(f"\u201c{row['title']}\u201d is kept for a later run: {cat} needs no more books in this one")
         elif out == "pending":
-            add_pending(cat, nid)
+            self.add_pending(cat, nid)
         else:
-            sm.held += 1
+            self.sm.held += 1
 
-    def wait_for_capacity(cat: str) -> bool:
+    def wait_for_capacity(self, cat: str) -> bool:
         """True when `cat` can take another candidate. In Russian mode, in-flight downloads may
         land on the manual list instead of filling the download quota, so while
         `got + pending < wanted` we drain freed `held` items for `cat` and wait for an in-flight
         download of `cat` rather than ending the category early."""
-        if wants_more(cat):
+        if self.wants_more(cat):
             return True
-        if not ru_manual_mode:
+        if not self.ru_manual_mode:
             return False
-        while not wants_more(cat):
-            checkpoint()
-            got, wanted = quota(cat)
-            if got + sm.pending.get(cat, 0) >= wanted:
+        while not self.wants_more(cat):
+            self.checkpoint()
+            got, wanted = self.quota(cat)
+            if got + self.sm.pending.get(cat, 0) >= wanted:
                 return False
             progressed = False
-            for item in list(held):
-                checkpoint()
+            for item in list(self.held):
+                self.checkpoint()
                 hcat, hc, hid = item
                 if hcat != cat:
                     continue
-                r = state.get_novel(hid)
-                if r is None or not manual_room(hcat, r["url"], hid) or not needs(hcat):
-                    held.remove(item)
+                r = self.state.get_novel(hid)
+                if r is None or not self.manual_room(hcat, r["url"], hid) or not self.needs(hcat):
+                    self.held.remove(item)
                     progressed = True
                     continue
-                if not site_full(r):
-                    held.remove(item)
+                if not self.site_full(r):
+                    self.held.remove(item)
                     progressed = True
                     try:
-                        consider(hc, hcat, hid)
+                        self.consider(hc, hcat, hid)
                     except (AIFatal, RunStopped):
                         raise
                     except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-                        sm.errors.append(f"{hc.url}: {e}")
+                        self.sm.errors.append(f"{hc.url}: {e}")
             if progressed:
                 continue
-            cat_inflight = [f for f, v in inflight.items() if v[1] == cat]
+            cat_inflight = [f for f, v in self.inflight.items() if v[1] == cat]
             if not cat_inflight:
-                return wants_more(cat)
-            ctrl.set_activity(f"Waiting for {cat} downloads ({len(cat_inflight)} in flight)\u2026",
+                return self.wants_more(cat)
+            self.ctrl.set_activity(f"Waiting for {cat} downloads ({len(cat_inflight)} in flight)\u2026",
                               category=cat)
             while cat_inflight and not any(f.done() for f in cat_inflight):
-                checkpoint()
+                self.checkpoint()
                 wait_futures(cat_inflight, timeout=0.25, return_when=FIRST_COMPLETED)
-                cat_inflight = [f for f, v in inflight.items() if v[1] == cat]
-            harvest()
+                cat_inflight = [f for f, v in self.inflight.items() if v[1] == cat]
+            self.harvest()
         return True
 
-    skipped = [0]
-    means = state.site_means()   # each site's own mean rating, for ordering candidates
-
-    def skip(url: str) -> bool:
+    def skip(self, url: str) -> bool:
         """Decided novels need neither a page fetch nor a review. Discovery calls this between its
         page fetches, so it is also where finished downloads get filed during a long listing."""
-        checkpoint()
-        harvest()
-        row = state.find_by_url(normalize_url(url))
+        self.checkpoint()
+        self.harvest()
+        row = self.state.find_by_url(normalize_url(url))
         if row is None or row["state"] == "candidate":   # a book of a known cycle is decided on with it
-            row = state.cycle_of([normalize_url(url)]) or row
-        done = row is not None and (row["state"] in _DONE or _error_exhausted(state, row["id"]))
-        skipped[0] += done
+            row = self.state.cycle_of([normalize_url(url)]) or row
+        done = row is not None and (row["state"] in _DONE or _error_exhausted(self.state, row["id"]))
+        self.skipped[0] += done
         return done
 
-    def drop_downloads() -> None:
+    def drop_downloads(self) -> None:
         """Give up the downloads that are not filed: nothing new starts, no temp folder stays."""
-        aborted.set()
-        for ex in executors.values():
+        self.aborted.set()
+        for ex in self.executors.values():
             ex.shutdown(wait=False, cancel_futures=True)
-        for nid, _, _, tmp in list(inflight.values()):
-            ctrl.mark_download_finished(nid)
+        for nid, _, _, tmp in list(self.inflight.values()):
+            self.ctrl.mark_download_finished(nid)
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def elsewhere(row: dict) -> dict:
+    def elsewhere(self, row: dict) -> dict:
         """A failed book you asked for again: its site did not give it, so it is looked for on your
         other sites first, once per run, and tried from there. The book as it is to be tried: from
         its own site again when no other has it."""
         nid = row["id"]
-        if row["cycle"] or nid in looked_for or not take(nid):   # a cycle is not one book that another site lists
+        if row["cycle"] or nid in self.looked_for or not self.take(nid):   # a cycle is not one book that another site lists
             return row
-        looked_for.add(nid)
-        ctrl.set_activity(f"Looking for \u201c{row['title']}\u201d on another site\u2026")
+        self.looked_for.add(nid)
+        self.ctrl.set_activity(f"Looking for \u201c{row['title']}\u201d on another site\u2026")
         try:
-            ok, what = redirect.redirect(state, cfg, row, skip=set(health.dead) | set(health.paused), only=only)
+            ok, what = redirect.redirect(self.state, self.cfg, row, skip=set(self.health.dead) | set(self.health.paused), only=self.only)
         except Exception as e:  # noqa: BLE001 - the look failed, the book is still tried
             ok, what = False, f"\u201c{row['title']}\u201d: looking on the other sites failed: {plain(e)}"
-        event(what if ok else f"{what}; trying {row['site']} again")
-        return state.get_novel(nid) if ok else row
+        self.event(what if ok else f"{what}; trying {row['site']} again")
+        return self.state.get_novel(nid) if ok else row
 
-    def take_retries() -> None:
+    def take_retries(self) -> None:
         """Put the failed books you asked for back in line, each with a place of its own."""
         taken = 0
-        for nid in ctrl.take_retries():
-            row = state.get_novel(nid)
-            if (row is None or row["state"] not in ("candidate", "approved") or nid in extras
-                    or _error_exhausted(state, nid)):   # replaced since you asked
+        for nid in self.ctrl.take_retries():
+            row = self.state.get_novel(nid)
+            if (row is None or row["state"] not in ("candidate", "approved") or nid in self.extras
+                    or _error_exhausted(self.state, nid)):   # replaced since you asked
                 continue
             c = Candidate.from_row(row)
-            wants = state.quota_status(run_id)
-            cat = next((k for k in cfg.categories if k in wants and k in matching_categories(c, cfg)), None)
+            wants = self.state.quota_status(self.run_id)
+            cat = next((k for k in self.cfg.categories if k in wants and k in matching_categories(c, self.cfg)), None)
             if cat is None:
                 continue
-            checkpoint()
-            extras[nid] = cat
-            state.raise_quota(run_id, cat)
-            try_later(cat, Candidate.from_row(elsewhere(row)), nid)
+            self.checkpoint()
+            self.extras[nid] = cat
+            self.state.raise_quota(self.run_id, cat)
+            self.try_later(cat, Candidate.from_row(self.elsewhere(row)), nid)
             taken += 1
         if taken:
-            event(f"trying {taken} failed book{'s' if taken > 1 else ''} again")
+            self.event(f"trying {taken} failed book{'s' if taken > 1 else ''} again")
 
-    def settle_extras() -> None:
+    def settle_extras(self) -> None:
         """The places of the asked-for books that were not accepted after all are given back."""
-        for nid, cat in extras.items():
-            if nid in kept:
+        for nid, cat in self.extras.items():
+            if nid in self.kept:
                 continue
-            row = state.get_novel(nid) or {}
-            elsewhere = row.get("run_id") not in (None, run_id)   # it counts for another run
-            if elsewhere or (row.get("state") not in _TAKEN and not state.is_pending(nid)):
-                state.raise_quota(run_id, cat, -1)
-        extras.clear()
-        kept.clear()
+            row = self.state.get_novel(nid) or {}
+            elsewhere = row.get("run_id") not in (None, self.run_id)   # it counts for another run
+            if elsewhere or (row.get("state") not in _TAKEN and not self.state.is_pending(nid)):
+                self.state.raise_quota(self.run_id, cat, -1)
+        self.extras.clear()
+        self.kept.clear()
 
-    def finish_stopped() -> RunSummary:
+    def finish_stopped(self) -> RunSummary:
         """The user pressed Stop: file what has arrived, drop the rest, close the run."""
-        harvest()   # before `aborted` is set: from then on a worker deletes the file it just fetched
-        drop_downloads()
-        settle_extras()
-        sm.quotas = state.quota_status(run_id)
-        sm.usage = getattr(reviewer, "usage_text", lambda: "")()
-        summary = sm.text()
+        self.harvest()   # before `aborted` is set: from then on a worker deletes the file it just fetched
+        self.drop_downloads()
+        self.settle_extras()
+        self.sm.quotas = self.state.quota_status(self.run_id)
+        self.sm.usage = getattr(self.reviewer, "usage_text", lambda: "")()
+        summary = self.sm.text()
         summary = (summary + "\nstopped by user") if summary else "stopped by user"
-        state.finish_run(run_id, "stopped", summary)
-        return sm
+        self.state.finish_run(self.run_id, "stopped", summary)
+        return self.sm
 
-    def finish_failed(e: BaseException) -> None:
-        drop_downloads()
-        log.error("run #%s failed", run_id, exc_info=e)
-        state.finish_run(run_id, "failed", f"error: {e!r}")
+    def finish_failed(self, e: BaseException) -> None:
+        self.drop_downloads()
+        log.error("run #%s failed", self.run_id, exc_info=e)
+        self.state.finish_run(self.run_id, "failed", f"error: {e!r}")
 
-    def drain_held() -> None:
+    def drain_held(self) -> None:
         """Books skipped because their site was busy: take them as room frees up."""
-        while held and not ctrl.edited():
-            checkpoint()
+        while self.held and not self.ctrl.edited():
+            self.checkpoint()
             progress = False
-            for item in list(held):
-                checkpoint()
+            for item in list(self.held):
+                self.checkpoint()
                 hcat, hc, hid = item
-                r = state.get_novel(hid)
-                if r is None or not manual_room(hcat, r["url"], hid) or (hid not in extras and not needs(hcat)):
-                    held.remove(item)
-                elif not site_full(r):
-                    held.remove(item)
+                r = self.state.get_novel(hid)
+                if r is None or not self.manual_room(hcat, r["url"], hid) or (hid not in self.extras and not self.needs(hcat)):
+                    self.held.remove(item)
+                elif not self.site_full(r):
+                    self.held.remove(item)
                     progress = True
                     try:
-                        consider(hc, hcat, hid)
+                        self.consider(hc, hcat, hid)
                     except (AIFatal, RunStopped):
                         raise
                     except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-                        sm.errors.append(f"{hc.url}: {e}")
-            if held and not progress:
-                if not inflight:
+                        self.sm.errors.append(f"{hc.url}: {e}")
+            if self.held and not progress:
+                if not self.inflight:
                     return
-                wait_one()
+                self.wait_one()
 
-    def drain_later() -> None:
+    def drain_later(self) -> None:
         """The second try of the books that failed, and the books of sites that were left alone."""
-        while later and not ctrl.edited():
-            checkpoint()
-            harvest()
+        while self.later and not self.ctrl.edited():
+            self.checkpoint()
+            self.harvest()
             progress = False
-            for item in list(later):
-                checkpoint()
+            for item in list(self.later):
+                self.checkpoint()
                 lcat, lc, lid = item
-                r = state.get_novel(lid)
+                r = self.state.get_novel(lid)
                 host = host_of(lc.url)
-                if r is None or r["state"] in _DONE or _error_exhausted(state, lid):
-                    later.remove(item)
-                elif host in health.dead:
-                    later.remove(item)
-                    if redirected(lcat, lid):
+                if r is None or r["state"] in _DONE or _error_exhausted(self.state, lid):
+                    self.later.remove(item)
+                elif host in self.health.dead:
+                    self.later.remove(item)
+                    if self.redirected(lcat, lid):
                         progress = True
                     else:
-                        passed_over.setdefault(host, set()).add(lid)
-                elif lid not in extras and not needs(lcat):
-                    if not inflight_by_cat[lcat]:   # else a download may still fail and leave room
-                        later.remove(item)
-                elif not manual_room(lcat, lc.url, lid):
-                    later.remove(item)
-                elif health.wait_left(host) <= 0 and not site_full(r):
-                    later.remove(item)
+                        self.passed_over.setdefault(host, set()).add(lid)
+                elif lid not in self.extras and not self.needs(lcat):
+                    if not self.inflight_by_cat[lcat]:   # else a download may still fail and leave room
+                        self.later.remove(item)
+                elif not self.manual_room(lcat, lc.url, lid):
+                    self.later.remove(item)
+                elif self.health.wait_left(host) <= 0 and not self.site_full(r):
+                    self.later.remove(item)
                     progress = True
-                    event(f"Trying \u201c{r['title']}\u201d" + (" again" if lid in retried else ""))
+                    self.event(f"Trying \u201c{r['title']}\u201d" + (" again" if lid in self.retried else ""))
                     try:
-                        consider(lc, lcat, lid)
+                        self.consider(lc, lcat, lid)
                     except (AIFatal, RunStopped):
                         raise
                     except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-                        sm.errors.append(f"{lc.url}: {e}")
-            drain_held()
-            if not later or progress:
+                        self.sm.errors.append(f"{lc.url}: {e}")
+            self.drain_held()
+            if not self.later or progress:
                 continue
-            if inflight:
-                wait_one()
+            if self.inflight:
+                self.wait_one()
                 continue
-            host, left = min(((h, health.wait_left(h)) for h in {host_of(x[1].url) for x in later}),
+            host, left = min(((h, self.health.wait_left(h)) for h in {host_of(x[1].url) for x in self.later}),
                              key=lambda x: x[1])
             if left > 0:
-                ctrl.set_activity(f"Everything else is done; waiting to try {host} again at "
+                self.ctrl.set_activity(f"Everything else is done; waiting to try {host} again at "
                                   f"{time.strftime('%H:%M', time.localtime(time.time() + left))}\u2026")
                 _pause(min(left, 0.25))
 
-    def work_through(cat: str) -> None:
+    def work_through(self, cat: str) -> None:
         """Find the books `cat` still lacks: the approved ones first, then the sites' lists."""
-        passes[cat] += 1
-        checkpoint()
-        ctrl.set_activity(f"Checking approved books for {cat}\u2026", category=cat)
+        self.passes[cat] += 1
+        self.checkpoint()
+        self.ctrl.set_activity(f"Checking approved books for {cat}\u2026", category=cat)
         # approved earlier but never downloaded: no new review
-        for r in state.all_novels("approved"):
-            checkpoint()
-            if (not r["file_path"] and not r["run_id"] and ours(r)
-                    and r["id"] not in retried   # its second try comes at the end
-                    and not state.get_stage(r["id"], "manual")
-                    and not _error_exhausted(state, r["id"])
-                    and cat in matching_categories(Candidate.from_row(r), cfg)):
-                if not wait_for_capacity(cat):
+        for r in self.state.all_novels("approved"):
+            self.checkpoint()
+            if (not r["file_path"] and not r["run_id"] and self.ours(r)
+                    and r["id"] not in self.retried   # its second try comes at the end
+                    and not self.state.get_stage(r["id"], "manual")
+                    and not _error_exhausted(self.state, r["id"])
+                    and cat in matching_categories(Candidate.from_row(r), self.cfg)):
+                if not self.wait_for_capacity(cat):
                     break
-                if not manual_room(cat, r["url"], r["id"]):
+                if not self.manual_room(cat, r["url"], r["id"]):
                     continue
-                if not wait_for_capacity(cat):   # the wait above may have filled the quota
+                if not self.wait_for_capacity(cat):   # the wait above may have filled the quota
                     break
-                if not site_ready(cat, Candidate.from_row(r), r["id"]):
+                if not self.site_ready(cat, Candidate.from_row(r), r["id"]):
                     continue
-                if site_full(r):
-                    hold(r, cat)
+                if self.site_full(r):
+                    self.hold(r, cat)
                 else:
-                    fetch(r["id"], cat)
-        if not wait_for_capacity(cat):
+                    self.fetch(r["id"], cat)
+        if not self.wait_for_capacity(cat):
             return
 
         def best(c: Candidate) -> float:
             if c.rating is None or c.votes is None:
                 return -1.0
             return bayesian_rating(c.rating, c.votes, c.rating_scale,
-                                   means.get(c.site, cfg.filters.default_site_mean),
-                                   cfg.filters.vote_prior)
+                                   self.means.get(c.site, self.cfg.filters.default_site_mean),
+                                   self.cfg.filters.vote_prior)
 
-        for page in range(1, pages * passes[cat] + 1):   # a further pass looks deeper
-            checkpoint()
+        for page in range(1, self.pages * self.passes[cat] + 1):   # a further pass looks deeper
+            self.checkpoint()
             # url -> (candidate, novel id if it is already stored); a freshly discovered
             # copy replaces the stored one, which refreshes its metadata
             found: dict[str, tuple[Candidate, int | None]] = {}
             if page == 1:  # queued with `add`, discovered earlier but never reviewed, re-reviews
-                for r in state.all_novels("candidate"):
+                for r in self.state.all_novels("candidate"):
                     c = Candidate.from_row(r)
-                    if ours(r) and cat in matching_categories(c, cfg):
+                    if self.ours(r) and cat in matching_categories(c, self.cfg):
                         found[c.url] = (c, r["id"])
-            listed, skipped_before = 0, skipped[0]
-            for host, site in cfg.sites.items():
-                checkpoint()
-                if not site.adapter or (only is not None and host_of(host) not in only):
+            listed, skipped_before = 0, self.skipped[0]
+            for host, site in self.cfg.sites.items():
+                self.checkpoint()
+                if not site.adapter or (self.only is not None and host_of(host) not in self.only):
                     continue
-                if not manual_room(cat, host) or host_of(host) in health.dead:
+                if not self.manual_room(cat, host) or host_of(host) in self.health.dead:
                     continue
                 looking, on_site = f"Looking for {cat} books on {host} (page {page})", 0
-                ctrl.set_activity(looking + "\u2026", category=cat)
+                self.ctrl.set_activity(looking + "\u2026", category=cat)
                 try:
-                    extra = _accepted(discover_fn, {
+                    extra = _accepted(self.discover_fn, {
                         **({"free_only": True} if site.free_only else {}),
                         **({"rate_limit": site.rate_limit} if site.rate_limit else {}),
-                        "memo": memos.setdefault(host, discovery.Memo())})
-                    new = discover_fn(host, site.adapter, cfg.categories[cat].genres, pages=1,
-                                      limit=limit, start_page=page, skip=skip, **extra)
+                        "memo": self.memos.setdefault(host, discovery.Memo())})
+                    new = self.discover_fn(host, site.adapter, self.cfg.categories[cat].genres, pages=1,
+                                      limit=self.limit, start_page=page, skip=self.skip, **extra)
                     for c in new:
-                        checkpoint()
+                        self.checkpoint()
                         listed += 1
                         on_site += 1
-                        ctrl.set_activity(f"{looking}: {on_site} new so far, latest \u201c{c.title}\u201d")
+                        self.ctrl.set_activity(f"{looking}: {on_site} new so far, latest \u201c{c.title}\u201d")
                         found[normalize_url(c.url)] = (c, None)
                 except RunStopped:
                     raise
                 except Exception as e:  # noqa: BLE001 - one bad site must not stop the run
-                    sm.errors.append(f"discovery {host}: {e}")
-                    event(f"{host}: looking for {cat} books failed: {plain(e)}", logging.WARNING)
+                    self.sm.errors.append(f"discovery {host}: {e}")
+                    self.event(f"{host}: looking for {cat} books failed: {plain(e)}", logging.WARNING)
                     continue
                 if on_site:
-                    event(f"{host}: {on_site} new {cat} books found on page {page}")
-                memo = memos[host]
+                    self.event(f"{host}: {on_site} new {cat} books found on page {page}")
+                memo = self.memos[host]
                 for failure in memo.failures:
-                    event(f"{host}: {failure}", logging.WARNING)
+                    self.event(f"{host}: {failure}", logging.WARNING)
                 memo.failures.clear()
                 if memo.dead:
-                    site_changed(health.give_up(host_of(host), memo.dead))
-            if page == 1 and cfg.search.enabled and only is None:
-                for kw in cfg.categories[cat].keywords:
-                    checkpoint()
-                    ctrl.set_activity(f"Searching {cat} for \u201c{kw}\u201d\u2026", category=cat)
+                    self.site_changed(self.health.give_up(host_of(host), memo.dead))
+            if page == 1 and self.cfg.search.enabled and self.only is None:
+                for kw in self.cfg.categories[cat].keywords:
+                    self.checkpoint()
+                    self.ctrl.set_activity(f"Searching {cat} for \u201c{kw}\u201d\u2026", category=cat)
                     try:
-                        for c in search_fn(kw, index=index, limit=cfg.search.per_query_limit,
-                                           concurrency=cfg.search.sources_limit,
-                                           **({"language": cfg.language}
-                                              if cfg.language != "en" else {})):
-                            checkpoint()
+                        for c in self.search_fn(kw, index=self.index, limit=self.cfg.search.per_query_limit,
+                                           concurrency=self.cfg.search.sources_limit,
+                                           **({"language": self.cfg.language}
+                                              if self.cfg.language != "en" else {})):
+                            self.checkpoint()
                             found[normalize_url(c.url)] = (c, None)
                     except RunStopped:
                         raise
                     except Exception as e:  # noqa: BLE001 - a failed search must not stop the run
-                        sm.errors.append(f"search {kw!r}: {e}")
+                        self.sm.errors.append(f"search {kw!r}: {e}")
 
             for url, (c, nid) in list(found.items()):
-                if host_of(c.url) in health.dead:   # else it could be picked over a copy that works
+                if host_of(c.url) in self.health.dead:   # else it could be picked over a copy that works
                     if nid is not None:
-                        passed_over.setdefault(host_of(c.url), set()).add(nid)
+                        self.passed_over.setdefault(host_of(c.url), set()).add(nid)
                     del found[url]
-            load = Counter(host_of(r["url"]) for r in state.novels_in_states(_TAKEN))
+            load = Counter(host_of(r["url"]) for r in self.state.novels_in_states(_TAKEN))
             # a book that failed before comes first, else better rated ones fill the quota and it never gets its turn
-            failed_before = {r["url"] for r in state.all_novels("candidate") if state.get_stage(r["id"], "error")}
+            failed_before = {r["url"] for r in self.state.all_novels("candidate") if self.state.get_stage(r["id"], "error")}
             ordered = spread_copies(sorted(found.values(), key=lambda x: (normalize_url(x[0].url) in failed_before, best(x[0])),
                                            reverse=True),
-                                    cfg, state.decided_pairs(), load)
-            if ru_manual_mode:
-                ordered = interleave_russian(ordered, paid_hosts_set)
+                                    self.cfg, self.state.decided_pairs(), load)
+            if self.ru_manual_mode:
+                ordered = interleave_russian(ordered, self.paid_hosts_set)
             for c, nid in ordered:
-                checkpoint()
-                if not wait_for_capacity(cat):
+                self.checkpoint()
+                if not self.wait_for_capacity(cat):
                     break
-                if passes[cat] > 1 and (state.find_by_url(normalize_url(c.url)) or {}).get("id") in attempted:
+                if self.passes[cat] > 1 and (self.state.find_by_url(normalize_url(c.url)) or {}).get("id") in self.attempted:
                     continue
-                if not manual_room(cat, c.url, nid):
+                if not self.manual_room(cat, c.url, nid):
                     continue
-                if not wait_for_capacity(cat):   # the wait above may have filled the quota
+                if not self.wait_for_capacity(cat):   # the wait above may have filled the quota
                     break
                 try:
-                    consider(c, cat, nid)
+                    self.consider(c, cat, nid)
                 except (AIFatal, RunStopped):
                     raise
                 except Exception as e:  # noqa: BLE001 - one bad novel must not stop the run
-                    sm.errors.append(f"{c.url}: {e}")
-            if not wait_for_capacity(cat) or (not listed and skipped[0] == skipped_before):
+                    self.sm.errors.append(f"{c.url}: {e}")
+            if not self.wait_for_capacity(cat) or (not listed and self.skipped[0] == skipped_before):
                 break  # quota filled, or every listing has run out of novels
 
-    fatal = False
-    had = state.quota_status(run_id)
-    event(f"{'continued' if resumed else 'started'}: "
-          + ", ".join(f"{c} {had[c][0]} of {n}" if resumed else f"{c} {n}" for c, n in quotas.items()) + "; sites: "
-          f"{', '.join(sites) if sites else 'all'}")
-    if not ai:
-        event("no AI key: books that pass the other checks are downloaded without an AI review, for you to judge",
-              logging.WARNING)
-    try:
-        for r in state.all_novels("approved"):   # put back into a run, and not downloaded yet
-            if (r["run_id"] and not r["file_path"] and mine(r["id"]) and not state.get_stage(r["id"], "manual")
-                    and not _error_exhausted(state, r["id"])):
-                ctrl.request_download(r["id"])
-        collect_batches()
-        while True:
-            take_edits()
-            while todo:
-                work_through(todo.pop(0))
-                take_edits()
-            drain_held()
-            take_retries()
-            drain_later()
-            harvest(wait=True, until_edit=True)   # the last downloads: the run is not over until they are filed
-            take_retries()
-            if not later and not ctrl.edited() and not pass_on_shares():   # ... and one that failed gets its second try
-                break
-        settle_extras()
-        checkpoint()
-        submit_batches()
-        checkpoint()
-        for host, why in health.dead.items():
-            n = len(passed_over.get(host, ()))
-            if host in switched_off and not n:
-                continue
-            sm.errors.append(f"{host} was not used: {why}" + (f"; {n} of its books left for a later run" if n else ""))
-    except RunStopped:
-        return finish_stopped()
-    except AIFatal as e:  # no AI call can succeed: stop instead of failing on every novel
-        fatal = True
-        sm.errors.append(f"run stopped: {e}")
-        try:   # the handlers beside this one do not cover what is raised in here
-            harvest(wait=True)   # books already on their way are still worth filing
-            if ctrl.is_stopped():
-                raise RunStopped()
+    def execute(self) -> RunSummary:
+        """Work through the run, from its first book to its summary."""
+        fatal = False
+        had = self.state.quota_status(self.run_id)
+        self.event(f"{'continued' if self.resumed else 'started'}: "
+              + ", ".join(f"{c} {had[c][0]} of {n}" if self.resumed else f"{c} {n}" for c, n in self.quotas.items()) + "; sites: "
+              f"{', '.join(self.sites) if self.sites else 'all'}")
+        if not self.ai:
+            self.event("no AI key: books that pass the other checks are downloaded without an AI review, for you to judge",
+                  logging.WARNING)
+        try:
+            for r in self.state.all_novels("approved"):   # put back into a run, and not downloaded yet
+                if (r["run_id"] and not r["file_path"] and self.mine(r["id"]) and not self.state.get_stage(r["id"], "manual")
+                        and not _error_exhausted(self.state, r["id"])):
+                    self.ctrl.request_download(r["id"])
+            self.collect_batches()
+            while True:
+                self.take_edits()
+                while self.todo:
+                    self.work_through(self.todo.pop(0))
+                    self.take_edits()
+                self.drain_held()
+                self.take_retries()
+                self.drain_later()
+                self.harvest(wait=True, until_edit=True)   # the last downloads: the run is not over until they are filed
+                self.take_retries()
+                if not self.later and not self.ctrl.edited() and not self.pass_on_shares():   # ... and one that failed gets its second try
+                    break
+            self.settle_extras()
+            self.checkpoint()
+            self.submit_batches()
+            self.checkpoint()
+            for host, why in self.health.dead.items():
+                n = len(self.passed_over.get(host, ()))
+                if host in self.switched_off and not n:
+                    continue
+                self.sm.errors.append(f"{host} was not used: {why}" + (f"; {n} of its books left for a later run" if n else ""))
         except RunStopped:
-            return finish_stopped()
-        except BaseException as e2:
-            finish_failed(e2)
+            return self.finish_stopped()
+        except AIFatal as e:  # no AI call can succeed: stop instead of failing on every novel
+            fatal = True
+            self.sm.errors.append(f"run stopped: {e}")
+            try:   # the handlers beside this one do not cover what is raised in here
+                self.harvest(wait=True)   # books already on their way are still worth filing
+                if self.ctrl.is_stopped():
+                    raise RunStopped()
+            except RunStopped:
+                return self.finish_stopped()
+            except BaseException as e2:
+                self.finish_failed(e2)
+                raise
+        except BaseException as e:
+            self.finish_failed(e)
             raise
-    except BaseException as e:
-        finish_failed(e)
-        raise
-    for ex in executors.values():
-        ex.shutdown()
+        for ex in self.executors.values():
+            ex.shutdown()
 
-    sm.quotas = state.quota_status(run_id)
-    sm.usage = getattr(reviewer, "usage_text", lambda: "")()
-    log.info("run #%s finished:\n%s", run_id, sm.text())
-    short = any(g < w for g, w in sm.quotas.values())
-    state.finish_run(run_id, "failed" if fatal else "short" if short else "finished", sm.text())
-    if not fatal and not short and missing(state, run_id):   # you raised a number in the very last moment
-        state.finish_run(run_id, "short", sm.text())
-    return sm
+        self.sm.quotas = self.state.quota_status(self.run_id)
+        self.sm.usage = getattr(self.reviewer, "usage_text", lambda: "")()
+        log.info("run #%s finished:\n%s", self.run_id, self.sm.text())
+        short = any(g < w for g, w in self.sm.quotas.values())
+        self.state.finish_run(self.run_id, "failed" if fatal else "short" if short else "finished", self.sm.text())
+        if not fatal and not short and missing(self.state, self.run_id):   # you raised a number in the very last moment
+            self.state.finish_run(self.run_id, "short", self.sm.text())
+        return self.sm
+
+
+def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg, pages, limit,
+              sites, search_fn, batch_id, run_id, ctrl: RunControl, resumed=False):
+    return Run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg, pages, limit, sites, search_fn, batch_id, run_id, ctrl, resumed).execute()
