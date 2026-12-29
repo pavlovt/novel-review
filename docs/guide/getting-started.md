@@ -99,7 +99,7 @@ Open http://127.0.0.1:8000. The web UI starts even without a `config.yaml`, so y
    `ui.show_inbox`) to add the books you like to **Favorites**, mark them as already read, or reject them.
 
 A run started from the web UI runs inside the server. If you stop the server, the run stops too. It is kept
-as paused: press **Continue** on the dashboard to go on. The lock it left does not block the next run.
+as paused: press **Continue** on the dashboard to go on.
 
 ## Where the files go
 
@@ -107,7 +107,7 @@ as paused: press **Continue** on the dashboard to go on. The lock it left does n
 | --- | --- |
 | Downloaded books | `<library_dir>/en/_inbox/<batch>/`, Russian ones under `ru/` |
 | Read, discarded | `<library_dir>/en/_read/`, `en/_discarded/` |
-| Run locks | `<library_dir>/_run.lock` (English), `_run.ru.lock` (Russian) |
+| Locks | `<library_dir>/_run*.lock`: one per run that is going, and one for a download outside a run |
 | Database | `novel_review.db` in the current folder, or the `--db` path |
 | Log | `novel_review.log` next to the database (1 MB, three old files kept) |
 

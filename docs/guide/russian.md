@@ -7,7 +7,7 @@ English run never reads that file. Start a Russian run with **New run** (choose 
 novel-review --config config.ru.yaml run --want fantasy-ru=3
 ```
 
-An English and a Russian run can go at the same time: each has its own run lock. They share the database, so a
+Runs go side by side, in one language or in both. They share the database, so a
 book already downloaded, read or discarded in either is never fetched again. Russian books go to the `ru/` folder
 of the library.
 

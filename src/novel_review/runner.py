@@ -11,6 +11,7 @@ import re
 import shutil
 import threading
 import time
+import uuid
 import zipfile
 from collections import Counter, deque
 from collections.abc import Callable
@@ -76,6 +77,7 @@ class RunControl:
         self._not_paused.set()
         self._stopped = threading.Event()
         self.run_id: int | None = None
+        self.owner = ""   # what its claims on books are filed under
         self.language = language
         self.sites: list[str] = list(sites or [])
         self._paused_entered = False
@@ -464,60 +466,106 @@ def _own_unfinished(state: State, cfg: Config) -> list[int]:
 INTERRUPTED = "interrupted: the app was closed before the run finished"
 
 
-def _keep_own_runs(state: State, cfg: Config) -> int:
+def _keep_own_runs(state: State, cfg: Config, lock: Path) -> int:
     """Runs of this config whose process is gone are left paused, to be continued with `resume_id`
-    (the other language may be mid-run). Returns how many were still marked 'running'."""
+    (others may be mid-run). Returns how many were still marked 'running'."""
     ids = [i for i in _own_unfinished(state, cfg) if state.get_run(i)["status"] == "running"]
+    # read after the ids: a run has its marker before it is stored, so none of these can be missing one
+    live = {run_id for *_, run_id in _marks(lock)}
+    if None in live:
+        return 0   # one is just starting and has no number yet: leave all for the next time
+    ids = [i for i in ids if i not in live]
     with state.db:
         state.db.executemany("UPDATE runs SET status='paused', summary=? WHERE id=?",
                              [(INTERRUPTED, i) for i in ids])
     return len(ids)
 
 
-def _set_aside(state: State, cfg: Config, keep: int | None) -> None:
-    """Another run starts: the unfinished ones of this config are closed. They can still be continued."""
-    for i in _own_unfinished(state, cfg):
-        if i != keep:
-            state.finish_run(i, "stopped", "interrupted: another run was started; this one can be continued")
+def _drop(path: Path) -> None:
+    """Remove a marker or lock. Windows refuses while someone is reading it: tried again."""
+    for _ in range(50):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            time.sleep(0.02)
+    log.warning("could not remove %s", path)
+
+
+def _held(path: Path) -> int | None:
+    """The pid in a lock or run marker whose process lives, else None."""
+    try:
+        pid = int(path.read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return pid if _pid_alive(pid) else None
+
+
+def _marks(lock: Path) -> list[tuple[Path, int, int | None]]:
+    """The runs going beside this lock, of any process: (marker file, pid, run id). Every run has a
+    marker of its own, so that runs go side by side; one left by a dead process is removed."""
+    found = []
+    for path in sorted(lock.parent.glob(f"{lock.stem}.run-*.lock")):
+        try:
+            words = path.read_text().split()
+            pid, run_id = int(words[0]), int(words[1]) if len(words) > 1 else None
+        except (OSError, ValueError, IndexError):
+            continue   # gone, or being written
+        if _pid_alive(pid):
+            found.append((path, pid, run_id))
+        else:
+            _drop(path)
+    return found
+
+
+def _mark_run(lock: Path, resume_id: int | None) -> Path:
+    """Note that a run is going. RunLocked when the run to continue is going already."""
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with _ACTIVE_LOCK:   # two clicks on Continue must not both get through
+        if resume_id is not None and (resume_id in _ACTIVE_RUNS or any(r == resume_id for *_, r in _marks(lock))):
+            raise RunLocked(f"run #{resume_id} is going already")
+        mark = lock.with_name(f"{lock.stem}.run-{os.getpid()}-{uuid.uuid4().hex[:8]}.lock")
+        mark.write_text(f"{os.getpid()} {resume_id or ''}")
+    return mark
+
+
+def run_live(cfg: Config, run_id: int) -> bool:
+    """True when a live process is working on this run."""
+    return any(r == run_id for *_, r in _marks(lock_file(cfg)))
 
 
 def recover_interrupted(state: State, cfg: Config, lock_path: str | Path | None = None) -> bool:
-    """Leave this config's runs still marked 'running' as paused when no live process holds its lock
+    """Leave this config's runs still marked 'running' as paused when no live process works on them
     (a crash, a reboot, a killed task). Returns True when there were any."""
     lock = Path(lock_path) if lock_path else lock_file(cfg)
-    try:
-        if _pid_alive(int(lock.read_text().strip())):
-            return False
-    except (OSError, ValueError):
-        pass  # no lock, or an unreadable one: nothing is running that we can see
-    return bool(_keep_own_runs(state, cfg))
+    if _held(lock) is not None:
+        return False
+    return bool(_keep_own_runs(state, cfg, lock))
 
 
 def release_on_exit(state: State, cfg: Config, lock_path: str | Path | None = None) -> bool:
-    """For a process about to exit: if this process holds the run lock (a run or download on one of
-    its threads is about to die with it), leave its run paused and drop the lock, so
-    a reused pid cannot make the stale lock look alive. A lock held by another process is left alone."""
+    """For a process about to exit: if this process has runs or a download going (they are about
+    to die with it), leave the runs paused and drop their markers and the lock, so
+    a reused pid cannot make them look alive. What other processes hold is left alone."""
     lock = Path(lock_path) if lock_path else lock_file(cfg)
-    try:
-        if int(lock.read_text().strip()) != os.getpid():
-            return False
-    except (OSError, ValueError):
+    mine = [path for path, pid, _ in _marks(lock) if pid == os.getpid()]
+    if _held(lock) == os.getpid():
+        mine.append(lock)
+    if not mine:
         return False
-    _keep_own_runs(state, cfg)
-    lock.unlink(missing_ok=True)
+    for path in mine:
+        _drop(path)
+    _keep_own_runs(state, cfg, lock)
     return True
 
 
 def run_active(cfg: Config, lock_path: str | Path | None = None) -> bool:
-    """True when a live process holds a run lock, of any language (so closing the app would kill work)."""
-    locks = [Path(lock_path)] if lock_path else sorted(Path(cfg.download.library_dir).glob("_run*.lock"))
-    for lock in locks:
-        try:
-            if _pid_alive(int(lock.read_text().strip())):
-                return True
-        except (OSError, ValueError):
-            pass
-    return False
+    """True when a live process has a run or a download going, of any language (so closing the app
+    would kill work); with `lock_path`, of that lock's language."""
+    if lock_path:
+        lock = Path(lock_path)
+        return _held(lock) is not None or bool(_marks(lock))
+    return any(_held(path) is not None for path in Path(cfg.download.library_dir).glob("_run*.lock"))
 
 
 def closing_interrupts(cfg: Config) -> bool:
@@ -723,7 +771,8 @@ def _pid_alive(pid: int) -> bool:
 
 
 def _acquire(path: Path) -> None:
-    """Create the lock file holding our pid. A lock left by a process that no longer exists
+    """Take the lock of a download outside a run: it waits for every run, and for another such
+    download. Create the lock file holding our pid. A lock left by a process that no longer exists
     (crash, reboot, killed task) is replaced; one we cannot read counts as held."""
     path.parent.mkdir(parents=True, exist_ok=True)
     for _ in range(2):
@@ -740,6 +789,9 @@ def _acquire(path: Path) -> None:
             continue
         with os.fdopen(fd, "w") as f:
             f.write(str(os.getpid()))
+        if _marks(path):   # looked at only now: a run marks itself before it looks at the lock
+            path.unlink(missing_ok=True)
+            break
         return
     raise RunLocked(f"another run is in progress (lock file {path}); if none is, delete it")
 
@@ -837,27 +889,58 @@ def _download_file(cfg: Config, row: dict, download_fn: Callable, tmp: Path,
     return lncrawl(fetch_url(row), tmp, rate_limit=site.rate_limit if site else None)
 
 
+_HOST_SLOTS: dict[str, threading.Lock] = {}
+
+
+def _host_slot(url: str) -> threading.Lock:
+    with _ACTIVE_LOCK:
+        return _HOST_SLOTS.setdefault(host_of(url), threading.Lock())
+
+
 def _download_worker(cfg: Config, row: dict, download_fn: Callable, tmp: Path,
                      aborted: threading.Event, control: RunControl | None = None) -> Path | Fetched:
-    """Run `_download_file` in a worker thread and clean up `tmp` if the run aborted."""
+    """Run `_download_file` in a worker thread and clean up `tmp` if the run aborted. A site is asked
+    for one book at a time, however many runs go: a paused run gives up its turn."""
     nid = row["id"]
-    if control is not None and not control.wait_if_paused_worker():
-        raise RunStopped()
-    if aborted.is_set():
-        raise RunStopped()
+    slot = _host_slot(row["url"])
+    holding = False
+
+    def halted() -> bool:
+        return aborted.is_set() or (control is not None and (control.is_paused() or control.is_stopped()))
+
+    def take_turn() -> None:
+        nonlocal holding
+        while True:
+            if (control is not None and not control.wait_if_paused_worker()) or aborted.is_set():
+                raise RunStopped()
+            if slot.acquire(timeout=0.25):
+                if not halted():
+                    holding = True
+                    return
+                slot.release()
+
+    def give_up_turn() -> None:
+        nonlocal holding
+        if holding:
+            holding = False
+            slot.release()
+
+    take_turn()
     if control is not None:
         control.mark_download_started(nid)
 
     def step(at: int, of: int, title: str) -> None:
         """Before each book of a cycle: Pause and Stop work here too."""
-        if aborted.is_set() or (control is not None and not control.wait_if_paused_worker()):
-            raise RunStopped()
+        if halted():
+            give_up_turn()
+            take_turn()
         if control is not None:
             control.set_cycle_progress(nid, at, of, title)
 
     try:
         return _download_file(cfg, row, download_fn, tmp, step)
     finally:
+        give_up_turn()
         if control is not None:
             control.mark_download_finished(nid)
         if aborted.is_set():
@@ -894,13 +977,19 @@ def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = en
     effective_cfgs = cfgs or (cfg,)
     lock = Path(lock_path) if lock_path else book_lock(state, cfg, row, effective_cfgs)
     _acquire(lock)
+    owner = f"download-{uuid.uuid4().hex}"
     try:
+        if not state.claim(nid, owner, os.getpid(), _pid_alive):
+            raise RunLocked("another run is in progress and has this book")   # one that started just now
         _download(state, cfg, row, download_fn, cfgs=effective_cfgs)
         state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
+    except RunLocked:
+        raise
     except Exception as e:
         state.set_stage(nid, "error", "hold", f"#{nid} download: {e}")
         raise
     finally:
+        state.unclaim(owner)
         lock.unlink(missing_ok=True)
 
 
@@ -1013,12 +1102,14 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
         search_fn: Callable = lncrawl_search.search_candidates,
         batch_name: str = "", batch_id: int | None = None,
         control: RunControl | None = None, resume_id: int | None = None,
-        retry: list[int] | None = None, shared=()) -> RunSummary:
+        retry: list[int] | None = None, shared=(),
+        on_start: Callable[[int], None] | None = None) -> RunSummary:
     """Every run is a batch: its books are kept together in their own folder of the inbox. Pass
     `batch_name` to name it yourself, or `batch_id` to carry on an earlier run's batch (a top-up). `resume_id` continues a run that ended
     or was interrupted before it had all its books: the same run, folder, sites and numbers.
     `retry`: failed books to try again on top of the numbers. `shared`: the categories whose number is
-    only a share of a total: what one of them cannot find, the others look for."""
+    only a share of a total: what one of them cannot find, the others look for.
+    `on_start`: told the run's id once the run is stored and can be seen and controlled."""
     if resume_id is not None:
         old = state.get_run(resume_id)
         if old is None or not (missing(state, resume_id) or retry):
@@ -1041,20 +1132,21 @@ def run(state: State, cfg: Config, quotas: dict[str, int], reviewer,
         control = control or RunControl(language=getattr(cfg, "language", "en"), sites=list(sites or []))
         control.request_retry(retry)
     lock = Path(lock_path) if lock_path else lock_file(cfg)
-    _acquire(lock)
+    recover_interrupted(state, cfg, lock)
+    mark = _mark_run(lock, resume_id)
     try:
-        # we hold this language's lock, so no unfinished run of it is alive
-        _set_aside(state, cfg, resume_id)
-        library.sweep_tmp(cfg)   # ... and no live download of it owns a temp folder in its inbox
+        if len(_marks(lock)) == 1 and _held(lock) is None:
+            library.sweep_tmp(cfg)   # nothing else of this language is going, so no temp folder is in use
         return _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
-                    pages, limit, sites, search_fn, batch_name, batch_id, control, resume_id, shared)
+                    pages, limit, sites, search_fn, batch_name, batch_id, control, resume_id, shared, on_start, mark)
     finally:
-        lock.unlink(missing_ok=True)
+        state.unclaim(mark.name)
+        _drop(mark)
 
 
 def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg, pages, limit, sites=None,
          search_fn=lncrawl_search.search_candidates, batch_name="", batch_id=None, control=None,
-         resume_id=None, shared=()):
+         resume_id=None, shared=(), on_start=None, mark=None):
     if batch_id is None:
         batch_id = library.new_batch(state, cfg, quotas, batch_name)
     if resume_id is not None:
@@ -1067,8 +1159,12 @@ def _run(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg
     if not ctrl.sites and sites:
         ctrl.sites = list(sites)
     ctrl.categories = frozenset(cfg.categories)
+    ctrl.owner = mark.name
+    mark.write_text(f"{os.getpid()} {run_id}")
     register_control(run_id, ctrl)
     try:
+        if on_start is not None:
+            on_start(run_id)
         return _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn, hcfg,
                          pages, limit, sites, search_fn, batch_id, run_id, ctrl, resume_id is not None)
     finally:
@@ -1121,6 +1217,13 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     manual_by_cat: Counter = Counter()
     manual_by_host: Counter = Counter()   # no free copy, per site, in this run ...
     files_by_host: Counter = Counter()    # ... against the files the site did deliver
+
+    def take(nid: int) -> bool:
+        """Claim a book: runs that go side by side never work on the same one."""
+        return state.claim(nid, ctrl.owner, os.getpid(), _pid_alive)
+
+    def leave(nid: int) -> None:
+        state.unclaim(ctrl.owner, nid)
 
     def event(text: str, level: int = logging.INFO) -> None:
         """Something that happened: shown on the dashboard and written to the log."""
@@ -1190,7 +1293,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         """An accepted book of a site that is gone: look for it on the other sites, once per run, and
         put it back in line from there."""
         row = state.get_novel(nid)
-        if row is None or row["state"] != "approved" or nid in looked_for or ru_manual_mode:
+        if row is None or row["state"] != "approved" or nid in looked_for or ru_manual_mode or not take(nid):
             return False
         looked_for.add(nid)
         ctrl.set_activity(f"Looking for \u201c{row['title']}\u201d on another site\u2026", category=cat)
@@ -1374,15 +1477,19 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             checkpoint()
             if not all(mine(n) for n in state.pending_in_batch(bid)):
                 continue                       # another language's batch: its own run applies it
+            if not all(take(n) for n in state.pending_in_batch(bid)):
+                continue                       # another run that is going applies it
             try:
                 answers = reviewer.collect_batch(bid)
             except (AIFatal, RunStopped):
                 raise
             except Exception as e:  # noqa: BLE001 - try again at the next run
                 sm.errors.append(f"batch {bid}: {e}")
+                answers = None
+            if answers is None:                # still running, or it could not be asked
+                for n in state.pending_in_batch(bid):
+                    leave(n)                   # whichever run asks next applies it
                 continue
-            if answers is None:
-                continue                       # still running
             waiting = state.pending_in_batch(bid)
             for nid in waiting:
                 ctrl.mark_touched(nid)
@@ -1393,7 +1500,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
         """Send the borderline novels queued in this run (and earlier failures) to Opus."""
         if not ai:
             return
-        waiting = [(n, p) for n, p in state.pending_unsubmitted().items() if mine(n)]
+        waiting = [(n, p) for n, p in state.pending_unsubmitted().items() if mine(n) and take(n)]
         if waiting:
             ctrl.set_activity(f"Submitting {len(waiting)} borderline book(s) for batch review\u2026")
         for i in range(0, len(waiting), BATCH_SIZE):
@@ -1507,13 +1614,21 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             return   # already downloading
         if state.get_stage(nid, "manual") or _error_exhausted(state, nid):
             return   # manual list, or permanent/exhausted error: not retried automatically
+        if not take(nid):
+            return
         ctrl.mark_touched(nid)
         state.assign_batch(nid, batch_id)   # a book found by an earlier run keeps that run's batch
         row = state.get_novel(nid)
         cand = Candidate.from_row(row)
         # a copy of this novel from another site may still be downloading: it counts as taken
+        with _ACTIVE_LOCK:
+            beside = [c for c in _ACTIVE_RUNS.values() if c is not ctrl]
+        coming = {v[0] for v in inflight.values()}
+        for seen in (c.snapshot() for c in beside):   # what the other runs are downloading is taken too
+            coming |= seen["queued_downloads"] | seen["active_downloads"]
         taken, owner = cycle_store.known_copies(
-            state, row, state.novels_in_states(_TAKEN) + [state.get_novel(v[0]) for v in inflight.values()])
+            state, row, state.novels_in_states(_TAKEN)
+            + [r for r in map(state.get_novel, coming - {nid}) if r is not None])
         v = check_duplicate(cand, taken, cfg.dedup, state.decided_pairs())
         if v.kind != "new":
             other = owner[normalize_url(v.match.url)]
@@ -1542,6 +1657,8 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
     def start_download(nid: int, cat: str | None, row: dict) -> None:
         """Queue the download on the book's site. `cat` is None for a book that was put back into
         a run: it takes no place of this run's categories."""
+        if not take(nid):
+            return
         try:
             tmp = library.inbox_dir(cfg) / f".tmp-{run_id}-{nid}"      # this run's language
             host = host_of(row["url"])
@@ -1586,12 +1703,15 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             return
         if not site_ready(cat, c, nid):
             return
+        if not take(nid):
+            return
         if row["state"] == "approved":
             if row["run_id"]:
                 if not row["file_path"]:
                     ctrl.request_download(nid)
             elif not row["file_path"] and not state.get_stage(nid, "manual") and not _error_exhausted(state, nid):
                 if site_full(row):
+                    leave(nid)
                     hold(row, cat, c)
                 else:
                     fetch(nid, cat)
@@ -1607,6 +1727,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             return
         cands = matching_categories(Candidate.from_row(row), cfg)
         if cands and cat not in cands:
+            leave(nid)
             return  # belongs to another category; considered when that one is processed
         if ru_manual_mode and not row["cycle"]:
             ctrl.set_activity(f"Looking whether \u201c{row['title']}\u201d is part of a cycle\u2026", category=cat)
@@ -1627,6 +1748,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
                 consider(Candidate.from_row(cycle), cat, cycle["id"])
                 return
         if site_full(row):
+            leave(nid)
             hold(row, cat, c)   # not reviewed yet: a slow site must not fill the whole quota
             return
         # stage 1 duplicate check, before any AI money is spent
@@ -1690,6 +1812,7 @@ def _run_body(state, cfg, quotas, reviewer, discover_fn, sample_fn, download_fn,
             if nid in extras or needs(cat):
                 fetch(nid, cat)
             else:   # you lowered or removed the category during the review
+                leave(nid)
                 event(f"\u201c{row['title']}\u201d is kept for a later run: {cat} needs no more books in this one")
         elif out == "pending":
             add_pending(cat, nid)

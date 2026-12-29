@@ -76,5 +76,5 @@ Layers, from the outside in: the Tauri window, the shell (Rust), the frozen serv
 - Windows only; no tray icon.
 - The confirm-on-close dialog and the external-link handling were not exercised by an automated test.
 - The NSIS installer builds, installs per user (silent `/S` install checked) and starts the app with the frozen server (checked on 0.12.0). The uninstaller was not exercised.
-- The confirm-on-close dialog asks "A run is in progress" whenever the run lock is held by a live process. A run started by Task Scheduler (`novel-review run`) holds the same lock, but closing the app does not stop it, so the wording is wrong in that case.
+- The confirm-on-close dialog asks "A run is in progress" whenever a live process holds a run's lock file. A run started by Task Scheduler (`novel-review run`) has one too, but closing the app does not stop it, so the wording is wrong in that case.
 - If the server dies after start-up, the window shows a failed page, not the error page.

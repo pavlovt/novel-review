@@ -482,6 +482,6 @@ def watch(state_path, every: float = 180.0, out=None, cfg=None) -> int:
         previous, last = snap, now
         if not snap["run"] or snap["run"]["status"] not in ("running", "paused"):
             return 0
-        if cfg is not None and snap["run"]["status"] == "paused" and not runner.run_active(cfg):
+        if cfg is not None and snap["run"]["status"] == "paused" and not runner.run_live(cfg, snap["run"]["id"]):
             return 0   # nothing runs it any more; it waits to be continued
         time.sleep(every)

@@ -19,5 +19,5 @@ Notes:
 - `ANTHROPIC_API_KEY` must be set as a user environment variable for the account that runs the task. Without it
   the run downloads books with no AI review.
 - The task starts when missed (`StartWhenAvailable`) and stops after 12 hours.
-- A second run while one is active exits with a "locked" message; nothing is corrupted.
+- A run started while another is going (in the app, say) goes beside it: the two never work on the same book, and take turns downloading from a site. Task Scheduler itself does not start the task again while it is still running.
 - Check results on the dashboard (`novel-review serve`).

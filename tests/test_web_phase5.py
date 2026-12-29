@@ -177,7 +177,7 @@ def test_default_run_starter_passes_the_ticked_sites(env, tmp_path, monkeypatch)
     from novel_review.web import run_screens as screens
     calls = []
     monkeypatch.setattr(anthropic, "Anthropic", lambda: object())
-    monkeypatch.setattr(runner, "run", lambda st, cfg, quotas, reviewer, **kw: calls.append((quotas, kw)))
+    monkeypatch.setattr(runner, "run", lambda st, cfg, quotas, reviewer, on_start, **kw: calls.append((quotas, kw)))
 
     class Now:  # runs the thread body at once
         def __init__(self, target, daemon=None):

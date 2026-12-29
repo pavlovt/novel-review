@@ -65,7 +65,7 @@ def test_the_dashboard_continues_a_run_that_nothing_works_on(web, ended):
     assert args[2:] == ({"fantasy": 2}, ["novelfull.com"]) and kw == {"resume_id": rid}
 
 
-def test_no_continue_while_another_run_goes_or_when_all_books_are_there(web):
+def test_no_continue_while_the_run_is_going_or_when_all_books_are_there(web):
     import os
     client, tmp, started = web
     with State(tmp / "t.db") as st:
@@ -74,10 +74,10 @@ def test_no_continue_while_another_run_goes_or_when_all_books_are_there(web):
         st.finish_run(full, "finished")
         rid = st.start_run({"fantasy": 1})
         st.finish_run(rid, "failed", "x")
-    lock = tmp / "lib" / "_run.lock"
-    lock.write_text(str(os.getpid()))
+    lock = tmp / "lib" / "_run.run-1-x.lock"       # this run goes in another process
+    lock.write_text(f"{os.getpid()} {rid}")
     assert "Continue</button>" not in client.get("/dashboard").text
-    assert "another run is going" in client.post(f"/run/{rid}/resume").text
+    assert "it is going already" in client.post(f"/run/{rid}/resume").text
     lock.unlink()
     assert "already has all its books" in client.post(f"/run/{full}/resume").text
     assert not started

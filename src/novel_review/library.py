@@ -13,6 +13,7 @@ import contextlib
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import zipfile
 from datetime import date
@@ -183,15 +184,30 @@ def new_batch(state: State, cfg: Config, quotas: dict[str, int], name: str = "")
     lang = cfg.language
     base = batch_folder_name(date.today().isoformat(), _safe_name(name), quotas)
     folder, n = base, 2
-    while state.find_batch(lang, folder) or (_root(cfg) / lang / INBOX / folder).exists():
-        folder = f"{base} ({n})"
-        n += 1
-    return state.add_batch(lang, name.strip(), folder)
+    while True:
+        while state.find_batch(lang, folder) or (_root(cfg) / lang / INBOX / folder).exists():
+            folder = f"{base} ({n})"
+            n += 1
+        try:
+            return state.add_batch(lang, name.strip(), folder)
+        except sqlite3.IntegrityError:
+            if not state.find_batch(lang, folder):
+                raise
+            # a run started at the same moment took this name: the next number
 
 
 def named_batch(state: State, lang: str, name: str) -> dict:
     """The batch with this folder name, made when it does not exist yet (legacy, added by hand)."""
-    return state.find_batch(lang, name) or state.get_batch(state.add_batch(lang, name, name))
+    found = state.find_batch(lang, name)
+    if found:
+        return found
+    try:
+        return state.get_batch(state.add_batch(lang, name, name))
+    except sqlite3.IntegrityError:   # made just now by a run beside this one
+        found = state.find_batch(lang, name)
+        if not found:
+            raise
+        return found
 
 
 def _batch_of(state: State, novel: dict, lang: str) -> dict:

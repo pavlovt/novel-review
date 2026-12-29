@@ -6,7 +6,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.41.0). All build phases from the plan are coded and tested
+**Status:** early development (0.42.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -95,8 +95,8 @@ a time. Each language has its own folder, and inside it one folder per batch:
   rename, delete empty batches, and move books between batches on **Runs**.
 - The database is shared by both languages: a book already downloaded, read or discarded in any
   earlier batch is never fetched again, and a copy of it on another site counts as a duplicate.
-- English and Russian runs have separate run locks (`_run.lock`, `_run.ru.lock` in `library_dir`),
-  so they can go at the same time.
+- Runs go side by side: a new one starts at once, never works on a book another run has, and takes
+  turns with it downloading from a site.
 
 Upgrading from 0.18: the database changes by itself. Move the files with
 `novel-review migrate-library` (check the list) and then `novel-review migrate-library --apply`.

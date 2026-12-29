@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse, StreamingResponse
 from markupsafe import Markup
 
@@ -134,11 +135,15 @@ def configs_by_language(config_path) -> dict:
         return {}
 
 
+START_WAIT = 30.0       # seconds to wait for a run to begin before answering anyway
+
+
 def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: list[str],
                         batch_name: str = "", batch_id: int | None = None,
                         resume_id: int | None = None, retry: list[int] | None = None, shared=()) -> None:
     """Start a run in a background thread (a batch of its own, named `batch_name` if you gave a
-    name, or the existing batch `batch_id`; or the earlier run `resume_id`, continued). The runner and the AI are imported lazily."""
+    name, or the existing batch `batch_id`; or the earlier run `resume_id`, continued). The runner and the AI are imported lazily.
+    Returns once the run has begun, beside any others that are going; raises when it could not begin."""
     from .. import runner
     from ..ai_review import Reviewer, make_client
     from ..openrouter import client_for
@@ -147,21 +152,27 @@ def default_run_starter(db_path, config_path, quotas: dict[str, int], sites: lis
         rules = st.active_rules()
     reviewer = Reviewer(make_client(), cfg, rules, free_client=client_for(cfg))
 
+    begun, ended, failed = threading.Event(), threading.Event(), []
+
+    def on_start(_run_id: int) -> None:
+        begun.set()
+        ended.set()
+
     def work() -> None:
         try:
             with State(db_path) as st:
-                runner.run(st, cfg, quotas, reviewer, sites=sites or None,
-                           batch_name=batch_name, batch_id=batch_id, resume_id=resume_id, retry=retry, shared=shared)
-        except Exception:
+                runner.run(st, cfg, quotas, reviewer, sites=sites or None, batch_name=batch_name,
+                           batch_id=batch_id, resume_id=resume_id, retry=retry, shared=shared, on_start=on_start)
+        except Exception as e:
+            failed.append(e)
             log.exception("background run failed")
+        finally:
+            ended.set()
 
-    thread = threading.Thread(target=work, daemon=True)
-    thread.start()
-    # give a continued run a moment to begin, so the page you come back to shows it running
-    for _ in range(30):
-        if resume_id is None or runner.get_control(resume_id) or not thread.is_alive():
-            break
-        time.sleep(0.1)
+    threading.Thread(target=work, daemon=True).start()
+    ended.wait(START_WAIT)   # so that the page you come back to shows the run, or why there is none
+    if failed and not begun.is_set():
+        raise failed[0]
 
 
 def _form(body: bytes) -> dict[str, list[str]]:
@@ -374,18 +385,18 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
         return found.get(lang), ru_path if lang == "ru" and ru_path.is_file() else main
 
     def can_continue(st, r: dict) -> bool:
-        """Whether a run has books left to find and no process is working on it."""
+        """Whether a run has books left to find and nothing is working on it."""
         if r["status"] == "running" or not runner.missing(st, r["id"]):
             return False
         c, _ = run_config(st, r["id"])
-        return c is not None and not runner.run_active(c, runner.lock_file(c))
+        return c is not None and runner.get_control(r["id"]) is None and not runner.run_live(c, r["id"])
 
     def is_idle(st, r: dict) -> bool:
         """Paused, and nothing works on it: the app was closed."""
         if r["status"] != "paused" or runner.get_control(r["id"]) is not None:
             return False
         c, _ = run_config(st, r["id"])
-        return c is None or not runner.run_active(c, runner.lock_file(c))
+        return c is None or not runner.run_live(c, r["id"])
 
     def dashboard_ctx() -> dict:
         with State(db_path) as st:
@@ -586,11 +597,11 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
     @app.post("/run/ru")
     async def run_start_ru(request: Request):
         """A run for Russian books: reviewed on author.today, downloaded from a free site."""
-        return _start_run(_form(await request.body()), forced_lang="ru")
+        return await run_in_threadpool(_start_run, _form(await request.body()), forced_lang="ru")
 
     @app.post("/run")
     async def run_start(request: Request):
-        return _start_run(_form(await request.body()))
+        return await run_in_threadpool(_start_run, _form(await request.body()))
 
     @app.post("/run/{run_id}/pause")
     def pause_run_route(run_id: int):
@@ -621,7 +632,7 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                 return _back("/dashboard", err=f"run #{run_id} already has all its books")
             if not can_continue(st, r):
                 return _back("/dashboard", err=f"run #{run_id} cannot be continued now: "
-                             + ("its config cannot be loaded" if c is None else "another run is going"))
+                             + ("its config cannot be loaded" if c is None else "it is going already"))
         try:
             run_starter(db_path, path, left, sites, resume_id=run_id)
         except Exception as e:  # noqa: BLE001 - shown to the user
@@ -700,9 +711,9 @@ def register(app: FastAPI, templates, db_path, config_path, run_starter=None,
                 return None, None, [], f"run #{run_id} not found"
             c, path = run_config(st, run_id)
             ctrl = runner.get_control(run_id)
-            if c is None or (ctrl is None and runner.run_active(c, runner.lock_file(c))):
+            if c is None or (ctrl is None and runner.run_live(c, run_id)):
                 return None, None, [], (f"the failed books cannot be {doing} now: "
-                                        + ("the config cannot be loaded" if c is None else "another run is going"))
+                                        + ("the config cannot be loaded" if c is None else "another process works on it"))
             if ctrl is not None and ctrl.is_stopped():
                 return None, None, [], f"run #{run_id} is stopping: try again when it has stopped"
             ids = runner.failed_books(st, c, run_id)

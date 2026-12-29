@@ -35,8 +35,8 @@ novel-review run --want fantasy=3 --want sci-fi=2 --name "Winter picks"
 | `--name NAME` | the batch's name. Default: the date and the categories. |
 
 It prints a summary per category (`got 3 of 3`, or `found 1 of 3` with the main reasons for the rejections), the
-books on the manual list, the duplicates skipped, the books held and the tokens used. A second run of the same
-language while one is going stops with `another run is in progress`. It exits with 1 when the run failed.
+books on the manual list, the duplicates skipped, the books held and the tokens used. A run started while another is
+going, here or in the app, goes beside it: the two never work on the same book. It exits with 1 when the run failed.
 
 ## serve
 

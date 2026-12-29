@@ -55,7 +55,8 @@ class World:
         self.cfg.sites = {"novelfull.com": Site(adapter="novelfull")}
         self.cfg.off_sites = {}
         self.books, self.downloads, self.discovered = books, [], []
-        self.state = State(tmp_path / "s.db")
+        self.state_path = tmp_path / "s.db"
+        self.state = State(self.state_path)
         self.lock = tmp_path / "run.lock"
 
     def discover(self, host, adapter, genres, pages=1, limit=None, start_page=1, skip=None):
@@ -190,34 +191,74 @@ def test_approved_without_file_is_downloaded_without_review(world):
     assert world.state.get_novel(nid)["state"] == "inbox"
 
 
-def test_lock_blocks_overlapping_run(world):
-    world.lock.write_text(str(os.getpid()))       # held by a live process
-    with pytest.raises(runner.RunLocked):
-        world.run({"fantasy": 1}, FakeReviewer())
-
-
 def dead_pid():
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     p.wait()
     return p.pid
 
 
-def test_lock_of_a_dead_process_is_replaced(world):
-    world.lock.write_text(str(dead_pid()))
+def mark(world, pid, run_id=""):
+    """The marker of a run that goes beside this one."""
+    path = world.lock.with_name(f"{world.lock.stem}.run-{pid}-x.lock")
+    path.write_text(f"{pid} {run_id}")
+    return path
+
+
+def test_a_run_goes_beside_another_one(world):
+    other = world.state.start_run({"fantasy": 1})
+    theirs = mark(world, os.getpid(), other)
+    world.lock.write_text(str(os.getpid()))       # and a download outside a run
     s = world.run({"fantasy": 1}, FakeReviewer())
-    assert s.quotas["fantasy"] == (1, 1) and not world.lock.exists()
+    assert s.quotas["fantasy"] == (1, 1)
+    assert theirs.exists() and world.lock.exists()
+    assert world.state.get_run(other)["status"] == "running"
+    assert list(world.lock.parent.glob("*.run-*.lock")) == [theirs]   # ours is gone
+    assert not world.state.db.execute("SELECT * FROM claims").fetchall()
 
 
-def test_unreadable_lock_still_blocks(world):
-    world.lock.write_text("")
+def test_a_run_that_is_going_is_not_continued_twice(world):
+    old = world.state.start_run({"fantasy": 1})
+    mark(world, os.getpid(), old)
+    with pytest.raises(runner.RunLocked, match="going already"):
+        world.run({}, FakeReviewer(), resume_id=old)
+
+
+def test_a_download_outside_a_run_waits_for_the_runs(world):
+    mark(world, os.getpid(), 1)
     with pytest.raises(runner.RunLocked):
-        world.run({"fantasy": 1}, FakeReviewer())
+        runner._acquire(world.lock)
+    assert not world.lock.exists()
 
 
-def test_interrupted_run_is_set_aside_by_the_next_run(world):
+def test_the_marker_of_a_dead_process_does_not_count(world):
+    stale = mark(world, dead_pid(), 1)
+    runner._acquire(world.lock)
+    assert not stale.exists() and world.lock.exists()
+
+
+def test_a_book_another_run_works_on_is_left_to_it(world):
+    first = world.books[0]
+    nid = world.state.add_novel(url=first.url, site=first.site, title=first.title, genres=first.genres)
+    assert world.state.claim(nid, "another run", os.getpid(), lambda pid: True)
+    reviewer = FakeReviewer()
+    s = world.run({"fantasy": 1}, reviewer)
+    assert s.quotas["fantasy"] == (1, 1) and first.title not in s.downloaded
+    assert world.state.get_novel(nid)["state"] == "candidate"
+
+
+def test_the_claim_of_a_dead_process_is_taken_over(world):
+    nid = world.state.add_novel(url="novelfull.com/c.html", site="novelfull.com", title="C")
+    assert world.state.claim(nid, "old", dead_pid(), runner._pid_alive)
+    assert world.state.claim(nid, "new", os.getpid(), runner._pid_alive)
+    assert not world.state.claim(nid, "third", os.getpid(), runner._pid_alive)
+    world.state.unclaim("new")
+    assert world.state.claim(nid, "third", os.getpid(), runner._pid_alive)
+
+
+def test_interrupted_run_is_left_paused_by_the_next_run(world):
     old = world.state.start_run({"fantasy": 1})        # a run that died without finishing
     s = world.run({"fantasy": 1}, FakeReviewer())
-    assert world.state.get_run(old)["status"] == "stopped"
+    assert world.state.get_run(old)["status"] == "paused"
     assert "interrupted" in world.state.get_run(old)["summary"]
     assert world.state.get_run(s.run_id)["status"] == "finished"
 
@@ -509,3 +550,40 @@ def test_approved_books_held_back_for_a_busy_site_count_toward_the_quota(world):
     assert rv.screened == [] and rv.reviewed == []             # nothing new was looked at
     assert s.quotas["fantasy"] == (3, 3) and not s.errors
     assert len(world.state.all_novels("inbox")) == 3
+
+
+def test_two_runs_at_once_share_no_book_and_take_turns_on_a_site(world):
+    """The real runner, twice at the same time, over the same list of books."""
+    busy, most, downloaded = [], [], []
+
+    def slow(url, out_dir, rate_limit=None):
+        busy.append(url)
+        most.append(len(busy))
+        time.sleep(0.05)
+        busy.remove(url)
+        downloaded.append(url)
+        return world.download(url, out_dir, rate_limit)
+
+    summaries, errors = [], []
+
+    def go():
+        state = State(world.state_path)
+        try:
+            summaries.append(runner.run(state, world.cfg, {"fantasy": 2}, FakeReviewer(), discover_fn=world.discover,
+                                        sample_fn=world.sample, download_fn=slow, hcfg=H, lock_path=world.lock))
+        except Exception as e:  # noqa: BLE001 - shown by the assert below
+            errors.append(e)
+        finally:
+            state.close()
+
+    threads = [threading.Thread(target=go) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not errors and len(summaries) == 2
+    assert [s.quotas["fantasy"] for s in summaries] == [(2, 2), (2, 2)]
+    assert len(downloaded) == len(set(downloaded)) == 4
+    assert max(most) == 1
+    assert not list(world.lock.parent.glob("*.run-*.lock"))
+    assert not world.state.db.execute("SELECT * FROM claims").fetchall()

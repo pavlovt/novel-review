@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -59,6 +60,12 @@ CREATE TABLE IF NOT EXISTS duplicate_links (
     status TEXT NOT NULL,              -- possible / same / different
     score REAL, ts TEXT NOT NULL,
     PRIMARY KEY (novel_a, novel_b), CHECK (novel_a < novel_b)
+);
+-- the book a run (or a download) is working on, so that runs side by side never share one
+CREATE TABLE IF NOT EXISTS claims (
+  novel_id INTEGER PRIMARY KEY REFERENCES novels(id) ON DELETE CASCADE,
+  owner TEXT NOT NULL,
+  pid INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY,
@@ -234,6 +241,31 @@ class State:
                 if self.db.execute("PRAGMA user_version").fetchone()[0] <= step:
                     raise
 
+    def claim(self, novel_id: int, owner: str, pid: int, alive: Callable[[int], bool]) -> bool:
+        """Take a book for `owner`. False while another owner, whose process lives, has it."""
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO claims (novel_id, owner, pid) VALUES (?, ?, ?)",
+                            (novel_id, owner, pid))
+        held = self.db.execute("SELECT owner, pid FROM claims WHERE novel_id=?", (novel_id,)).fetchone()
+        if held is not None and held["owner"] == owner:
+            return True
+        if held is not None and alive(held["pid"]):
+            return False
+        with self.db:   # its process died: take it over, unless someone else was quicker
+            if held is None:
+                cur = self.db.execute("INSERT OR IGNORE INTO claims (novel_id, owner, pid) VALUES (?, ?, ?)",
+                                      (novel_id, owner, pid))
+            else:
+                cur = self.db.execute("UPDATE claims SET owner=?, pid=? WHERE novel_id=? AND owner=?",
+                                      (owner, pid, novel_id, held["owner"]))
+        return cur.rowcount == 1
+
+    def unclaim(self, owner: str, novel_id: int | None = None) -> None:
+        """Let go of one book of `owner`, or of all of them."""
+        where, values = ("owner=?", (owner,)) if novel_id is None else ("owner=? AND novel_id=?", (owner, novel_id))
+        with self.db:
+            self.db.execute(f"DELETE FROM claims WHERE {where}", values)
+
     def close(self) -> None:
         self.db.close()
 
@@ -250,12 +282,18 @@ class State:
         if row:
             return row["id"]
         now = _now()
-        with self.db:
-            cur = self.db.execute(
-                f"INSERT INTO novels ({','.join(_NOVEL_COLS)}, created, updated) "
-                f"VALUES ({','.join('?' * len(_NOVEL_COLS))}, ?, ?)",
-                (*_encode(fields, _NOVEL_COLS), now, now),
-            )
+        try:
+            with self.db:
+                cur = self.db.execute(
+                    f"INSERT INTO novels ({','.join(_NOVEL_COLS)}, created, updated) "
+                    f"VALUES ({','.join('?' * len(_NOVEL_COLS))}, ?, ?)",
+                    (*_encode(fields, _NOVEL_COLS), now, now),
+                )
+        except sqlite3.IntegrityError:   # a run beside this one stored it just now
+            row = self.db.execute("SELECT id FROM novels WHERE url=?", (fields["url"],)).fetchone()
+            if row is None:
+                raise
+            return row["id"]
         return cur.lastrowid
 
     def site_means(self, min_novels: int = 10) -> dict[str, float]:

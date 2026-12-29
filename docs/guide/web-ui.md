@@ -18,15 +18,15 @@ The page the app opens on. If there is no Anthropic API key, a warning at the to
 
 What is going on now, updated live while a run is `running` or `paused`.
 
-- **Current run**: only active runs (`running` or `paused`) appear at the top, one panel per active language (when no
+- **Current run**: only active runs (`running` or `paused`) appear at the top, one panel each, the newest first (when no
   run is active, it links to **New run**). Click a panel's title to fold or open it. With one run going its panel starts open; with
-  two, both start folded, and a folded panel still shows the books found, the downloads, the failures and what the run is
+  more, they start folded, and a folded panel still shows the books found, the downloads, the failures and what the run is
   doing. The dashboard remembers what you folded or opened, and the buttons work on a folded run too. Each panel shows:
   - live activity (which site and page is being discovered, or which book and review stage is running now), start
     time and elapsed duration, batch link, site filter, per-category quota progress bars, and summary counters;
   - **Pause**, **Resume** and **Stop** buttons for runs controlled by this server. **Pause** holds the run at
-    checkpoints and stops queued downloads from starting; **Stop** finishes the run with status `stopped`, releases
-    the lock, keeps already downloaded books, and does not record cancelled queued downloads as errors;
+    checkpoints and stops queued downloads from starting; **Stop** finishes the run with status `stopped`,
+    keeps already downloaded books, and does not record cancelled queued downloads as errors;
   - **Change categories**: see below;
   - **Books in this run** (what is being reviewed or downloaded first, what is done last), **Failed** books (when and
     why each one failed, and when it is tried again) and **Rejected** books, each with a status
@@ -61,7 +61,12 @@ What is going on now, updated live while a run is `running` or `paused`.
   (`got / wanted`) and the summary. A run that ended without all its
   books (failed, stopped or short) has a **Continue** button here and under **Recent runs**: the same run goes on, in the
   same folder and with the same sites, for the books still missing. Closing the app leaves a run paused, with
-  **Continue** in its panel. Starting a new run sets a paused one aside as stopped; it can still be continued later.
+  **Continue** in its panel.
+- **Runs side by side**: a new run starts at once, whatever other runs there are, going or paused, and leaves them
+  as they are. The runs never work on the same book, and take turns downloading from a site, so two runs on one
+  site are not faster than one. Each still lists and samples the site's books by itself, so the site gets more
+  requests than from one run. Downloads outside a run (**Download now**, favorites, read books) wait until no run
+  is going or paused.
 - **Recent runs** and the number of novels in each state.
 
 ## Log
