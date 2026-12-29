@@ -76,11 +76,12 @@ def _fake_http(routes: dict):
 # --- config & adapters registry ---------------------------------------------------------------
 
 def test_config_adapters_and_free_only_validation():
-    for name in ("authortoday", "litmarket", "litnet", "fanfics", "ficbook", "fb2top"):
+    for name in ("authortoday", "litmarket", "litnet", "fanfics", "ficbook", "fb2top", "flibusta"):
         assert name in ADAPTERS and name in LAYOUTS
     ru = load_config("config.ru.yaml")
     assert set(ru.sites) == {
         "author.today", "litmarket.ru", "litnet.com", "fanfics.me", "ficbook.net", "fb2.top",
+        "flibusta.site",
     }
     assert ru.sites["litmarket.ru"].free_only is True
     assert ru.sites["litnet.com"].free_only is True

@@ -14,6 +14,8 @@ WEB = ROOT / "src" / "novel_review" / "web"
 datas = [
     (str(WEB / "templates"), "novel_review/web/templates"),
     (str(WEB / "static"), "novel_review/web/static"),
+    # this app's crawlers for lncrawl: copied into lncrawl's data folder, never imported here
+    (str(WEB.parent / "lncrawl_sources"), "novel_review/lncrawl_sources"),
 ]
 hiddenimports = collect_submodules("novel_review")
 # lncrawl-scraper installs the top-level package `scraper`; it drives curl_cffi.

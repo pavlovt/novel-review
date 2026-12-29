@@ -34,6 +34,10 @@ def default_index_path(home: Path | None = None, env=None) -> Path | None:
     return max(found, key=lambda f: f.stat().st_mtime) if found else None
 
 
+# the sites of the crawlers in lncrawl_sources/ (see engine.install_crawlers): address, language
+OWN_SOURCES = (("https://www.lixnov.com/", "en"),)
+
+
 @dataclass
 class Source:
     base_urls: list[str]
@@ -75,8 +79,13 @@ class SourceIndex:
 
     @classmethod
     def load(cls, path: str | Path) -> SourceIndex:
+        """The index file plus the sites of this app's own crawlers (`OWN_SOURCES`), which
+        lncrawl loads from its user sources folder and does not list in its index."""
         with open(path, encoding="utf-8") as f:
-            return cls.from_data(json.load(f))
+            index = cls.from_data(json.load(f))
+        own = [Source(base_urls=[u], language=lang, hosts={host_of(u)})
+               for u, lang in OWN_SOURCES if host_of(u) not in index._by_host]
+        return cls(index.sources + own) if own else index
 
     def find(self, url: str) -> Source | None:
         return self._by_host.get(host_of(url))

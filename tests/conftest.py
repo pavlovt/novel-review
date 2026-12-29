@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from novel_review import cycles, discovery, russian_sources
+from novel_review import cycles, discovery, engine, russian_sources
 
 
 class _NoNetworkSession:
@@ -50,6 +50,8 @@ def _no_real_http(monkeypatch):
     monkeypatch.setattr(russian_sources, "MIN_INTERVAL", 0.0)
     monkeypatch.setattr(russian_sources, "_HOST_INTERVAL", {})
     monkeypatch.setattr(discovery, "make_scraper", _no_scraper)
+    # no test writes into the real lncrawl data folder (tests/test_lixnov.py installs into its own)
+    monkeypatch.setattr(engine, "_ensure_crawlers", lambda: None)
     # a Russian book is in no cycle, unless a test says otherwise (tests/test_cycles.py)
     monkeypatch.setattr(cycles, "find_cycle", lambda url, link, get=None: None)
 

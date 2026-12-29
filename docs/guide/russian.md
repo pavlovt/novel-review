@@ -23,6 +23,7 @@ The shipped `config.ru.yaml` browses and reviews books on these sites:
 | fanfics.me | originals |
 | ficbook.net | originals |
 | fb2.top | its catalogue |
+| flibusta.site | its genre lists, newest first |
 
 author.today has likes rather than ratings, and its listing is read most liked first. Its listing does not show
 chapter counts either, so the rating and chapter filters are off (`min_bayesian_rating: 0`, `min_chapters: 0`). 
@@ -64,6 +65,8 @@ Each site shows its cycles differently, and all of them are read:
 | fanfics.me | the series link on the book's own page |
 | fb2.top | the series link on the book's own page; the list there is newest first and is turned round |
 
+flibusta.site is the exception: its books are not put into cycles, so every book there is an entry of its own.
+
 If a site cannot be read at that moment, the book is not judged alone: it is recorded as an error and tried again.
 
 ## The download chain
@@ -78,6 +81,9 @@ Where a site offers a direct EPUB or FB2 file, it is used before reading the boo
 - **litmarket.ru, litnet.com**: the site's own reader; if the book is paid or not complete there, the same search
   elsewhere. The free fragment of a paid book is never taken for the book.
 - **fanfics.me, ficbook.net, fb2.top**: from the site itself.
+- **flibusta.site**: the book's FB2 file, converted to EPUB, else the site's own EPUB. A book the site no longer
+  offers as a file (withdrawn, or kept only as PDF or DjVu) and a file with LitRes excerpt marks have no copy.
+  It is not searched for copies of other sites' books.
 
 Every request to a site is paced. A file over 200 MB is refused.
 

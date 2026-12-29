@@ -171,6 +171,7 @@ sites:                                           # the novels come from these si
   novelfull.com:      {adapter: novelfull,     preferred: 1}
   freewebnovel.com:   {adapter: freewebnovel,  preferred: 2}
   readnovelfull.com:  {adapter: readnovelfull, preferred: 3}
+  lixnov.com:         {adapter: lixnov,        preferred: 4, rate_limit: 3}   # ten genres only; downloaded by this app's own lncrawl crawler
   novelcool.com:      {adapter: novelcool,     preferred: 5, enabled: false}   # down in December 2026 (504, expired certificate)
   # not enabled: novelbin.com (503 to plain requests, needs a Cloudflare-capable adapter)
   # not enabled: libread.com (lncrawl 4.14 downloads only the first 40 chapters of any libread book)

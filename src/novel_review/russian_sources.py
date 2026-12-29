@@ -11,6 +11,8 @@ Sites covered alongside ``samlib.ru``:
 - ``ficbook.net``: direct EPUB first, else part pages (skips Cloudflare security challenges).
 - ``fb2.top``: direct EPUB (Samizdat) or FB2 converted to EPUB via ``fb2.fb2_to_epub`` (rejects
   LitRes trial excerpts and skips 503 cookie gates / 403 blocks cleanly).
+- ``flibusta.site``: the book's FB2 file converted to EPUB, else the site's own EPUB (rejects
+  LitRes excerpts; a book the site no longer offers as a file has no copy).
 
 No anti-bot challenge, CAPTCHA, login wall, or HTTP 403 block is ever bypassed.
 
@@ -42,14 +44,14 @@ from rapidfuzz import fuzz
 
 from . import engine, fb2, samlib
 from .dedup import fetch_url
-from .discovery import fanfics, fb2top, ficbook, litmarket, litnet
+from .discovery import fanfics, fb2top, ficbook, flibusta, litmarket, litnet
 from .engine import Chapter, EngineError, NovelInfo
 from .sources_index import host_of
 
 log = logging.getLogger(__name__)
 
 PAID_HOSTS = {"author.today"}
-RU_DIRECT_HOSTS = {"litmarket.ru", "litnet.com", "fanfics.me", "ficbook.net", "fb2.top"}
+RU_DIRECT_HOSTS = {"litmarket.ru", "litnet.com", "fanfics.me", "ficbook.net", "fb2.top", "flibusta.site"}
 RU_HOSTS = PAID_HOSTS | RU_DIRECT_HOSTS | {"samlib.ru"}
 
 UA = samlib.UA
@@ -1006,6 +1008,93 @@ def download_fb2top(
     raise samlib.NoFreeCopy(f"fb2.top: no downloadable file found for {clean_url}")
 
 
+# --- flibusta.site ----------------------------------------------------------------------------
+
+_FLIBUSTA = "flibusta.site"
+_FLIBUSTA_KINDS = ("fb2", "epub")   # the FB2 is the book as it was added; the EPUB is made from it by the site
+
+
+def _flibusta_page(url: str, get: HttpGet) -> tuple[str, str]:
+    """(address, html) of a Flibusta book's page. ``NoFreeCopy`` when the address names no book
+    or the page offers neither FB2 nor EPUB; ``SamlibError`` (tried again) when the site says
+    it is overloaded."""
+    bid = flibusta.book_id(url)
+    if not bid:
+        raise samlib.NoFreeCopy(f"{_FLIBUSTA}: no book number in {url}")
+    page_url = f"https://{_FLIBUSTA}/b/{bid}"
+    page = _fetch_text(page_url, _FLIBUSTA, get)
+    if not flibusta.has_file(page):
+        if flibusta.is_overloaded(page):
+            raise samlib.SamlibError(f"{_FLIBUSTA}: the server says it is overloaded")
+        raise samlib.NoFreeCopy(f"{_FLIBUSTA}: {page_url} offers no FB2 or EPUB file "
+                                "(withdrawn, or kept in another format)")
+    return page_url, page
+
+
+def _flibusta_files(page_url: str, get: HttpGet):
+    """Yield ``(kind, bytes)`` for the book's FB2 and then its EPUB, each as far as the site
+    gives it. A refusal by a challenge or 403 is ``BlockedError``; an answer worth another try
+    (429, 5xx, "overloaded") is raised as ``SamlibError`` after both kinds were tried."""
+    later: samlib.SamlibError | None = None
+    for kind in _FLIBUSTA_KINDS:
+        try:
+            res = _fetch_direct_checked(f"{page_url}/{kind}", page_url, get, timeout=300)
+        except samlib.NoFreeCopy:
+            raise
+        except samlib.SamlibError as e:
+            later = later or e
+            continue
+        if res is None:
+            continue
+        status, hdrs, data = res
+        _check_access(status, hdrs, data, _FLIBUSTA)
+        if status == 200 and (data.startswith(b"PK") or b"<FictionBook" in data[:4096]):
+            yield kind, data
+        elif status in _RETRY_STATUS or status >= 500 or (
+                status == 200 and flibusta.is_overloaded(data[:8192].decode("utf-8", "ignore"))):
+            later = later or samlib.SamlibError(f"{_FLIBUSTA}: the {kind} file of {page_url} "
+                                                f"could not be fetched (HTTP {status})")
+    if later is not None:
+        raise later
+
+
+def download_flibusta(
+    url: str,
+    out_dir: str | Path,
+    title: str = "",
+    author: str = "",
+    get: HttpGet | None = None,
+) -> Path:
+    get = get or http_get
+    page_url, page = _flibusta_page(url, get)
+    cand = flibusta.parse_novel(page, page_url)
+    book_title = title or cand.title
+    book_author = author or (cand.author or "")
+    out_path = _out_file(out_dir, book_author, book_title or "book")
+    excerpt = False
+    for kind, data in _flibusta_files(page_url, get):
+        try:
+            saved = _save_direct_bytes(kind, data, out_path, title=book_title, author=book_author)
+        except fb2.TrialFragmentError:
+            excerpt = True
+            continue
+        if saved is not None:
+            return saved
+    if excerpt:
+        raise samlib.NoFreeCopy(f"{_FLIBUSTA}: the file of {page_url} is a LitRes excerpt, not the whole book")
+    raise samlib.NoFreeCopy(f"{_FLIBUSTA}: no readable FB2 or EPUB file for {page_url}")
+
+
+def _flibusta_sample(url: str, first: int, last: int, get: HttpGet) -> tuple[NovelInfo, list[Chapter]]:
+    page_url, _ = _flibusta_page(url, get)
+    for kind, data in _flibusta_files(page_url, get):
+        got = _sample_file(kind, data, first, last, page_url)
+        if got is not None:
+            return got
+    raise samlib.NoFreeCopy(f"{_FLIBUSTA}: the file of {page_url} gives no text "
+                            "(a LitRes excerpt, or a file that cannot be read)")
+
+
 # --- native sampling --------------------------------------------------------------------------
 
 def _slice(items: list, first: int, last: int) -> list:
@@ -1061,7 +1150,7 @@ def sample_russian(
     fallback_sample: Callable | None = None,
     get: HttpGet | None = None,
 ) -> tuple[NovelInfo, list[Chapter]]:
-    """Sample ``first`` + ``last`` chapters natively for the 5 new Russian hosts.
+    """Sample ``first`` + ``last`` chapters natively for the hosts in ``RU_DIRECT_HOSTS``.
 
     Prefers direct EPUB/FB2 download when offered on the page. ``author.today`` and all
     other hosts pass straight through to ``fallback_sample`` (``engine.sample`` when left
@@ -1184,6 +1273,9 @@ def _sample_native(host: str, url: str, first: int, last: int,
                                html_lib.escape(_fb2top_reader_text(phtml))))
         return NovelInfo(title=cand.title, url=clean_url, authors=cand.author or "",
                          chapter_count=len(part_urls)), chs
+
+    if host == _FLIBUSTA:
+        return _flibusta_sample(url, first, last, get)
 
     raise EngineError(f"no native sampler for {host}")
 
@@ -1404,6 +1496,9 @@ def download_russian(
 
     if host == "fb2.top":
         return download_fb2top(url, out_dir, title=title, author=author, get=getter)
+
+    if host == _FLIBUSTA:
+        return download_flibusta(url, out_dir, title=title, author=author, get=getter)
 
     if host == "samlib.ru":
         return samlib.fetch_epub(row, out_dir, cache, _adapt_samlib_get(getter))

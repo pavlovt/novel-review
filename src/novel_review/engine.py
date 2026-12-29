@@ -185,9 +185,62 @@ def _run_full(args: list[str], exe: str | os.PathLike | None, timeout: float,
     return _run_once(args, exe, timeout, stall)
 
 
+CRAWLERS_DIR = Path(__file__).parent / "lncrawl_sources"   # this app's own crawlers for lncrawl
+_crawlers_lock = threading.Lock()
+_crawlers_done: set[Path] = set()   # the lncrawl data folders that got the crawlers in this process
+
+
+def lncrawl_data_dir(env=None, home: Path | None = None, windows: bool | None = None) -> Path:
+    """lncrawl's data folder, found the way lncrawl finds it: LNCRAWL_DATA_PATH, else
+    %APPDATA%\\LNCrawl on Windows and ~/.lncrawl elsewhere."""
+    env = os.environ if env is None else env
+    home = Path(home) if home else Path.home()
+    if env.get("LNCRAWL_DATA_PATH"):
+        return Path(env["LNCRAWL_DATA_PATH"]).absolute()
+    if os.name == "nt" if windows is None else windows:
+        return Path(env.get("APPDATA") or home) / "LNCrawl"
+    return home / ".lncrawl"
+
+
+def install_crawlers(data_dir: str | os.PathLike | None = None,
+                     source_dir: str | os.PathLike | None = None) -> list[Path]:
+    """Give lncrawl this app's own crawlers (lixnov.com): each file of `lncrawl_sources` is
+    copied into lncrawl's user sources folder, from which lncrawl loads crawlers that are not in
+    its own list. A copy that is already the same is left alone. Returns the files written."""
+    src = Path(source_dir) if source_dir else CRAWLERS_DIR
+    dst = (Path(data_dir) if data_dir else lncrawl_data_dir()) / "sources" / "novel_review"
+    written = []
+    for f in sorted(src.glob("*.py")):
+        data, to = f.read_bytes(), dst / f.name
+        if to.is_file() and to.read_bytes() == data:
+            continue
+        dst.mkdir(parents=True, exist_ok=True)
+        tmp = to.with_name(f"_{to.name}.{os.getpid()}.tmp")   # lncrawl skips files that start with _
+        tmp.write_bytes(data)
+        os.replace(tmp, to)
+        written.append(to)
+    return written
+
+
+def _ensure_crawlers() -> None:
+    """`install_crawlers` once per process and data folder; a failure is logged, not raised:
+    every other site still works without them."""
+    try:
+        where = lncrawl_data_dir()
+        with _crawlers_lock:
+            if where in _crawlers_done:
+                return
+            for f in install_crawlers(where):
+                log.info("lncrawl crawler installed: %s", f)
+            _crawlers_done.add(where)
+    except OSError as e:
+        log.warning("this app's lncrawl crawlers could not be installed: %s", e)
+
+
 def _run_once(args: list[str], exe: str | os.PathLike | None, timeout: float,
               stall: float) -> tuple[str, str]:
     """(stdout, stderr) of one lncrawl run; stdout has its ANSI codes removed."""
+    _ensure_crawlers()
     # COLUMNS stops rich from wrapping the artifact path across lines.
     env = {**os.environ, "COLUMNS": "1000", "NO_COLOR": "1"}
     cmd = [find_lncrawl(exe), *args]

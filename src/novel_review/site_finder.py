@@ -52,7 +52,7 @@ def quick_scraper(base: str):
 def check(host: str, genre: str = "Fantasy", adapters=SHARED["en"], make: Callable = quick_scraper,
           sample: Callable = engine.sample, gate: threading.Semaphore | None = None) -> Result:
     """Test one site for real: its pages, then the first and last chapter of one of its books."""
-    base = f"https://{host}"
+    base = discovery.base_url(host)
     scraper = make(base)
     try:
         scraper.get_soup(base)

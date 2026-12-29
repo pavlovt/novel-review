@@ -6,7 +6,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.45.0). All build phases from the plan are coded and tested
+**Status:** early development (0.46.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -21,6 +21,11 @@ pipx install lightnovel-crawler==4.14.0
 
 The downloads are checked against lncrawl 4.14.0. It needs Python 3.13 or older (its `grpcio` and
 `zstd` dependencies have no 3.15 builds), so add `--python <path to python 3.13>` if your default is newer.
+
+`lixnov.com` is not among lncrawl's own sites: novel-review brings a crawler for it
+(`src/novel_review/lncrawl_sources/lixnov.py`, GPL-3.0 as a plug-in of lncrawl) and copies it into
+lncrawl's data folder (`sources/novel_review/`) before it runs lncrawl. The site has ten genres;
+a category whose genres it does not have gets no books from it.
 
 Before a real run:
 
@@ -126,13 +131,15 @@ A separate run selected via the language dropdown (**New run** → choose **Russ
 
 - **Find and review:** `author.today` (add `free_only: true` to browse only free works),
   `litmarket.ru` (`free_only: true`), `litnet.com` (`free_only: true`), `fanfics.me` (Originals),
-  `ficbook.net` (Originals), and `fb2.top`. The AI reviews Russian text with Russian checks and
+  `ficbook.net` (Originals), `fb2.top`, and `flibusta.site` (genre lists read newest first). The AI
+  reviews Russian text with Russian checks and
   Russian prompts. Where supported, direct EPUB/FB2 downloads are preferred over chapter scraping.
 - **Download and FB2 conversion:** Free `author.today` works download directly via `lncrawl`; paid
   ones search `samlib.ru` (author index cached two weeks, 1.5s pacing, title/volume and >=60% size
   checks) and then fall back across `litmarket.ru`, `litnet.com`, `fanfics.me`, `ficbook.net`, and
-  `fb2.top`. FB2/FB2.ZIP files (including from `fb2.top`) are converted to EPUB automatically, and
-  LitRes preview excerpts are rejected. Anti-bot challenges, Cloudflare gates, 18+ login walls, and
+  `fb2.top`. `flibusta.site` books come as the site's FB2 file (else its EPUB); it is not one of
+  the fallback sites. FB2/FB2.ZIP files (including from `fb2.top` and `flibusta.site`) are
+  converted to EPUB automatically, and LitRes preview excerpts are rejected. Anti-bot challenges, Cloudflare gates, 18+ login walls, and
   HTTP 403 blocks are detected and skipped cleanly without bypassing them.
 - **No free copy: the manual list.** A book the AI accepts when no free copy is available shows up
   under **Manual list** with its link. In an English run it counts toward the quota; in a Russian run

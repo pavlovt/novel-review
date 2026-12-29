@@ -14,6 +14,7 @@ LANGUAGES = ("en", "ru")   # the languages the text checks and AI prompts know
 ADAPTERS = (
     "novelfull", "freewebnovel", "readnovelfull", "novelcool", "authortoday",
     "litmarket", "litnet", "fanfics", "ficbook", "fb2top", "novelfullnet", "madara",
+    "flibusta", "lixnov",
 )  # the site layouts in discovery.LAYOUTS
 
 

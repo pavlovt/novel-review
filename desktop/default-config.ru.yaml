@@ -2,7 +2,7 @@
 # The desktop app copies this file to its data folder on first start as config.ru.yaml.
 # Edit it there (or on the Configuration page of the app); it is never overwritten afterwards.
 # Books are discovered and reviewed across author.today, litmarket.ru, litnet.com (free),
-# fanfics.me (Originals), ficbook.net (Originals), and fb2.top. Direct EPUB/FB2 downloads are
+# fanfics.me (Originals), ficbook.net (Originals), fb2.top, and flibusta.site. Direct EPUB/FB2 downloads are
 # preferred over chapter scraping; FB2 files are converted to EPUB automatically. Paid author.today
 # works fall back across samlib.ru and the other free sources; misses go to the Manual list.
 language: ru
@@ -103,6 +103,7 @@ sites:
   fanfics.me: {adapter: fanfics, preferred: 4}
   ficbook.net: {adapter: ficbook, preferred: 5}
   fb2.top: {adapter: fb2top, preferred: 6}
+  flibusta.site: {adapter: flibusta, preferred: 7}  # genre lists are read newest first; files with LitRes excerpt marks are refused
 
 search: {enabled: false}
 

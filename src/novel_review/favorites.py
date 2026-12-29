@@ -28,7 +28,8 @@ from .state import State
 log = logging.getLogger(__name__)
 _monotonic, _sleep = time.monotonic, time.sleep   # the pacing clock (tests replace these)
 # sites whose chapter count is read from the latest chapter's title ("Chapter 590: ...")
-_NUMBERED_HOSTS = {"novelfull.com", "readnovelfull.com", "freewebnovel.com", "novelcool.com"}
+_NUMBERED_HOSTS = {"novelfull.com", "readnovelfull.com", "freewebnovel.com", "novelcool.com",
+                   "lixnov.com"}
 _HEADING = re.compile(rb"<(h1|h2|title)\b[^>]*>(.*?)</\1>", re.DOTALL | re.IGNORECASE)
 _NUMBER = re.compile(rb"Chapter\s+(\d+)", re.IGNORECASE)
 

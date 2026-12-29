@@ -18,9 +18,11 @@ from . import (
     fanfics,
     fb2top,
     ficbook,
+    flibusta,
     freewebnovel,
     litmarket,
     litnet,
+    lixnov,
     madara,
     novelcool,
     novelfull,
@@ -39,6 +41,7 @@ class Layout:
     listing_url: object     # (base_url, genre_or_sort, page) -> str
     search: object = None   # (scraper, base_url, title) -> html of the site's own search
     genres: frozenset[str] | None = None   # the Russian genre names it has, casefolded; None: any name is tried
+    only_genres: bool = False   # the site has no other list than those in `genres`: any other name is passed over
 
 
 def _searching(path: str, **field):
@@ -78,7 +81,22 @@ LAYOUTS = {
                       ficbook.listing_url),
     "fb2top": Layout("fb2top", fb2top.parse_listing, fb2top.parse_novel,
                      fb2top.listing_url, genres=frozenset(fb2top._BY_CASE)),
+    "flibusta": Layout("flibusta", flibusta.parse_listing, flibusta.parse_novel,
+                       flibusta.listing_url, genres=frozenset(flibusta._BY_CASE)),
+    "lixnov": Layout("lixnov", lixnov.parse_listing, lixnov.parse_novel, lixnov.listing_url,
+                     lambda scraper, base, title: str(scraper.get_soup(lixnov.search_url(base, title))),
+                     genres=lixnov.KNOWN, only_genres=True),
 }
+
+
+# sites that answer only under www. (the name without it does not resolve); the app itself
+# names every site without www.
+WWW_ONLY = frozenset({"lixnov.com"})
+
+
+def base_url(site: str) -> str:
+    """The address the pages of a site (a host such as novelfull.com) are fetched from."""
+    return f"https://www.{site}" if site in WWW_ONLY else f"https://{site}"
 
 
 def _call_with_free(fn, *args, free_only: bool = False):
@@ -125,7 +143,7 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
     genres to one listing). With `rate_limit` (requests per second, as in the site config) two
     page fetches are at least 1/rate_limit seconds apart, also across calls sharing a `memo`."""
     layout = LAYOUTS[adapter]
-    base = f"https://{site}"
+    base = base_url(site)
     scraper = scraper or make_scraper(base)
     gap = 1 / rate_limit if rate_limit else 0.0
     memo = memo or Memo()
@@ -144,6 +162,8 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
             return
         if layout.genres is not None and not genre.isascii() and genre.casefold() not in layout.genres:
             continue        # a genre of another site: this one has no such list to read
+        if layout.only_genres and genre.casefold() not in layout.genres:
+            continue
         n = 0
         for page in range(start_page, start_page + pages):
             try:
@@ -177,6 +197,8 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
                             log.warning("%s: novel page failed: %s", item.url, e)
                             novels[item.url] = None
                             continue
+                        if novel.status is None:   # a site may name the status on its listing cards only
+                            novel.status = getattr(item, "status", None)
                         novels[item.url] = novel if novel.title else None
                 if not novel.title:  # a block or error page, not a novel
                     log.warning("%s: page has no title, ignored", item.url)
@@ -199,10 +221,10 @@ def fetch_novel(url: str, adapter: str, scraper=None) -> Candidate:
 def search(site: str, adapter: str, title: str, scraper=None) -> list:
     """What the site's own search finds for a title (ListItems with url and title); [] when the
     layout has no search."""
-    layout, base = LAYOUTS[adapter], f"https://{site}"
+    layout, base = LAYOUTS[adapter], base_url(site)
     if layout.search is None:
         return []
     return layout.parse_listing(layout.search(scraper or make_scraper(base), base, title), base)
 
 
-__all__ = ["LAYOUTS", "Memo", "discover", "fetch_novel", "quote", "search", "urljoin"]
+__all__ = ["LAYOUTS", "Memo", "base_url", "discover", "fetch_novel", "quote", "search", "urljoin"]
