@@ -100,3 +100,10 @@ def test_a_run_that_cannot_begin_is_reported(web, monkeypatch):
     page = start(client)
     assert "could not start the run" in page and "cannot be written" in page and "run started" not in page
     assert runs(db) == []
+
+
+def test_the_form_says_it_is_starting_and_loads_the_script_that_shows_it(web):
+    client, _ = web
+    page = client.get("/run").text
+    assert 'data-busy="Starting the run' in page and "/static/busy.js" in page
+    assert client.get("/static/busy.js").status_code == 200

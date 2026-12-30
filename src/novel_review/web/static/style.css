@@ -148,3 +148,8 @@ pre.log { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; padd
 .help h2 { margin-top: 2rem; scroll-margin-top: 1rem; }
 .help h3 { font-size: 1.05rem; margin: 1.1rem 0 .4rem; }
 .help-contents { columns: 14rem; padding: .75rem 1rem .75rem 2rem; border: 1px solid var(--pico-muted-border-color); border-radius: var(--pico-border-radius); }
+
+/* shown by busy.js while a sent form waits for the server */
+.busy-note { position: fixed; top: 1rem; left: 50%; transform: translateX(-50%); z-index: 100;
+  width: max-content; max-width: 90vw; padding: .6rem 1rem; border: 1px solid var(--pico-primary);
+  border-radius: var(--pico-border-radius); background: var(--pico-background-color); box-shadow: 0 4px 16px rgba(0,0,0,.35); }

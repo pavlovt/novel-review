@@ -2,7 +2,7 @@
 {% block title %}New run{% endblock %}
 {% block body %}
 <h1>New run</h1>
-<form method="post" action="/run" data-run-form>
+<form method="post" action="/run" data-run-form data-busy="Starting the run… this can take up to half a minute.">
   <h2>Language</h2>
   <p>Each run covers one language. Changing the language clears selected categories and updates available sites.</p>
   <p>
