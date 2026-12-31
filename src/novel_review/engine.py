@@ -7,6 +7,9 @@ serial number (lowest ``first``, highest ``last``) instead of trusting the zip's
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import errno
 import html
 import json
 import logging
@@ -17,6 +20,7 @@ import subprocess
 import threading
 import time
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -55,6 +59,49 @@ class NoOutputError(EngineError):
     def __init__(self, message: str, out: str = ""):
         super().__init__(message)
         self.out = out
+
+
+class CannotStart(EngineError):
+    """Windows had no memory or other resources to start lncrawl: the machine's trouble for the
+    moment, not the book's or the site's."""
+
+
+# how long to wait before each new try (the same schedule as for the Anthropic API: about an hour)
+MEMORY_WAITS = (15, 30, 60, 120) + (300,) * 11
+# exit codes of a process Windows could not start: commit limit, no memory, insufficient resources
+_NO_START_CODES = {0xC000012D, 0xC0000017, 0xC000009A}
+# ... and the errors of starting one (or of lncrawl loading its parts): memory, resources, paging file
+_NO_START_WINERRORS = {8, 1450, 1455}
+_NO_START_RE = re.compile(r"\[WinError (8|1450|1455)\]|paging file is too small")
+_waiter = threading.local()
+
+
+def _sleep(wait: float, error: CannotStart) -> bool:
+    """The wait of a caller that shows no live state: a couple of minutes in all, then it gives up."""
+    if wait >= MEMORY_WAITS[3]:
+        return False
+    time.sleep(wait)
+    return True
+
+
+@contextlib.contextmanager
+def waiting_with(wait: Callable[[float, CannotStart], bool]):
+    """While lncrawl cannot be started, this thread waits by calling `wait(seconds, error)`, which
+    returns False to give up."""
+    before = getattr(_waiter, "wait", None)
+    _waiter.wait = wait
+    try:
+        yield
+    finally:
+        _waiter.wait = before
+
+
+def _no_error_box() -> None:
+    """Keep Windows from showing "the application was unable to start correctly" for lncrawl: the
+    failed process stays until someone closes the box. Child processes inherit this setting."""
+    if os.name == "nt":
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetErrorMode(kernel32.GetErrorMode() | 0x0001)   # SEM_FAILCRITICALERRORS
 
 
 @dataclass
@@ -105,8 +152,9 @@ class Stalled(subprocess.TimeoutExpired):
 def _kill_tree(proc: subprocess.Popen) -> None:
     """lncrawl.exe is a launcher: the crawl itself is a child process of it."""
     if os.name == "nt":
-        subprocess.call(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_NO_WINDOW)
+        with contextlib.suppress(OSError):   # no memory for taskkill: the launcher is killed below
+            subprocess.call(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_NO_WINDOW)
     proc.kill()
 
 
@@ -173,7 +221,20 @@ def _err_text(stderr: str) -> str:
 
 def _run_full(args: list[str], exe: str | os.PathLike | None, timeout: float,
               stall: float = 180) -> tuple[str, str]:
-    """One lncrawl run, tried again after a moment when its database was busy."""
+    """One lncrawl run, tried again when its database was busy, and, after a longer wait, when
+    Windows could not start it."""
+    for wait in MEMORY_WAITS:
+        try:
+            return _run_unbusy(args, exe, timeout, stall)
+        except CannotStart as e:
+            log.warning("%s; trying again in %s s", e, wait)
+            if not (getattr(_waiter, "wait", None) or _sleep)(wait, e):
+                raise
+    return _run_unbusy(args, exe, timeout, stall)
+
+
+def _run_unbusy(args: list[str], exe: str | os.PathLike | None, timeout: float,
+                stall: float) -> tuple[str, str]:
     for wait in _BUSY_WAITS:
         try:
             return _run_once(args, exe, timeout, stall)
@@ -246,8 +307,14 @@ def _run_once(args: list[str], exe: str | os.PathLike | None, timeout: float,
     cmd = [find_lncrawl(exe), *args]
     what, started = " ".join(args), time.monotonic()
     log.info("lncrawl %s: started", what)
+    _no_error_box()
     try:
         proc = _execute(cmd, timeout=timeout, stall=stall, env=env, **_NO_WINDOW)
+    except OSError as e:
+        if getattr(e, "winerror", None) not in _NO_START_WINERRORS and e.errno != errno.ENOMEM:
+            raise
+        log.error("lncrawl %s: could not be started: %s", what, e)
+        raise CannotStart(f"Windows could not start lncrawl, it is out of virtual memory: {e}") from e
     except subprocess.TimeoutExpired as e:
         said = _err_text(e.stderr or "") or _banner_free(e.output or "")[-300:] or "nothing at all"
         why = (f"lncrawl gave no output for {stall:.0f}s and was stopped" if isinstance(e, Stalled)
@@ -260,7 +327,11 @@ def _run_once(args: list[str], exe: str | os.PathLike | None, timeout: float,
     else:
         log.error("lncrawl %s: exit code %s after %.0f s: %s", what, proc.returncode, took,
                   _err_text(proc.stderr) or proc.stdout[-500:])
-        raise EngineError(f"lncrawl failed ({proc.returncode}): {_err_text(proc.stderr) or proc.stdout[-500:]}")
+        said = _err_text(proc.stderr) or proc.stdout[-500:]
+        if proc.returncode in _NO_START_CODES or _NO_START_RE.search(proc.stderr):
+            raise CannotStart(f"Windows could not start lncrawl, it is out of virtual memory "
+                              f"(exit code {proc.returncode}): {said}")
+        raise EngineError(f"lncrawl failed ({proc.returncode}): {said}")
     return _ANSI_RE.sub("", proc.stdout), proc.stderr
 
 
@@ -399,7 +470,7 @@ def download(url: str, out_dir, rate_limit: float | None = None, exe=None,
             break
         except EngineError as e:
             if (attempt + 1 >= attempts or "lncrawl not found" in str(e) or "timed out" in str(e)
-                    or is_certificate_error(e)):
+                    or isinstance(e, CannotStart) or is_certificate_error(e)):
                 raise
             log.warning("download of %s failed, trying again in %.0f s: %s", url, retry_wait, e)
     out = Path(out_dir)

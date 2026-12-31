@@ -85,6 +85,7 @@ class RunControl:
         self._paused_entered = False
         self._activity = "Starting run\u2026"
         self._activity_since = _now()
+        self._memory: dict[int, tuple[str, str]] = {}   # thread waiting to start lncrawl -> (since, next try at)
         self._events: deque[tuple[str, str]] = deque(maxlen=50)   # (when, what), newest last
         self._problems: dict[str, str] = {}   # site -> why the run is not using it now
         self._current_category = ""
@@ -245,6 +246,18 @@ class RunControl:
                 self._current_book_stage = book_stage
             self._version += 1
 
+    def set_memory_wait(self, seconds: float | None) -> None:
+        """This thread waits `seconds` for memory to start lncrawl; None: it waits no more."""
+        me = threading.get_ident()
+        with self._lock:
+            if seconds is None:
+                if self._memory.pop(me, None) is None:
+                    return
+            else:
+                since = self._memory.get(me, (_now(),))[0]
+                self._memory[me] = (since, time.strftime("%H:%M:%S", time.localtime(time.time() + seconds)))
+            self._version += 1
+
     def clear_current_book(self) -> None:
         with self._lock:
             self._current_book_id = None
@@ -289,9 +302,13 @@ class RunControl:
         with self._lock:
             paused = not self._not_paused.is_set() and not self._stopped.is_set()
             stopping = self._stopped.is_set()
+            activity, since = self._activity, self._activity_since
+            if self._memory and not paused and not stopping:
+                since, at = min(self._memory.values(), key=lambda w: w[1])
+                activity = f"Windows is out of virtual memory and cannot start the downloader; trying again at {at}\u2026"
             return {
-                "activity": self._activity,
-                "activity_since": self._activity_since,
+                "activity": activity,
+                "activity_since": since,
                 "events": list(self._events),
                 "problems": dict(self._problems),
                 "paused": paused,
@@ -832,7 +849,7 @@ def fetch_parts(cfg: Config, row: dict, parts: list[dict], download_fn: Callable
             try:
                 got.files[p["url"]] = _download_file(cfg, book, download_fn, tmp / f"{p['number']}-{int(second)}")
                 got.notes.pop(p["url"], None)
-            except RunStopped:
+            except (RunStopped, engine.CannotStart):
                 raise
             except samlib.NoFreeCopy as e:
                 got.notes[p["url"]] = f"no free copy: {e}"
@@ -933,6 +950,23 @@ def _download_worker(cfg: Config, row: dict, download_fn: Callable, tmp: Path,
             holding = False
             slot.release()
 
+    def wait_for_memory(seconds: float, error: Exception) -> bool:
+        """False when the run is over: there is nothing to wait for. A paused run gives up its turn."""
+        if control is not None:
+            control.add_event(f"\u201c{row['title']}\u201d: the download waits for virtual memory, {seconds:.0f} s")
+            control.set_memory_wait(seconds)
+        try:
+            for _ in range(int(seconds * 4)):
+                if aborted.is_set() or (control is not None and control.is_stopped()):
+                    return False
+                if halted():
+                    give_up_turn()
+                    take_turn()
+                _pause(0.25)
+        except RunStopped:
+            return False
+        return True
+
     take_turn()
     if control is not None:
         control.mark_download_started(nid)
@@ -946,10 +980,16 @@ def _download_worker(cfg: Config, row: dict, download_fn: Callable, tmp: Path,
             control.set_cycle_progress(nid, at, of, title)
 
     try:
-        return _download_file(cfg, row, download_fn, tmp, step)
+        with engine.waiting_with(wait_for_memory):
+            return _download_file(cfg, row, download_fn, tmp, step)
+    except engine.CannotStart:
+        if aborted.is_set() or (control is not None and control.is_stopped()):
+            raise RunStopped() from None
+        raise
     finally:
         give_up_turn()
         if control is not None:
+            control.set_memory_wait(None)
             control.mark_download_finished(nid)
         if aborted.is_set():
             shutil.rmtree(tmp, ignore_errors=True)
@@ -991,7 +1031,7 @@ def download_now(state: State, cfg: Config, nid: int, download_fn: Callable = en
             raise RunLocked("another run is in progress and has this book")   # one that started just now
         _download(state, cfg, row, download_fn, cfgs=effective_cfgs)
         state.clear_stages(nid, ["error"])   # an earlier failure no longer applies
-    except RunLocked:
+    except (RunLocked, engine.CannotStart):   # nothing against the book
         raise
     except Exception as e:
         state.set_stage(nid, "error", "hold", f"#{nid} download: {e}")
@@ -1240,6 +1280,7 @@ class Run:
         self.switched_off = {host_of(h) for h in self.cfg.off_sites}
         self.health.dead.update({h: "it is switched off in the configuration" for h in self.switched_off})
         self.later: list[tuple[str, Candidate, int]] = []   # to try (again) at the end: failed books, sites left alone
+        self.no_memory = ""                                # why, once a download gave up waiting for it
         self.retried: set[int] = set()                      # failed once in this run and put on `later`
         self.extras: dict[int, str] = {}                     # failed books you asked for again -> category; above the quota
         self.looked_for: set[int] = set()                   # books of dead sites that were looked for elsewhere
@@ -1305,7 +1346,7 @@ class Run:
         host = host_of(url)
         try:
             out = self.sample_fn(url, **kw)
-        except russian_sources.PermanentSampleError:
+        except (russian_sources.PermanentSampleError, engine.CannotStart, RunStopped):
             raise
         except Exception as e:
             self.site_changed(self.health.failed(host, e))
@@ -1602,6 +1643,10 @@ class Run:
                 shutil.rmtree(tmp, ignore_errors=True)
         except RunStopped:
             return
+        except engine.CannotStart as e:
+            self.no_memory = str(e)
+            self.event(f"\u201c{row['title']}\u201d: not downloaded, it stays accepted: {e}", logging.WARNING)
+            return
         except samlib.NoFreeCopy as e:
             self.state.set_stage(nid, "manual", "hold", str(e))
             if cat is None:
@@ -1730,6 +1775,20 @@ class Run:
         self.inflight_by_cat[cat] += 1
         self.ctrl.set_on_way(nid, cat)
 
+    def wait_for_memory(self, seconds: float, error: Exception) -> bool:
+        """The main thread's wait until lncrawl can be started again, for a sample or a listing.
+        Downloads go on being filed, and Pause and Stop work."""
+        self.event(f"waiting for virtual memory, trying again in {seconds:.0f} s: {error}", logging.WARNING)
+        self.ctrl.set_memory_wait(seconds)
+        try:
+            for _ in range(int(seconds * 4)):
+                self.checkpoint()
+                self.harvest()
+                _pause(0.25)
+        finally:
+            self.ctrl.set_memory_wait(None)
+        return True
+
     def when_reachable(self, review: Callable[[], str], cat: str) -> str:
         """`review`, tried again while the Anthropic API cannot be reached, or is overloaded or limits
         our requests: that is no fault of the book, and the next one would fail the same way. Downloads
@@ -1755,6 +1814,8 @@ class Run:
 
     def consider(self, c: Candidate, cat: str, nid: int | None = None):
         self.checkpoint()
+        if self.no_memory:   # a download gave up: the next book would wait an hour in vain too
+            raise AIFatal(self.no_memory)
         nid = nid or adding.store(self.state, c)
         row = self.state.get_novel(nid)
         if row["state"] in _DONE or _error_exhausted(self.state, nid):
@@ -1851,6 +1912,8 @@ class Run:
                                                       defer=self.cfg.review.use_batches, on_stage=on_stage), cat)
         except (AIFatal, RunStopped):
             raise
+        except engine.CannotStart as e:   # waited for an hour: stop, and hold nothing against the book
+            raise AIFatal(str(e)) from e
         except russian_sources.PermanentSampleError as e:
             self.err(nid, "review", e, permanent=True)
             return
@@ -2218,6 +2281,10 @@ class Run:
 
     def execute(self) -> RunSummary:
         """Work through the run, from its first book to its summary."""
+        with engine.waiting_with(self.wait_for_memory):
+            return self._execute()
+
+    def _execute(self) -> RunSummary:
         fatal = False
         had = self.state.quota_status(self.run_id)
         self.event(f"{'continued' if self.resumed else 'started'}: "

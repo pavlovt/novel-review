@@ -55,6 +55,8 @@ def download_read(state: State, cfgs: dict[str, Config], nid: int,
     except samlib.NoFreeCopy as e:
         state.set_stage(nid, "manual", "hold", str(e))
         raise
+    except engine.CannotStart:   # nothing against the book
+        raise
     except Exception as e:
         state.set_stage(nid, "error", "hold", f"#{nid} download: {e}")
         raise

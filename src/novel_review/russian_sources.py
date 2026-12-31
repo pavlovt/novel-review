@@ -1451,6 +1451,8 @@ def download_russian(
         if author_today_is_free(details):
             try:
                 return download_fn(fetch_url(row), out_dir, rate_limit=rate_limit)
+            except engine.CannotStart:   # the machine's trouble: a mirror would not tell anything
+                raise
             except Exception as e:  # noqa: BLE001 - fall back to free mirrors
                 log.info("author.today free download failed for %s: %s; trying mirrors", url, e)
                 failed = e

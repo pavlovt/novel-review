@@ -92,7 +92,7 @@ def _is_downloading(novel_id: int) -> bool:
 
 def default_downloader(db_path, config_path, novel_id: int) -> None:
     """Download one novel to the inbox in a background thread."""
-    from .. import runner
+    from .. import engine, runner
     cfg = load_config(config_path or "config.yaml")
     cfgs = list(configs_by_language(config_path).values()) or [cfg]
 
@@ -110,9 +110,9 @@ def default_downloader(db_path, config_path, novel_id: int) -> None:
                     runner.download_for_run(st, cfg, novel_id, cfgs=cfgs)
                 else:
                     runner.download_now(st, cfg, novel_id, cfgs=cfgs)
-        except runner.RunLocked as e:
-            # a run holds the lock: nothing is wrong with the book, so no error stage; the status
-            # box says why nothing happened
+        except (runner.RunLocked, engine.CannotStart) as e:
+            # a run holds the lock, or Windows is out of virtual memory: nothing is wrong with the
+            # book, so no error stage; the status box says why nothing happened
             log.warning("download of #%s refused: %s", novel_id, e)
             with _DOWNLOADING_LOCK:
                 _REFUSED[novel_id] = str(e)
