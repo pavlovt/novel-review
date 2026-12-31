@@ -475,3 +475,47 @@ def test_stop_works_while_waiting_for_the_connection(tmp_path, monkeypatch):
     w = World(tmp_path, [cand(FANTASY[0], "Fantasy")])
     s = w.run({"fantasy": 1}, Unreachable(10_000), control=ctrl)
     assert w.state.get_run(s.run_id)["status"] == "stopped"
+
+
+class Failing:
+    """A site whose first `times` requests end with `error`."""
+    def __init__(self, error, times=10 ** 6):
+        self.error, self.times, self.asked = error, times, []
+
+    def get_soup(self, url):
+        self.asked.append(url)
+        if len(self.asked) <= self.times:
+            raise self.error
+        return "<html></html>"
+
+
+def test_an_error_without_words_is_named(clock):
+    sc, memo = Failing(TimeoutError()), Memo()
+    novelfull(sc, memo, 1)
+    assert memo.outages == ["TimeoutError"]
+
+
+def test_a_list_read_while_out_of_memory_is_read_again_and_not_held_against_the_site():
+    sc, memo, waits = Failing(MemoryError(), times=2), Memo(), []
+    with engine.waiting_with(lambda s, e: waits.append(s) or True):
+        novelfull(sc, memo, 1)
+    assert memo.read and len(sc.asked) == 3 and waits == [15, 30]
+    assert memo.outages == [] and memo.failures == []
+
+
+def test_memory_that_does_not_come_back_is_no_failure_of_the_site():
+    sc, memo = Failing(MemoryError()), Memo()
+    with engine.waiting_with(lambda s, e: True), pytest.raises(engine.CannotStart, match="virtual memory"):
+        novelfull(sc, memo, 1)
+    assert memo.outages == [] and memo.failures == []
+
+
+def test_a_run_stops_when_the_lists_cannot_be_read_for_lack_of_memory(tmp_path):
+    w = World(tmp_path, [])
+    w.cfg.sites = {"novelfull.com": Site(adapter="novelfull")}
+
+    def discover(host, adapter, genres, **kw):
+        raise engine.CannotStart("Windows is out of virtual memory")
+
+    s, _ = run(w, 1, discover=discover)
+    assert any(e.startswith("run stopped") for e in s.errors)

@@ -74,6 +74,9 @@ _NO_START_CODES = {0xC000012D, 0xC0000017, 0xC000009A}
 # ... and the errors of starting one (or of lncrawl loading its parts): memory, resources, paging file
 _NO_START_WINERRORS = {8, 1450, 1455}
 _NO_START_RE = re.compile(r"\[WinError (8|1450|1455)\]|paging file is too small")
+# what lncrawl says when it started and then got no memory: Python's error, which ends a traceback at the
+# start of its line (the frames above may show the word too), and argon2's own words for it
+_OUT_OF_MEMORY_RE = re.compile(r"^MemoryError\b|Memory allocation error", re.MULTILINE)
 _waiter = threading.local()
 
 
@@ -95,6 +98,19 @@ def waiting_with(wait: Callable[[float, CannotStart], bool]):
         yield
     finally:
         _waiter.wait = before
+
+
+def when_there_is_memory(call: Callable, what: str):
+    """`call()`, tried again after longer and longer waits while this program has no memory for it.
+    Raises CannotStart when the memory does not come back."""
+    for wait in (*MEMORY_WAITS, None):
+        try:
+            return call()
+        except MemoryError as e:
+            error = CannotStart(f"Windows is out of virtual memory: {what}")
+            log.warning("%s; %s", error, memory.report())
+            if wait is None or not (getattr(_waiter, "wait", None) or _sleep)(wait, error):
+                raise error from e
 
 
 def _no_error_box() -> None:
@@ -333,6 +349,10 @@ def _run_once(args: list[str], exe: str | os.PathLike | None, timeout: float,
         if proc.returncode in _NO_START_CODES or _NO_START_RE.search(proc.stderr):
             log.error("when lncrawl could not be started: %s", memory.report())
             raise CannotStart(f"Windows could not start lncrawl, it is out of virtual memory "
+                              f"(exit code {proc.returncode}): {said}")
+        if _OUT_OF_MEMORY_RE.search(_ANSI_RE.sub("", proc.stderr)):
+            log.error("when lncrawl ran out of memory: %s", memory.report())
+            raise CannotStart(f"lncrawl ran out of memory, Windows is out of virtual memory "
                               f"(exit code {proc.returncode}): {said}")
         raise EngineError(f"lncrawl failed ({proc.returncode}): {said}")
     return _ANSI_RE.sub("", proc.stdout), proc.stderr

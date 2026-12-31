@@ -560,3 +560,32 @@ def test_the_dashboard_names_the_book_being_downloaded(make, monkeypatch):
     monkeypatch.setattr(runner, "live_info", lambda run_id: ctrl.snapshot())
     book = next(b for b in progress.snapshot(w.state, rid, cfgs=[w.cfg])["active"] if b["id"] == nid)
     assert (book["download_label"], book["download_title"], book["cycle"]) == ("Downloading book 2 of 3", TITLES[1], 3)
+
+
+AUDIO_CYCLE = "https://litmarket.ru/x-p1/cycles/y"
+
+
+def audio_cycle(slug):
+    """A litmarket cycle that has audiobooks only."""
+    data = json.loads(page("litmarket_books.json"))
+    data["books"] = [{**data["books"][0], "slug": slug, "name": "Три прыжка", "ebook": None, "audio": {"price": 0}}]
+    return site({AUDIO_CYCLE: page("litmarket.html"),
+                 AUDIO_CYCLE.rsplit("/", 1)[0] + "/books-by-id/33202?page=1": json.dumps(data)})
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_an_audiobook_in_a_cycle_without_text_is_set_aside(tmp_path, monkeypatch, listed):
+    get = audio_cycle("tri" if listed else "drugaya")
+    monkeypatch.setattr(cycles, "find_cycle", lambda url, link, g=None: find_cycle(url, link, get))
+    book = Candidate(url="https://litmarket.ru/books/tri", title="Три прыжка", author="Юрий Мако", genres=["Фэнтези"],
+                     status="completed", votes=500, synopsis="История о трёх прыжках богомола и его друзьях.",
+                     cycle_url=AUDIO_CYCLE)
+    w, rv = RuWorld(tmp_path, [book]), FakeReviewer(reject=["Три прыжка"])   # nothing is downloaded
+    w.run({"fantasy-ru": 1}, rv)
+    row = w.state.find_by_url("litmarket.ru/books/tri")
+    assert not w.state.get_stage(row["id"], "error")
+    if listed:
+        assert row["state"] == "rejected" and "audiobook" in row["reason"] and not rv.reviewed
+    else:                       # it has text, so it stands alone
+        assert rv.reviewed == ["Три прыжка"]
+    w.state.close()

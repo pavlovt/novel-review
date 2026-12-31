@@ -46,6 +46,14 @@ class CycleError(samlib.SamlibError):
     """The site answered, but its cycle page could not be understood."""
 
 
+class NoTextError(CycleError):
+    """The cycle's books (at `books`) are audiobooks only: there is nothing to read."""
+
+    def __init__(self, url: str, books: list[str]):
+        super().__init__(f"{url}: the cycle has audiobooks only, no text")
+        self.books = books
+
+
 @dataclass
 class Part:
     title: str
@@ -237,7 +245,11 @@ def _litmarket(url: str, get) -> tuple[str, list[Part]]:
         except (ValueError, KeyError, TypeError) as e:
             raise CycleError(f"{url}: the list of books could not be read") from e
         page += 1
-    return m[1] if m else "", parse_litmarket({"books": books})
+    parts = parse_litmarket({"books": books})
+    # "ebook": null is how the site says that a book is only listened to
+    if not parts and books and all(b.get("slug") and "ebook" in b and b["ebook"] is None for b in books):
+        raise NoTextError(url, [f"https://litmarket.ru/books/{b['slug']}" for b in books])
+    return m[1] if m else "", parts
 
 
 def _litnet(book_url: str, get) -> tuple[str, str, list[Part]] | None:

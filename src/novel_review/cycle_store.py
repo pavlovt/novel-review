@@ -127,6 +127,10 @@ def group(state: State, cfg: Config, row: dict, get: Callable | None = None) -> 
         cycle = cycles.find_cycle(fetch_url(row), row["cycle_url"], get)
     except russian_sources.BlockedError:
         raise
+    except cycles.NoTextError as e:
+        if row["url"] in {normalize_url(u) for u in e.books}:
+            raise
+        return None             # this book is not among the audiobooks: it stands alone
     except samlib.NoFreeCopy as e:   # the cycle's page is gone (404): the book stands alone
         log.info("%s: %s", row["url"], e)
         return None

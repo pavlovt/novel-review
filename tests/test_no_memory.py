@@ -224,3 +224,27 @@ def test_a_memory_report_that_cannot_be_made_does_not_add_a_failure(monkeypatch)
 
     monkeypatch.setattr(memory, "processes", broken)
     assert memory.report() == "" or "could not be read: refused" in memory.report()
+
+
+ARGON = ("  File \"argon2.py\", line 671, in _adapt_backend_error\n"
+         "ValueError: malformed argon2 hash (argon2_cffi reported: Memory allocation error: hash=None)\n")
+
+
+@pytest.mark.parametrize("said", [ARGON, "Traceback (most recent call last):\n  ...\nMemoryError\n",
+                                  "MemoryError: cannot allocate\n"])
+def test_lncrawl_that_ran_out_of_memory_is_tried_again(monkeypatch, said):
+    Lncrawl(monkeypatch, fail=0)
+    results = iter([subprocess.CompletedProcess([], 1, "", said), subprocess.CompletedProcess([], 0, "done", "")])
+    monkeypatch.setattr(engine, "_execute", lambda cmd, **kw: next(results))
+    with engine.waiting_with(waiter(seen := [])):
+        assert engine._run_full(["crawl"], None, 1)[0] == "done"
+    assert seen == [15]
+
+
+def test_a_traceback_that_only_shows_the_word_memory_error_is_an_ordinary_failure(monkeypatch):
+    Lncrawl(monkeypatch, fail=0)
+    said = "│    except MemoryError:    │\nValueError: the page has no chapters\n"
+    monkeypatch.setattr(engine, "_execute", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", said))
+    with engine.waiting_with(waiter(seen := [])), pytest.raises(engine.EngineError, match="no chapters"):
+        engine._run_full(["crawl"], None, 1)
+    assert seen == []

@@ -11,6 +11,7 @@ from urllib.parse import quote, urljoin
 
 from bs4 import BeautifulSoup
 
+from .. import engine
 from ..filters import Candidate
 from ..site_health import FAILURES, is_certificate_error, is_not_found, plain
 from . import (
@@ -169,15 +170,21 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
             continue
         n = 0
         for page in range(start_page, start_page + pages):
-            try:
+            def read(genre=genre, page=page):
                 url = _call_with_free(layout.listing_url, base, genre, page, free_only=free_only)
                 html = listings[url] if url in listings else str(get(url))
-                items = _call_with_free(layout.parse_listing, html, base, free_only=free_only)
+                return url, html, _call_with_free(layout.parse_listing, html, base, free_only=free_only)
+
+            try:
+                url, html, items = engine.when_there_is_memory(
+                    read, f"{site}: the list '{genre}' (page {page}) could not be read")
                 if url not in listings:   # kept once it could be read: an "overloaded" page is asked for again
                     listings[url] = html
                     memo.read = True
                     memo.outages.clear()
                     memo.tries = FAILURES
+            except engine.CannotStart:   # this computer's trouble, not the site's
+                raise
             except Exception as e:  # noqa: BLE001 - a bad listing ends this genre, not the site
                 if page > 1 and is_not_found(e):   # how some sites say that the list has ended
                     log.info("%s: listing %r ends before page %s", site, genre, page)
@@ -187,7 +194,7 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
                 if is_certificate_error(e):
                     memo.dead = plain(e)
                 elif not is_not_found(e):
-                    memo.outages.append(str(e))
+                    memo.outages.append(str(e) or type(e).__name__)
                     if len(memo.outages) >= memo.tries:   # the other genres would only cost more tries
                         return
                 break
@@ -205,7 +212,11 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
                             continue
                     else:
                         try:
-                            novel = layout.parse_novel(str(get(item.url)), item.url)
+                            novel = engine.when_there_is_memory(
+                                lambda url=item.url: layout.parse_novel(str(get(url)), url),
+                                f"{item.url} could not be read")
+                        except engine.CannotStart:
+                            raise
                         except Exception as e:  # noqa: BLE001 - one bad page must not end the listing
                             log.warning("%s: novel page failed: %s", item.url, e)
                             novels[item.url] = None

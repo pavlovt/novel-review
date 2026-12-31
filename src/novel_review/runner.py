@@ -22,7 +22,17 @@ from pathlib import Path
 
 import anthropic
 
-from . import adding, cycle_store, discovery, engine, library, redirect, russian_sources, samlib
+from . import (
+    adding,
+    cycle_store,
+    cycles,
+    discovery,
+    engine,
+    library,
+    redirect,
+    russian_sources,
+    samlib,
+)
 from .ai_review import AIFatal
 from .config import Config
 from .cycles import Fetched
@@ -1852,6 +1862,9 @@ class Run:
             self.ctrl.set_activity(f"Looking whether \u201c{row['title']}\u201d is part of a cycle\u2026", category=cat)
             try:
                 cycle = cycle_store.group(self.state, self.cfg, row)
+            except cycles.NoTextError:
+                self.set_aside(cat, row, "stage4: empty: no text (an audiobook only)")
+                return
             except Exception as e:  # noqa: BLE001 - it must not be judged alone by mistake: tried again
                 self.touched(nid)
                 self.err(nid, "cycle lookup", e)
@@ -1939,6 +1952,16 @@ class Run:
             self.add_pending(cat, nid)
         else:
             self.sm.held += 1
+
+    def set_aside(self, cat: str, row: dict, reason: str) -> None:
+        """Reject a book that has nothing to review."""
+        nid = row["id"]
+        self.touched(nid)
+        self.state.set_stage(nid, "stage4", "reject", reason.partition(": ")[2])
+        self.state.set_state(nid, "rejected", reason)
+        self.state.clear_stages(nid, ["error"])
+        self.event(f"\u201c{row['title']}\u201d: rejected \u2014 {reason}")
+        self.sm.rejections.setdefault(cat, Counter())[_reason_key(self.state.get_novel(nid))] += 1
 
     def wait_for_capacity(self, cat: str) -> bool:
         """True when `cat` can take another candidate. In Russian mode, in-flight downloads may
@@ -2218,6 +2241,8 @@ class Run:
                         found[normalize_url(c.url)] = (c, None)
                 except RunStopped:
                     raise
+                except engine.CannotStart as e:   # waited for an hour: stop, as for lncrawl
+                    raise AIFatal(str(e)) from e
                 except Exception as e:  # noqa: BLE001 - one bad site must not stop the run
                     self.sm.errors.append(f"discovery {host}: {e}")
                     self.event(f"{host}: looking for {cat} books failed: {plain(e)}", logging.WARNING)
