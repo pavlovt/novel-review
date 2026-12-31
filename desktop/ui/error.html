@@ -4,9 +4,14 @@
 <meta charset="utf-8">
 <title>Novel Review - could not start</title>
 <style>
-  body { font: 16px system-ui, sans-serif; background: #f4f1ea; color: #333; margin: 0; padding: 48px; }
-  h1 { margin-top: 0; color: #a33; }
-  pre { background: #fff; border: 1px solid #ccc; padding: 12px; white-space: pre-wrap; word-break: break-all; }
+  /* The colours of the app's pages (pico.min.css), light or dark as the system is. */
+  :root { color-scheme: light dark; --bg: #fff; --fg: #373c44; --head: #a33; --box: #f6f7f9; --line: #ccc; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #13171f; --fg: #c2c7d0; --head: #f08a8a; --box: #1c212c; --line: #2a3140; }
+  }
+  body { font: 16px system-ui, sans-serif; background: var(--bg); color: var(--fg); margin: 0; padding: 48px; }
+  h1 { margin-top: 0; color: var(--head); }
+  pre { background: var(--box); border: 1px solid var(--line); padding: 12px; white-space: pre-wrap; word-break: break-all; }
 </style>
 </head>
 <body>
