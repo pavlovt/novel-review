@@ -42,7 +42,7 @@ from urllib.parse import parse_qs, quote, urljoin, urlsplit, urlunsplit
 from bs4 import BeautifulSoup
 from rapidfuzz import fuzz
 
-from . import engine, fb2, samlib
+from . import engine, fb2, samlib, volumes
 from .dedup import fetch_url
 from .discovery import fanfics, fb2top, ficbook, flibusta, litmarket, litnet
 from .engine import Chapter, EngineError, NovelInfo
@@ -376,7 +376,7 @@ def _save_direct_bytes_or_none(kind: str, data: bytes, out_path: Path, **kw) -> 
 
 def _same_title(wanted: str, got: str) -> bool:
     """Whether a file's own title can be the book's (unknown on either side counts as yes)."""
-    a, b = samlib._title_key(wanted), samlib._title_key(got)
+    a, b = volumes.key(wanted), volumes.key(got)
     return not a or not b or fuzz.token_set_ratio(a, b) >= TITLE_MIN_SAME
 
 

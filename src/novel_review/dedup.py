@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from rapidfuzz import fuzz
 
+from . import volumes
 from .config import Dedup, Site
 from .sources_index import host_of
 
@@ -60,15 +61,19 @@ def title_key(title: str, author: str | None) -> str:
 _NO_NAME = {"n a", "na", "none", "null", "nil", "unknown", "no", "tba", "tbd"}
 
 
-def _titles(c) -> set[str]:
-    """Normalised title plus alternative names, minus placeholders: two novels that both show
-    "N/A" are not the same novel."""
-    alts = (n for n in (normalize_title(x) for x in c.alt_names or []) if n not in _NO_NAME)
-    return {t for t in (normalize_title(c.title), *alts) if t}
+def _titles(c) -> list[tuple[str, str]]:
+    """The title and the alternative names, each as written and normalised, minus placeholders:
+    two novels that both show "N/A" are not the same novel."""
+    alts = (x for x in c.alt_names or [] if normalize_title(x) not in _NO_NAME)
+    return [(x, t) for x in (c.title, *alts) if (t := normalize_title(x))]
 
 
-def _title_score(a, b) -> float:
-    return max((fuzz.token_sort_ratio(x, y) for x in _titles(a) for y in _titles(b)), default=0)
+def _title_score(a, b, any_volume: bool = False) -> float:
+    """How alike the closest two names are. Names of different volumes are left out unless
+    `any_volume`: their numbers are read as written, brackets included."""
+    return max((fuzz.token_sort_ratio(volumes.key(x), volumes.key(y))
+                for raw_x, x in _titles(a) for raw_y, y in _titles(b)
+                if any_volume or volumes.same(raw_x, raw_y)), default=0)
 
 
 def _same_author(a, b) -> bool:
@@ -103,6 +108,8 @@ def check_duplicate(cand, known, cfg: Dedup,
         if answer is False:
             continue
         score = _title_score(cand, k)
+        if score < cfg.ask_from <= _title_score(cand, k, any_volume=True):
+            continue   # another volume of it
         same_author = _same_author(cand, k)
         if score >= 100 and same_author and title_key(cand.title, cand.author) == title_key(
                 k.title, k.author):

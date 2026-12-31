@@ -17,6 +17,7 @@ from novel_review import (
     runner,
     russian_sources,
     samlib,
+    volumes,
 )
 from novel_review.cycles import (  # the real one: conftest replaces it in the module
     Cycle,
@@ -145,7 +146,7 @@ def test_listing_cards_name_the_cycle():
 def test_roman_volume_numbers_are_numbers():
     assert samlib.title_score("Кодекс Охотника. Книга II", "Кодекс Охотника. Книга III") == 0
     assert samlib.title_score("Кодекс Охотника. Книга II", "Кодекс Охотника. Книга 2") == 100
-    assert samlib._arabic("xiv") == "14" and samlib._arabic("ix") == "9" and samlib._arabic("mix") == "mix"
+    assert volumes._arabic("xiv") == "14" and volumes._arabic("ix") == "9" and volumes._arabic("mix") == "mix"
 
 
 # --- a run decides on the whole cycle --------------------------------------------------------------

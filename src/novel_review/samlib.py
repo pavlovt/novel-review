@@ -25,6 +25,8 @@ from pathlib import Path
 
 from rapidfuzz import fuzz
 
+from . import volumes
+
 BASE = "http://samlib.ru"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"
 MIN_INTERVAL = 1.5          # seconds between two requests
@@ -174,25 +176,10 @@ def parse_author_works(page: str) -> list[dict]:
              "size_k": int(m["size"])} for m in _WORK_RE.finditer(page)]
 
 
-_ROMAN = re.compile(r"(?=[ivxl])x?l?x{0,3}(?:ix|iv|v?i{0,3})")
-
-
-def _arabic(word: str) -> str:
-    """'iii' -> '3': volumes are numbered either way, and 'Книга II' is not 'Книга III'."""
-    if not _ROMAN.fullmatch(word):
-        return word
-    values = [{"i": 1, "v": 5, "x": 10, "l": 50}[c] for c in word]
-    return str(sum(-v if any(v < w for w in values[i + 1:i + 2]) else v for i, v in enumerate(values)))
-
-
-def _title_key(t: str) -> str:
-    return " ".join(_arabic(w) for w in re.findall(r"[a-zа-я0-9]+", (t or "").casefold().replace("ё", "е")))
-
-
 def title_score(a: str, b: str) -> float:
     """0-100. Different volume numbers never match ('Курсант 1' is not 'Курсант 3')."""
-    ka, kb = _title_key(a), _title_key(b)
-    if not ka or not kb or sorted(re.findall(r"\d+", ka)) != sorted(re.findall(r"\d+", kb)):
+    ka, kb = volumes.key(a), volumes.key(b)
+    if not ka or not kb or volumes.numbers(a) != volumes.numbers(b):
         return 0.0
     return max(fuzz.ratio(ka, kb), fuzz.token_sort_ratio(ka, kb))
 

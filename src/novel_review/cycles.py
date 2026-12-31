@@ -23,7 +23,7 @@ from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 from rapidfuzz import fuzz
 
-from . import russian_sources, samlib
+from . import russian_sources, samlib, volumes
 from .dedup import normalize_title
 from .sources_index import host_of
 
@@ -305,10 +305,6 @@ def find_cycle(book_url: str, link: str | None, get=None) -> Cycle | None:
 
 
 # files you upload for a cycle -------------------------------------------------------------------
-def _numbers(text: str) -> list[int]:
-    return [int(n) for n in re.findall(r"\d+", text)]
-
-
 def match_files(names: list[list[str]], parts: list[dict], cycle_title: str) -> dict[int, str]:
     """File index -> url of the part it is, for the files that can be told. `names`: what each file
     is called (the title inside it, its file name); `parts` need title, url and number."""
@@ -317,7 +313,7 @@ def match_files(names: list[list[str]], parts: list[dict], cycle_title: str) -> 
         for name in (n for n in called if n):
             for p in parts:
                 score = samlib.title_score(p["title"], name)
-                if score < 80 and sorted(_numbers(p["title"])) == sorted(_numbers(name)):
+                if score < 80 and volumes.numbers(p["title"]) == volumes.numbers(name):
                     a, b = normalize_title(p["title"]), normalize_title(name)
                     if min(len(a), len(b)) >= 5:   # the title with the author or the cycle beside it
                         score = max(score, fuzz.partial_ratio(a, b) - 5)
@@ -327,7 +323,7 @@ def match_files(names: list[list[str]], parts: list[dict], cycle_title: str) -> 
                 # "3.epub", "03 - anything", "<cycle> 3": the number of the book in the cycle
                 lead = re.match(r"\s*0*(\d+)\s*(?:$|[-–—._)])", name)
                 rest = normalize_title(re.sub(r"\d+|\b(?:книга|том|часть|book|vol)\b", " ", name, flags=re.IGNORECASE))
-                numbers = _numbers(name)
+                numbers = volumes.numbers(name)
                 if (lead and int(lead[1]) == p["number"]) or (
                         numbers == [p["number"]] and fuzz.ratio(rest, normalize_title(cycle_title)) >= 85):
                     scored.append((70, i, p["url"]))
