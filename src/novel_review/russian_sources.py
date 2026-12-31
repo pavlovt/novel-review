@@ -1011,7 +1011,6 @@ def download_fb2top(
 # --- flibusta.site ----------------------------------------------------------------------------
 
 _FLIBUSTA = "flibusta.site"
-_FLIBUSTA_KINDS = ("fb2", "epub")   # the FB2 is the book as it was added; the EPUB is made from it by the site
 
 
 def _flibusta_page(url: str, get: HttpGet) -> tuple[str, str]:
@@ -1031,14 +1030,15 @@ def _flibusta_page(url: str, get: HttpGet) -> tuple[str, str]:
     return page_url, page
 
 
-def _flibusta_files(page_url: str, get: HttpGet):
-    """Yield ``(kind, bytes)`` for the book's FB2 and then its EPUB, each as far as the site
-    gives it. A refusal by a challenge or 403 is ``BlockedError``; an answer worth another try
-    (429, 5xx, "overloaded") is raised as ``SamlibError`` after both kinds were tried."""
+def _flibusta_files(page_url: str, page: str, get: HttpGet):
+    """Yield ``(kind, bytes)`` for each file the book's page offers (``flibusta.files``: the FB2
+    and then the EPUB the site makes from it, or the EPUB the book was added as), each as far as
+    the site gives it. A refusal by a challenge or 403 is ``BlockedError``; an answer worth
+    another try (429, 5xx, "overloaded") is raised as ``SamlibError`` after all were tried."""
     later: samlib.SamlibError | None = None
-    for kind in _FLIBUSTA_KINDS:
+    for kind, part in flibusta.files(page):
         try:
-            res = _fetch_direct_checked(f"{page_url}/{kind}", page_url, get, timeout=300)
+            res = _fetch_direct_checked(f"{page_url}/{part}", page_url, get, timeout=300)
         except samlib.NoFreeCopy:
             raise
         except samlib.SamlibError as e:
@@ -1072,7 +1072,7 @@ def download_flibusta(
     book_author = author or (cand.author or "")
     out_path = _out_file(out_dir, book_author, book_title or "book")
     excerpt = False
-    for kind, data in _flibusta_files(page_url, get):
+    for kind, data in _flibusta_files(page_url, page, get):
         try:
             saved = _save_direct_bytes(kind, data, out_path, title=book_title, author=book_author)
         except fb2.TrialFragmentError:
@@ -1086,8 +1086,8 @@ def download_flibusta(
 
 
 def _flibusta_sample(url: str, first: int, last: int, get: HttpGet) -> tuple[NovelInfo, list[Chapter]]:
-    page_url, _ = _flibusta_page(url, get)
-    for kind, data in _flibusta_files(page_url, get):
+    page_url, page = _flibusta_page(url, get)
+    for kind, data in _flibusta_files(page_url, page, get):
         got = _sample_file(kind, data, first, last, page_url)
         if got is not None:
             return got

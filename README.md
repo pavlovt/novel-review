@@ -6,7 +6,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.46.1). All build phases from the plan are coded and tested
+**Status:** early development (0.46.2). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -137,7 +137,7 @@ A separate run selected via the language dropdown (**New run** → choose **Russ
 - **Download and FB2 conversion:** Free `author.today` works download directly via `lncrawl`; paid
   ones search `samlib.ru` (author index cached two weeks, 1.5s pacing, title/volume and >=60% size
   checks) and then fall back across `litmarket.ru`, `litnet.com`, `fanfics.me`, `ficbook.net`, and
-  `fb2.top`. `flibusta.site` books come as the site's FB2 file (else its EPUB); it is not one of
+  `fb2.top`. `flibusta.site` books come as the site's FB2 file (else its EPUB, also when the book was added as EPUB); it is not one of
   the fallback sites. FB2/FB2.ZIP files (including from `fb2.top` and `flibusta.site`) are
   converted to EPUB automatically, and LitRes preview excerpts are rejected. Anti-bot challenges, Cloudflare gates, 18+ login walls, and
   HTTP 403 blocks are detected and skipped cleanly without bypassing them.

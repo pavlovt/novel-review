@@ -127,6 +127,29 @@ def test_download_takes_the_sites_epub_when_the_fb2_is_not_the_book(tmp_path):
     assert fb2.epub_stats(out.read_bytes())["title"] == "Охота на крыс"
 
 
+OWN_EPUB = '<a href="/b/901545/download">(скачать epub)</a>'
+
+
+def test_a_page_names_its_files_the_fb2_first_and_no_other_format():
+    assert flibusta.files(book_page()) == [("fb2", "fb2"), ("epub", "epub")]
+    assert flibusta.files(book_page(OWN_EPUB)) == [("epub", "download")]
+    for other in ("pdf", "djvu", "docx"):
+        assert flibusta.files(book_page(f'<a href="/b/901545/download">(скачать {other})</a>')) == []
+    assert not flibusta.has_file(book_page("")) and flibusta.has_file(book_page(OWN_EPUB))
+
+
+def test_download_and_sample_take_a_book_that_was_added_as_epub(tmp_path):
+    url = f"{BASE}/b/901545"
+    static = "https://static.flibusta.site/b.usr/kniga.901545.epub"
+    epub = _make_epub("Охота на крыс", "Алексей Федотов")
+    routes = {url: book_page(OWN_EPUB), f"{url}/download": (302, {"location": static}, b""), static: epub}
+    get = _fake_http(routes)
+    out = russian_sources.download_flibusta(url, tmp_path, get=get)
+    assert out.read_bytes() == epub and get.seen == [url, f"{url}/download", static]
+    info, chapters = russian_sources.sample_russian(url, first=1, last=1, get=_fake_http(routes))
+    assert info.title == "Охота на крыс" and chapters and chapters[0].text.strip()
+
+
 def test_download_refuses_an_excerpt_a_withdrawn_book_and_a_block(tmp_path):
     url = f"{BASE}/b/901545"
     excerpt = _make_fb2("Охота на крыс", "Алексей Федотов", extra="Конец ознакомительного фрагмента.")

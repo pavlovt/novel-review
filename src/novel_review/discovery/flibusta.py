@@ -121,10 +121,24 @@ def parse_listing(html: str, base: str) -> list[ListItem]:
     return items
 
 
+_FILE_LINK = re.compile(r"""href=["']/b/\d+/(fb2|epub)["']""")
+# A book that was added in another format than FB2 has one link, to the file as it was added.
+_OWN_FILE_LINK = re.compile(r"""href=["']/b/\d+/download["'][^>]*>[^<]*?\b(epub|fb2)\b""", re.IGNORECASE)
+
+
+def files(html: str) -> list[tuple[str, str]]:
+    """``(kind, last part of the address)`` of each FB2 and EPUB file a book page offers, the FB2
+    first. A book added as FB2 has ``/fb2`` and ``/epub`` (made from it by the site); one added
+    as EPUB has only ``/download``. Empty for a book withdrawn at its rightholder's request and
+    for one kept only as PDF, DjVu or the like."""
+    found = {(kind, kind) for kind in _FILE_LINK.findall(html or "")}
+    found |= {(kind.lower(), "download") for kind in _OWN_FILE_LINK.findall(html or "")}
+    return sorted(found, key=lambda f: (f[0] != "fb2", f[1] == "download"))
+
+
 def has_file(html: str) -> bool:
-    """Whether a book page offers the book as FB2 or EPUB (a book withdrawn at its rightholder's
-    request, and one kept only as PDF or DjVu, does not)."""
-    return bool(re.search(r"""href=["']/b/\d+/(?:fb2|epub)["']""", html or ""))
+    """Whether a book page offers the book as FB2 or EPUB (see ``files``)."""
+    return bool(files(html))
 
 
 def parse_novel(html: str, url: str) -> Candidate:

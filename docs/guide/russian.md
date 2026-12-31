@@ -81,7 +81,8 @@ Where a site offers a direct EPUB or FB2 file, it is used before reading the boo
 - **litmarket.ru, litnet.com**: the site's own reader; if the book is paid or not complete there, the same search
   elsewhere. The free fragment of a paid book is never taken for the book.
 - **fanfics.me, ficbook.net, fb2.top**: from the site itself.
-- **flibusta.site**: the book's FB2 file, converted to EPUB, else the site's own EPUB. A book the site no longer
+- **flibusta.site**: the book's FB2 file, converted to EPUB, else the site's own EPUB; a book that was
+  added to the site as EPUB is taken as that file. A book the site no longer
   offers as a file (withdrawn, or kept only as PDF or DjVu) and a file with LitRes excerpt marks have no copy.
   It is not searched for copies of other sites' books.
 
