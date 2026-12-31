@@ -1,0 +1,17 @@
+# novel-review
+
+> A Python tool that finds novels on web-novel sites by category, filters out the ones you do not want, has AI judge their quality before anything is downloaded, and saves only the good ones as EPUB. It runs unattended from the command line or Task Scheduler, or from a web UI on your own machine. English and Russian books have their own runs and settings.
+
+## novel-review
+
+- [Overview](https://pavlovt.github.io/novel-review/index.md): A Python tool that finds novels on web-novel sites by category, filters out the ones you do not want, has AI judge their quality before anything is downloaded, and saves only the good ones as EPUB.
+- [Getting started](https://pavlovt.github.io/novel-review/guide/getting-started.md): This page installs novel-review, sets up the config, and runs it once from the command line and once from the web UI.
+- [Pipeline](https://pavlovt.github.io/novel-review/guide/pipeline.md): A run takes candidates from the sites, best rated first, and sends each one through six stages, from the cheapest to the costliest.
+- [Configuration](https://pavlovt.github.io/novel-review/guide/configuration.md): novel-review reads one YAML file: config.yaml in the current folder, or the file --config names.
+- [CLI](https://pavlovt.github.io/novel-review/guide/cli.md): Every command is novel-review <command>. novel-review <command> --help lists its options.
+- [Web UI](https://pavlovt.github.io/novel-review/guide/web-ui.md): novel-review serve starts it at http://127.0.0.1:8000.
+- [Library](https://pavlovt.github.io/novel-review/guide/library.md): The library is a folder you choose, download.library_dir. novel-review keeps it as plain folders of EPUB files, so any EPUB reader or Calibre can use it.
+- [Russian books](https://pavlovt.github.io/novel-review/guide/russian.md): Russian books have a run of their own, with its own settings in config.ru.yaml next to config.yaml.
+- [Desktop app](https://pavlovt.github.io/novel-review/desktop.md): A Tauri window around the existing web UI.
+- [Scheduling](https://pavlovt.github.io/novel-review/scheduling.md): scripts/schedule-task.ps1 registers a Task Scheduler job that runs novel-review run every day, filling the default_quota from config.yaml.
+- [Security](https://pavlovt.github.io/novel-review/guide/security.md): The web UI is meant for one person on their own computer.

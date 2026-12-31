@@ -7,6 +7,9 @@
 <script>try { document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem('color-scheme') ?? 'light dark'; } catch {}</script>
 <title>{% if page.url != "/" %}{{ page.title }} · {% endif %}novel-review</title>
 <meta name="description" content="{{ site.description }}">
+{% assign md_path = page.url | remove: ".html" | split: "/" | join: "/" %}{% if page.url == "/" %}{% assign md_path = "/index" %}{% endif %}
+<link rel="alternate" type="text/markdown" href="https://pavlovt.github.io{{ site.baseurl }}{{ md_path }}.md">
+<link rel="describedby" type="text/plain" href="https://pavlovt.github.io{{ site.baseurl }}/llms.txt" title="llms.txt">
 <link rel="stylesheet" href="/style.css?v=8">
 <link rel="stylesheet" href="/docs.css?v=1">
 <script src="/theme.js" defer></script>
