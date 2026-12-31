@@ -1291,12 +1291,11 @@ class Run:
         alone for a while, since each one costs a series of tries."""
         if memo.read:
             self.lists.ok(host)
-        else:
-            for error in memo.outages:
-                if self.lists.wait_left(host) > 0:
-                    break
-                if decision := self.lists.failed(host, error):
-                    self.event(decision, logging.WARNING)
+        for error in memo.outages:      # those after the last list that was read
+            if self.lists.wait_left(host) > 0:
+                break
+            if decision := self.lists.failed(host, error):
+                self.event(decision, logging.WARNING)
         memo.outages.clear()
         memo.read = False
 

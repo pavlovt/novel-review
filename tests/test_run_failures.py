@@ -217,6 +217,26 @@ def test_a_list_page_that_could_not_be_read_is_asked_for_again(monkeypatch):
     assert len(sc.asked) == 2   # read now, so it is kept
 
 
+def test_a_site_is_not_asked_for_more_lists_after_three_failures_in_a_row():
+    class Down:
+        def __init__(self, works=()):
+            self.works, self.asked = works, []
+
+        def get_soup(self, url):
+            self.asked.append(url)
+            if len(self.asked) in self.works:
+                return "<html></html>"
+            raise RuntimeError("HTTP 503")
+
+    genres = ["Fantasy", "Wuxia", "Xianxia", "Martial", "Action", "Comedy", "Drama"]
+    sc, memo = Down(), Memo()
+    assert list(discovery.discover("novelfull.com", "novelfull", genres, scraper=sc, memo=memo)) == []
+    assert len(sc.asked) == 3 and len(memo.outages) == 3
+    sc, memo = Down(works=(3,)), Memo()   # a list that can be read starts the count again
+    assert list(discovery.discover("novelfull.com", "novelfull", genres, scraper=sc, memo=memo)) == []
+    assert len(sc.asked) == 6 and memo.read and len(memo.outages) == 3
+
+
 def test_lists_that_keep_failing_are_left_alone_for_a_while(tmp_path, clock):
     w = World(tmp_path, [])
     w.cfg.sites = {"fb2.top": Site(adapter="novelfull"), "novelfull.com": Site(adapter="novelfull")}

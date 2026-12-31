@@ -12,7 +12,7 @@ from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 
 from ..filters import Candidate
-from ..site_health import is_certificate_error, is_not_found, plain
+from ..site_health import FAILURES, is_certificate_error, is_not_found, plain
 from . import (
     authortoday,
     fanfics,
@@ -126,7 +126,7 @@ class Memo:
         self.last: float | None = None                   # when the previous page fetch started
         self.dead = ""                                   # why no page of the site can be fetched at all
         self.failures: list[str] = []                    # listings that failed, in plain words
-        self.outages: list[str] = []                     # why, for those the site did not answer properly
+        self.outages: list[str] = []                     # why, for those the site did not answer properly since one was read
         self.read = False                                # a listing page was fetched and read
 
 
@@ -175,6 +175,7 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
                 if url not in listings:   # kept once it could be read: an "overloaded" page is asked for again
                     listings[url] = html
                     memo.read = True
+                    memo.outages.clear()
             except Exception as e:  # noqa: BLE001 - a bad listing ends this genre, not the site
                 if page > 1 and is_not_found(e):   # how some sites say that the list has ended
                     log.info("%s: listing %r ends before page %s", site, genre, page)
@@ -185,6 +186,8 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
                     memo.dead = plain(e)
                 elif not is_not_found(e):
                     memo.outages.append(str(e))
+                    if len(memo.outages) >= FAILURES:   # the other genres would only cost more tries
+                        return
                 break
             if not items:
                 break
