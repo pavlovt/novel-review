@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from novel_review import engine, runner, russian_sources
+from novel_review import engine, memory, runner, russian_sources
 from novel_review.web import app
 from tests.test_runner import FANTASY, FakeReviewer, World, cand
 
@@ -199,3 +199,28 @@ def test_download_now_in_the_web_app_records_nothing_either(tmp_path, monkeypatc
             break
         time.sleep(0.05)
     assert "could not start" in app._REFUSED[nid] and errors(w) == 0
+
+
+def test_the_log_says_what_held_the_memory(monkeypatch, caplog):
+    Lncrawl(monkeypatch, fail=1)
+    monkeypatch.setattr(engine.memory, "report", lambda: "most held by node.exe 5.8 GB")
+    with engine.waiting_with(waiter([])):
+        engine._run_full(["crawl"], None, 1)
+    assert "when lncrawl could not be started: most held by node.exe 5.8 GB" in caplog.text
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows memory")
+def test_the_memory_report_names_the_programs_and_their_sizes():
+    found = memory.processes()
+    mine = [private for name, private in found if name.lower().startswith("python")]
+    assert len(found) > 10 and mine and max(mine) > 5 << 20
+    said = memory.report()
+    assert said.startswith("commit memory free ") and "most held by " in said and "could not be read" not in said
+
+
+def test_a_memory_report_that_cannot_be_made_does_not_add_a_failure(monkeypatch):
+    def broken():
+        raise OSError("refused")
+
+    monkeypatch.setattr(memory, "processes", broken)
+    assert memory.report() == "" or "could not be read: refused" in memory.report()

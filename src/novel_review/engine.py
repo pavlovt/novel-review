@@ -24,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import memory
 from .site_health import is_certificate_error
 
 log = logging.getLogger(__name__)
@@ -314,6 +315,7 @@ def _run_once(args: list[str], exe: str | os.PathLike | None, timeout: float,
         if getattr(e, "winerror", None) not in _NO_START_WINERRORS and e.errno != errno.ENOMEM:
             raise
         log.error("lncrawl %s: could not be started: %s", what, e)
+        log.error("when lncrawl could not be started: %s", memory.report())
         raise CannotStart(f"Windows could not start lncrawl, it is out of virtual memory: {e}") from e
     except subprocess.TimeoutExpired as e:
         said = _err_text(e.stderr or "") or _banner_free(e.output or "")[-300:] or "nothing at all"
@@ -329,6 +331,7 @@ def _run_once(args: list[str], exe: str | os.PathLike | None, timeout: float,
                   _err_text(proc.stderr) or proc.stdout[-500:])
         said = _err_text(proc.stderr) or proc.stdout[-500:]
         if proc.returncode in _NO_START_CODES or _NO_START_RE.search(proc.stderr):
+            log.error("when lncrawl could not be started: %s", memory.report())
             raise CannotStart(f"Windows could not start lncrawl, it is out of virtual memory "
                               f"(exit code {proc.returncode}): {said}")
         raise EngineError(f"lncrawl failed ({proc.returncode}): {said}")
