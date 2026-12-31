@@ -146,6 +146,17 @@ def test_a_book_with_locked_chapters_is_not_complete(tmp_path):
     assert engine.epub_chapter_count(p) == 4
 
 
+def test_a_litnet_book_is_not_handed_to_lncrawl(tmp_path):
+    """lncrawl's litnet crawler fails on every book, so its two tries only cost time."""
+    def lncrawl(*a, **kw):
+        raise AssertionError("lncrawl was asked")
+    row = {"url": "litnet.com/ru/book/kniga-b1", "source_url": "https://litnet.com/ru/book/kniga-b1",
+           "title": "", "author": "", "chapters": None}
+    cfg = SimpleNamespace(sites={}, download=SimpleNamespace(library_dir=str(tmp_path)))
+    p = rs.download_russian(cfg, row, lncrawl, tmp_path / "o", get=_fake_http(_litnet_routes(4, 4)))
+    assert engine.epub_chapter_count(p) == 4
+
+
 def test_litnet_own_length_is_checked(tmp_path):
     ng = {"k": {"b": {"title": "Книга", "total_chr_length": 500_000}}}
     with pytest.raises(samlib.NoFreeCopy, match="incomplete"):

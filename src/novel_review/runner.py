@@ -1235,6 +1235,7 @@ class Run:
         self.held: list[tuple[str, Candidate, int]] = []   # skipped for now: their site's download queue is full
         self.aborted = threading.Event()
         self.health = SiteHealth()
+        self.lists = SiteHealth(lists=True)      # the same for the sites' lists of books
         # a site that is switched off is as good as gone, also for the books stored from it earlier
         self.switched_off = {host_of(h) for h in self.cfg.off_sites}
         self.health.dead.update({h: "it is switched off in the configuration" for h in self.switched_off})
@@ -1284,6 +1285,20 @@ class Run:
         self.health.ok(host)
         if was_paused:
             self.site_changed(f"{host} works again")
+
+    def lists_answered(self, host: str, memo: discovery.Memo) -> None:
+        """Note whether the site's lists could be read: after a few failures in a row they are left
+        alone for a while, since each one costs a series of tries."""
+        if memo.read:
+            self.lists.ok(host)
+        else:
+            for error in memo.outages:
+                if self.lists.wait_left(host) > 0:
+                    break
+                if decision := self.lists.failed(host, error):
+                    self.event(decision, logging.WARNING)
+        memo.outages.clear()
+        memo.read = False
 
     def sample(self, url: str, **kw):
         """The sampler, noting whether the site answers."""
@@ -2121,6 +2136,8 @@ class Run:
                     continue
                 if not self.manual_room(cat, host) or host_of(host) in self.health.dead:
                     continue
+                if self.lists.wait_left(host_of(host)) > 0:
+                    continue
                 looking, on_site = f"Looking for {cat} books on {host} (page {page})", 0
                 self.ctrl.set_activity(looking + "\u2026", category=cat)
                 try:
@@ -2148,6 +2165,7 @@ class Run:
                 for failure in memo.failures:
                     self.event(f"{host}: {failure}", logging.WARNING)
                 memo.failures.clear()
+                self.lists_answered(host_of(host), memo)
                 if memo.dead:
                     self.site_changed(self.health.give_up(host_of(host), memo.dead))
             if page == 1 and self.cfg.search.enabled and self.only is None:

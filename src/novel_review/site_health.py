@@ -53,10 +53,19 @@ def plain(error: object) -> str:
     return " ".join(text.split())[:240]
 
 
-class SiteHealth:
-    """Counts each site's failures in a row. Used by a run's main thread only."""
+def is_not_found(error: object) -> bool:
+    """The site answered that it has no such page (HTTP 404)."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    return status == 404 or str(error).startswith("404 ")
 
-    def __init__(self) -> None:
+
+class SiteHealth:
+    """Counts each site's failures in a row. Used by a run's main thread only. With `lists` it is
+    about a site's lists of books, not the books: the site is never given up for them, only left
+    alone again and again, since a run can last for days."""
+
+    def __init__(self, lists: bool = False) -> None:
+        self.lists = lists
         self._fails: dict[str, int] = {}
         self._strikes: dict[str, int] = {}
         self._until: dict[str, float] = {}
@@ -77,11 +86,13 @@ class SiteHealth:
         if self._fails[host] < FAILURES:
             return ""
         strike = self._strikes[host] = self._strikes.get(host, 0) + 1
-        if strike > len(WAITS):
+        if strike > len(WAITS) and not self.lists:
             return self.give_up(host, f"it kept failing: {plain(error)}")
-        self._until[host] = _monotonic() + WAITS[strike - 1]
+        wait = WAITS[min(strike, len(WAITS)) - 1]
+        self._until[host] = _monotonic() + wait
         self.paused[host] = f"{self._fails[host]} failures in a row, the last one: {plain(error)}"
-        return f"{host}: {self.paused[host]}. Its books wait; trying it again in {WAITS[strike - 1] // 60} min."
+        what = "Its lists are left alone" if self.lists else "Its books wait"
+        return f"{host}: {self.paused[host]}. {what}; trying it again in {wait // 60} min."
 
     def give_up(self, host: str, why: str) -> str:
         self.ok(host)

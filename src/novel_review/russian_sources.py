@@ -5,8 +5,8 @@ Sites covered alongside ``samlib.ru``:
   ``lncrawl`` (or a direct file link if offered), paid books fall back across the free mirrors.
 - ``litmarket.ru``: direct EPUB/FB2 first, else reader JSON API (``/reader/data`` +
   ``/reader/blocks``).
-- ``litnet.com``: direct EPUB/FB2 first, else ``lncrawl`` / ``/ru/reader`` chapter pages (free
-  books only).
+- ``litnet.com``: direct EPUB/FB2 first, else ``/ru/reader`` chapter pages (free books only).
+  Not ``lncrawl``: its litnet crawler looks for a page layout the site no longer has.
 - ``fanfics.me``: direct EPUB/FB2 first, else ``/read.php`` chapter pages (skips 18+ login gates).
 - ``ficbook.net``: direct EPUB first, else part pages (skips Cloudflare security challenges).
 - ``fb2.top``: direct EPUB (Samizdat) or FB2 converted to EPUB via ``fb2.fb2_to_epub`` (rejects
@@ -665,7 +665,6 @@ def download_litnet(
     title: str = "",
     author: str = "",
     text_length: int | None = None,
-    download_fn: Callable | None = None,
     get: HttpGet | None = None,
     chapters: int | None = None,
 ) -> Path:
@@ -684,11 +683,6 @@ def download_litnet(
                               text_length=text_length, get=get)
     if direct is not None:
         return direct
-    if download_fn is not None:
-        try:
-            return download_fn(url, out_dir)
-        except Exception as e:  # noqa: BLE001 - fall back to reader pages
-            log.info("litnet lncrawl download failed for %s: %s; trying reader pages", url, e)
     slug = _litnet_slug(url)
     if not slug:
         raise samlib.NoFreeCopy(f"litnet.com: cannot parse book slug from {url}")
@@ -1313,8 +1307,7 @@ def _search_litmarket(title: str, author: str, out_dir: Path, text_length: int |
     return download_litmarket(hit.url, out_dir, title=title, author=author, text_length=text_length, get=get)
 
 
-def _search_litnet(title: str, author: str, out_dir: Path, text_length: int | None,
-                   download_fn: Callable | None, get: HttpGet) -> Path:
+def _search_litnet(title: str, author: str, out_dir: Path, text_length: int | None, get: HttpGet) -> Path:
     url = f"https://litnet.com/ru/search?q={quote(title)}"
     page = _fetch_text(url, "litnet.com", get)
     items = litnet.parse_listing(page, "https://litnet.com", free_only=True)
@@ -1322,7 +1315,7 @@ def _search_litnet(title: str, author: str, out_dir: Path, text_length: int | No
     if hit is None:
         raise samlib.NoFreeCopy(f"litnet.com: no free match for {title!r} by {author!r}")
     return download_litnet(hit.url, out_dir, title=title, author=author,
-                           text_length=text_length, download_fn=download_fn, get=get)
+                           text_length=text_length, get=get)
 
 
 def _search_fanfics(title: str, author: str, out_dir: Path, text_length: int | None, get: HttpGet) -> Path:
@@ -1368,7 +1361,6 @@ def fetch_free_epub(
     out_dir: str | Path,
     cache_dir: Path | None = None,
     *,
-    download_fn: Callable | None = None,
     get: HttpGet | None = None,
     text_length: int | None = None,
     sources: tuple[str, ...] | None = None,
@@ -1408,7 +1400,7 @@ def fetch_free_epub(
             if name == "litmarket":
                 return _search_litmarket(title, author, out, text_length, getter)
             if name == "litnet":
-                return _search_litnet(title, author, out, text_length, download_fn, getter)
+                return _search_litnet(title, author, out, text_length, getter)
             if name == "fanfics":
                 return _search_fanfics(title, author, out, text_length, getter)
             if name == "ficbook":
@@ -1463,7 +1455,7 @@ def download_russian(
                 log.info("author.today free download failed for %s: %s; trying mirrors", url, e)
                 failed = e
         try:
-            return fetch_free_epub(row, out_dir, cache, download_fn=download_fn, get=getter,
+            return fetch_free_epub(row, out_dir, cache, get=getter,
                                    text_length=text_length, skip_host=host)
         except samlib.NoFreeCopy as e:
             if failed is not None:   # the work is free, so there is a copy: tried again next run
@@ -1477,15 +1469,15 @@ def download_russian(
         try:
             return download_litmarket(url, out_dir, title=title, author=author, get=getter)
         except samlib.NoFreeCopy:
-            return fetch_free_epub(row, out_dir, cache, download_fn=download_fn, get=getter,
+            return fetch_free_epub(row, out_dir, cache, get=getter,
                                    skip_host=host)
 
     if host == "litnet.com":
         try:
             return download_litnet(url, out_dir, title=title, author=author,
-                                   download_fn=download_fn, get=getter, chapters=listed)
+                                   get=getter, chapters=listed)
         except samlib.NoFreeCopy:
-            return fetch_free_epub(row, out_dir, cache, download_fn=download_fn, get=getter,
+            return fetch_free_epub(row, out_dir, cache, get=getter,
                                    skip_host=host)
 
     if host == "fanfics.me":

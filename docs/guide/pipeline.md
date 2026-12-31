@@ -54,6 +54,9 @@ last chapter shows whether a long novel got worse or was dropped. English sites 
 Russian sites by novel-review itself. The sample is kept whatever the verdict, so you can read it on the detail
 page.
 
+The AI review reads at most 150,000 characters of it. An ordinary sample is far below that, but some sites give a
+whole book as one chapter: of such a chapter the review reads the opening and the end.
+
 ## Stage 4: text checks
 
 Free, on the sample. A book is rejected for an empty or very short chapter, a short sample, the wrong language,

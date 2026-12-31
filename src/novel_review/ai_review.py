@@ -109,6 +109,10 @@ class ReviewResult(BaseModel):
 
 
 SCREEN_TOKENS, REVIEW_TOKENS = 2000, 16000   # the models think by default and that counts too
+# What a review reads of the sample, in characters of all its chapters together. An ordinary sample
+# (four chapters) is far below it; some sites give a whole book as one chapter, which would cost as
+# much as dozens of reviews or not fit the model at all.
+SAMPLE_CHARS = 150_000
 FREE_SCREEN_TOKENS = 4000                   # free models often reason first, and that counts
 # Effort per call: a synopsis screen is routine, the borderline pass is where depth pays.
 SCREEN_EFFORT = "low"
@@ -129,6 +133,24 @@ def weighted_score(criteria: dict[str, float], weights: dict[str, float]) -> flo
     """Weighted mean on 0-10; criteria without a weight count 1."""
     w = {k: weights.get(k, 1.0) for k in criteria}
     return sum(criteria[k] * w[k] for k in criteria) / sum(w.values())
+
+
+def fit_sample(chapters: list[str], limit: int = SAMPLE_CHARS) -> list[str]:
+    """The chapters within `limit` characters together. Short ones stay whole and leave their room
+    to the long ones; a long one keeps its opening (three quarters of its room) and its end."""
+    if sum(map(len, chapters)) <= limit:
+        return chapters
+    out, room = list(chapters), limit
+    order = sorted(range(len(chapters)), key=lambda i: len(chapters[i]))
+    for left, i in zip(range(len(order), 0, -1), order, strict=True):
+        text, share = chapters[i], room // left
+        if len(text) > share:
+            head = share * 3 // 4
+            tail = share - head
+            out[i] = (f"{text[:head]}\n\n[{len(text) - share} characters left out here to shorten the "
+                      f"sample; the gap is not a fault of the book]\n\n{text[len(text) - tail:]}")
+        room -= min(len(text), share)
+    return out
 
 
 class AIError(RuntimeError):
@@ -286,7 +308,7 @@ class Reviewer:
         rv, cat = self.cfg.review, self.cfg.categories[category]
         rules = self.exclusions(category)
         sample = "\n\n".join(f'<sample_chapter number="{i}">\n{c}\n</sample_chapter>'
-                            for i, c in enumerate(chapters, 1))
+                            for i, c in enumerate(fit_sample(chapters), 1))
         user = (f"Category: {category}. {cat.describe}\n\nExclusion rules:\n{rules}\n\n"
                 f"Title: {title}\n\n{sample}")
         results = []

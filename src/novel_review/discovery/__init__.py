@@ -12,7 +12,7 @@ from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 
 from ..filters import Candidate
-from ..site_health import is_certificate_error, plain
+from ..site_health import is_certificate_error, is_not_found, plain
 from . import (
     authortoday,
     fanfics,
@@ -126,6 +126,8 @@ class Memo:
         self.last: float | None = None                   # when the previous page fetch started
         self.dead = ""                                   # why no page of the site can be fetched at all
         self.failures: list[str] = []                    # listings that failed, in plain words
+        self.outages: list[str] = []                     # why, for those the site did not answer properly
+        self.read = False                                # a listing page was fetched and read
 
 
 def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
@@ -168,15 +170,21 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
         for page in range(start_page, start_page + pages):
             try:
                 url = _call_with_free(layout.listing_url, base, genre, page, free_only=free_only)
-                if url not in listings:
-                    listings[url] = str(get(url))
-                html = listings[url]
+                html = listings[url] if url in listings else str(get(url))
                 items = _call_with_free(layout.parse_listing, html, base, free_only=free_only)
+                if url not in listings:   # kept once it could be read: an "overloaded" page is asked for again
+                    listings[url] = html
+                    memo.read = True
             except Exception as e:  # noqa: BLE001 - a bad listing ends this genre, not the site
+                if page > 1 and is_not_found(e):   # how some sites say that the list has ended
+                    log.info("%s: listing %r ends before page %s", site, genre, page)
+                    break
                 log.warning("%s: listing %r page %s failed: %s", site, genre, page, e)
                 memo.failures.append(f"the list '{genre}' (page {page}) could not be read: {plain(e)}")
                 if is_certificate_error(e):
                     memo.dead = plain(e)
+                elif not is_not_found(e):
+                    memo.outages.append(str(e))
                 break
             if not items:
                 break

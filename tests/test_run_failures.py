@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import anthropic
@@ -172,6 +173,77 @@ def test_discovery_stops_at_the_first_certificate_error():
     assert list(discovery.discover("novelcool.com", "novelcool", ["Fantasy", "Wuxia"], scraper=sc, memo=memo)) == []
     assert list(discovery.discover("novelcool.com", "novelcool", ["Xianxia"], scraper=sc, memo=memo)) == []
     assert sc.n == 1 and "certificate" in memo.dead and "'Fantasy'" in memo.failures[0]
+
+
+class Lists:
+    """A scraper whose list pages answer from `pages` (page number -> html or an exception)."""
+    def __init__(self, pages):
+        self.pages, self.asked = pages, []
+
+    def get_soup(self, url):
+        self.asked.append(url)
+        page = int(url.rsplit("page=", 1)[1]) if "page=" in url else 1
+        if isinstance(self.pages[page], Exception):
+            raise self.pages[page]
+        return self.pages[page]
+
+
+def novelfull(sc, memo, page):
+    return list(discovery.discover("novelfull.com", "novelfull", ["Martial"], scraper=sc, memo=memo, start_page=page))
+
+
+def test_a_404_after_the_first_page_is_the_end_of_the_list():
+    gone = RuntimeError("404 Client Error:  for url: https://novelfull.com/genre/Martial?page=5")
+    sc, memo = Lists({1: gone, 5: gone}), Memo()
+    assert novelfull(sc, memo, 5) == [] and memo.failures == [] and memo.outages == []
+    assert novelfull(sc, memo, 1) == [] and len(memo.failures) == 1   # the list itself is not there: worth telling
+    assert memo.outages == []                                         # but the site answers
+
+
+def test_a_list_page_that_could_not_be_read_is_asked_for_again(monkeypatch):
+    def parse(html, base):
+        if "overloaded" in html:
+            raise RuntimeError("the server is overloaded")
+        return []
+    monkeypatch.setitem(discovery.LAYOUTS, "novelfull",
+                        replace(discovery.LAYOUTS["novelfull"], parse_listing=parse))
+    sc, memo = Lists({1: "overloaded"}), Memo()
+    novelfull(sc, memo, 1)
+    assert memo.outages == ["the server is overloaded"] and not memo.read
+    sc.pages[1] = "<html></html>"
+    novelfull(sc, memo, 1)
+    assert memo.read and len(sc.asked) == 2
+    novelfull(sc, memo, 1)
+    assert len(sc.asked) == 2   # read now, so it is kept
+
+
+def test_lists_that_keep_failing_are_left_alone_for_a_while(tmp_path, clock):
+    w = World(tmp_path, [])
+    w.cfg.sites = {"fb2.top": Site(adapter="novelfull"), "novelfull.com": Site(adapter="novelfull")}
+    asked = []
+
+    def discover(host, adapter, genres, pages=1, limit=None, start_page=1, skip=None, memo=None):
+        asked.append(host)
+        if host == "fb2.top":
+            memo.failures.append("the list could not be read")
+            memo.outages.append("HTTP 503")
+            return []
+        memo.read = True
+        return [cand(f"{FANTASY[0]} {start_page}", "Fantasy")] if start_page < 8 else []
+
+    _, events = run(w, 50, discover=discover, pages=10)
+    assert asked.count("novelfull.com") == 8 and asked.count("fb2.top") == 3
+    assert any("fb2.top" in e and "Its lists are left alone; trying it again in 10 min" in e for e in events)
+    assert not any("not used any more" in e for e in events)
+
+
+def test_lists_are_never_given_up_for_good(clock):
+    h = SiteHealth(lists=True)
+    for wait in (600, 1200, 1200, 1200):
+        while not h.wait_left("a"):
+            h.failed("a", "HTTP 503")
+        assert h.wait_left("a") == wait and not h.dead
+        clock.now += wait
 
 
 def test_site_health_success_forgets_failures(clock):

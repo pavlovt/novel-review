@@ -6,11 +6,13 @@ import pytest
 
 from novel_review import pipeline
 from novel_review.ai_review import (
+    SAMPLE_CHARS,
     AIError,
     AIFatal,
     Reviewer,
     ReviewResult,
     ScreenResult,
+    fit_sample,
     weighted_score,
 )
 from novel_review.config import load_config
@@ -75,6 +77,27 @@ def test_unsure_exclusion_escalates_and_exclusion_hit_rejects():
                     "claude-opus-5-5": [review_result(9, exclusions_hit=["romance-heavy"])]})
     v = Reviewer(c, CFG).review("T", "fantasy", ["ch1"])
     assert v.decision == "reject" and "romance-heavy" in v.reason
+
+
+def test_a_sample_of_ordinary_size_is_sent_whole():
+    chapters = ["a" * 40_000, "b" * 30_000, "c" * 20_000, "d" * 50_000]
+    assert fit_sample(chapters) == chapters
+
+
+def test_a_whole_book_in_one_chapter_is_cut_to_its_opening_and_its_end():
+    book = "S" * 1000 + "x" * 4_000_000 + "E" * 1000
+    c = FakeClient({"claude-haiku-5-5": [review_result(8)]})
+    assert Reviewer(c, CFG).review("T", "fantasy", [book]).decision == "accept"
+    sent = c.calls[0]["messages"][0]["content"]
+    assert len(sent) < SAMPLE_CHARS + 5000
+    assert "S" * 1000 in sent and "E" * 1000 in sent and "characters left out here" in sent
+
+
+def test_a_long_chapter_uses_the_room_the_short_ones_leave():
+    short, long = "a" * 100, "b" * 5000
+    out = fit_sample([short, long, short], 1200)
+    assert out[0] == out[2] == short and out[1].count("b") >= 1000
+    assert out[1].startswith("b" * 750 + "\n\n[4000 characters left out")
 
 
 def test_refusal_raises():
