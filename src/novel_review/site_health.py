@@ -99,5 +99,9 @@ class SiteHealth:
         self.dead[host] = why
         return f"{host} is not used any more in this run: {why}"
 
+    def tries_left(self, host: str) -> int:
+        """How many more failures in a row and the site is left alone: one after a pause."""
+        return max(1, FAILURES - self._fails.get(host, 0))
+
     def wait_left(self, host: str) -> float:
         return max(0.0, self._until.get(host, 0.0) - _monotonic())

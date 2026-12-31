@@ -135,6 +135,11 @@ def _status_badge(n: dict, dl_status: str, manual: bool, err_stage: dict | None,
     return n["state"].capitalize(), "hold"
 
 
+def _given_away(b: dict) -> bool:
+    """A failed book you replaced: no run takes it up before you allow it."""
+    return b["replaced"] and b["status_class"] == "failed"
+
+
 def _next_try(b: dict, quotas: dict[str, tuple[int, int]], off: set[str], finished: bool) -> str:
     """When a book that failed is tried again."""
     if b["gave_up"]:
@@ -220,6 +225,7 @@ def _enrich_item(state: State, n: dict, run: dict, live: dict | None,
         "error_step": err_stage["data"].get("stage", "") if err_stage else "",
         "error_when": err_stage["ts"] if err_stage else "",
         "gave_up": bool(err_stage and _gave_up(err_stage)),
+        "replaced": bool(err_stage and err_stage["data"].get("replaced")),
         "pending_batch": pending_batch,
         "is_reviewing": is_reviewing,
         "review_stage": review_stage,
@@ -305,6 +311,8 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
             accepted.append(item)
     # books of earlier runs that wait for you on the manual list are not this run's news: /manual has them
     accepted = [a for a in accepted if not (a["manual"] and a["carried"])]
+    # nor are failed books you replaced: another book has their place, and the list of all failed books has them
+    accepted = [a for a in accepted if not _given_away(a)]
     waiting = [a for a in accepted if a["state"] == "approved" and not a["manual"]]
     found = chapter_progress([a["url"] for a in waiting], lncrawl_db)
     for a in waiting:
@@ -365,6 +373,7 @@ def snapshot(state: State, run_id: int | None = None, lncrawl_db: Path | None = 
                 seen_ids.add(n["id"])
     for n in cand_rows:
         in_progress.append(_enrich_item(state, n, run, live))
+    in_progress = [b for b in in_progress if not _given_away(b)]
     in_progress.sort(key=lambda x: (not x["is_reviewing"], not x["pending_batch"], x["id"]))
 
     fresh_accepted = sum(not a["carried"] for a in accepted)

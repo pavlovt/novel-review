@@ -128,6 +128,7 @@ class Memo:
         self.failures: list[str] = []                    # listings that failed, in plain words
         self.outages: list[str] = []                     # why, for those the site did not answer properly since one was read
         self.read = False                                # a listing page was fetched and read
+        self.tries = FAILURES                            # so many failures in a row end a `discover` call
 
 
 def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
@@ -176,6 +177,7 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
                     listings[url] = html
                     memo.read = True
                     memo.outages.clear()
+                    memo.tries = FAILURES
             except Exception as e:  # noqa: BLE001 - a bad listing ends this genre, not the site
                 if page > 1 and is_not_found(e):   # how some sites say that the list has ended
                     log.info("%s: listing %r ends before page %s", site, genre, page)
@@ -186,7 +188,7 @@ def discover(site: str, adapter: str, genres: list[str], pages: int = 1,
                     memo.dead = plain(e)
                 elif not is_not_found(e):
                     memo.outages.append(str(e))
-                    if len(memo.outages) >= FAILURES:   # the other genres would only cost more tries
+                    if len(memo.outages) >= memo.tries:   # the other genres would only cost more tries
                         return
                 break
             if not items:

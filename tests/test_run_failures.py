@@ -12,7 +12,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from novel_review import discovery, engine, runner, site_health
+from novel_review import discovery, engine, progress, runner, site_health
 from novel_review.config import Site
 from novel_review.dedup import normalize_url
 from novel_review.discovery import Memo
@@ -255,6 +255,47 @@ def test_lists_that_keep_failing_are_left_alone_for_a_while(tmp_path, clock):
     assert asked.count("novelfull.com") == 8 and asked.count("fb2.top") == 3
     assert any("fb2.top" in e and "Its lists are left alone; trying it again in 10 min" in e for e in events)
     assert not any("not used any more" in e for e in events)
+
+
+def test_after_a_pause_one_failed_list_is_enough(clock):
+    h, memo = SiteHealth(lists=True), Memo()
+    assert h.tries_left("a") == memo.tries == 3
+    while not h.wait_left("a"):
+        h.failed("a", "HTTP 503")
+    clock.now += 600
+    assert h.tries_left("a") == 1
+
+    class Scraper:
+        def __init__(self, works):
+            self.works, self.asked = works, 0
+
+        def get_soup(self, url):
+            self.asked += 1
+            if self.asked in self.works:
+                return "<html></html>"
+            raise RuntimeError("HTTP 503")
+
+    genres = ["Fantasy", "Wuxia", "Xianxia", "Martial", "Action", "Comedy", "Drama"]
+    for works, asked in (((), 1), ((1,), 4)):   # a list that can be read gives it all its tries back
+        sc, memo = Scraper(works), Memo()
+        memo.tries = h.tries_left("a")
+        assert list(discovery.discover("novelfull.com", "novelfull", genres, scraper=sc, memo=memo)) == []
+        assert sc.asked == asked
+    h.ok("a")
+    assert h.tries_left("a") == 3
+
+
+def test_a_replaced_book_is_not_a_failure_of_a_later_run(tmp_path):
+    with State(tmp_path / "t.db") as st:
+        ids = []
+        for n, data in enumerate(({"attempts": 1}, {"attempts": 1, "permanent": True, "replaced": True})):
+            nid = st.add_novel(url=f"https://novelfull.com/{n}.html", site="novelfull.com", title=f"Book {n}")
+            st.set_state(nid, "approved")
+            st.set_stage(nid, "error", "error", "HTTP 500", {"stage": "download", **data})
+            ids.append(nid)
+        snap = progress.snapshot(st, st.start_run({"fantasy": 2}))
+        assert [b["id"] for b in snap["failed"]] == ids[:1]
+        assert [b["id"] for b in snap["accepted"]] == ids[:1]
 
 
 def test_lists_are_never_given_up_for_good(clock):

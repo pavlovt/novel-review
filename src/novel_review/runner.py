@@ -1298,6 +1298,7 @@ class Run:
                 self.event(decision, logging.WARNING)
         memo.outages.clear()
         memo.read = False
+        memo.tries = self.lists.tries_left(host)
 
     def sample(self, url: str, **kw):
         """The sampler, noting whether the site answers."""
