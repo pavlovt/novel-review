@@ -53,6 +53,9 @@ _DONE = ("rejected", *_TAKEN)
 UNKNOWN_CHAPTERS = 500   # what a book counts for in a site's queue when its chapter count is unknown
 MAX_ERROR_ATTEMPTS = 6    # a run tries a failing book twice, so this is three runs
 _pause = time.sleep   # tests replace this
+BATCH_POLL = 30          # seconds between two looks at a second-opinion batch the run waits for
+BATCH_WAIT = 25 * 3600   # a batch ends within 24 hours: waiting longer than this is no use
+BATCH_FAILURES = 20      # looks in a row that fail (about 10 minutes), after which the run ends
 # seconds to wait before each new try when the Anthropic API cannot be reached: about an hour in
 # all, after which the run stops
 _API_WAITS = (15, 30, 60, 120) + (300,) * 11
@@ -154,6 +157,10 @@ class RunControl:
         with self._lock:
             ids, self._downloads = self._downloads, []
             return ids
+
+    def retries_asked(self) -> bool:
+        with self._lock:
+            return bool(self._retry)
 
     def take_retries(self) -> list[int]:
         with self._lock:
@@ -418,8 +425,8 @@ class RunSummary:
                 top = ", ".join(f"{r} x{n}" for r, n in self.rejections[cat].most_common(3))
                 line += f" (main rejection reasons: {top})"
             if self.pending.get(cat):
-                line += (f" ({self.pending[cat]} waiting for the second-opinion batch; start a new "
-                         "run once it has finished)")
+                line += (f" ({self.pending[cat]} waiting for the second-opinion batch; continue the run "
+                         "once it has finished)")
             lines.append(line)
         if self.manual:
             lines.append(f"{len(self.manual)} accepted but no free copy found: they are on the manual "
@@ -1262,7 +1269,7 @@ class Run:
         self.attempted: set[int] = set()          # books reviewed in this run: a further pass leaves them alone
         self.ai = getattr(self.reviewer, "available", True)   # False without an API key: books are downloaded unreviewed
         self.sm.no_ai = not self.ai
-        self.pending_seen: set[int] = set()       # books counted in sm.pending
+        self.waiting: dict[int, str] = {}         # book waiting for its second opinion -> category it counts for
         self.spent: set[str] = set()              # categories that gave their missing books to the others
         self.kept: set[int] = set()               # extras whose category you gave a new number, which includes them
         self.only = {host_of(h) for h in self.sites} if self.sites else None
@@ -1455,8 +1462,8 @@ class Run:
         return True
 
     def add_pending(self, cat: str, nid: int) -> None:
-        if nid not in self.pending_seen:   # it may fit several categories, or come up in a further pass
-            self.pending_seen.add(nid)
+        if nid not in self.waiting:   # it may fit several categories, or come up in a further pass
+            self.waiting[nid] = cat
             self.sm.pending[cat] = self.sm.pending.get(cat, 0) + 1
 
     def checkpoint(self) -> None:
@@ -1571,12 +1578,12 @@ class Run:
         return (library.book_language(self.state, row, [self.cfg]) == getattr(self.cfg, "language", "en")
                 and (self.only is None or host_of(row["url"]) in self.only))
 
-    def collect_batches(self):
-        """Apply the Opus answers of finished batches (the previous runs' borderline novels)."""
+    def collect_batches(self, announce: bool = True):
+        """Apply the Opus answers of finished batches (earlier runs' borderline novels, or this one's)."""
         if not self.ai:
             return
         in_flight = self.state.batches_in_flight()
-        if in_flight:
+        if in_flight and announce:
             self.ctrl.set_activity("Checking finished second-opinion batches\u2026")
         for bid in in_flight:
             self.checkpoint()
@@ -1602,10 +1609,15 @@ class Run:
                     self.gave_up.add(nid)
 
     def submit_batches(self):
-        """Send the borderline novels queued in this run (and earlier failures) to Opus."""
+        """Send the borderline novels queued in this run (and earlier failures) to Opus. With the
+        batch off nothing is sent: what still waits to be is reviewed at once, as any other book."""
         if not self.ai:
             return
         waiting = [(n, p) for n, p in self.state.pending_unsubmitted().items() if self.mine(n) and self.take(n)]
+        if not self.cfg.review.use_batches:
+            for nid, _ in waiting:
+                self.state.drop_pending(nid)
+            return
         if waiting:
             self.ctrl.set_activity(f"Submitting {len(waiting)} borderline book(s) for batch review\u2026")
         for i in range(0, len(waiting), BATCH_SIZE):
@@ -1619,6 +1631,70 @@ class Run:
                 self.sm.errors.append(f"batch submit: {e}")
                 return
             self.state.set_batch(list(chunk), bid)
+
+    def second_opinions(self) -> bool:
+        """The run does not end while books it counts wait for their second opinion: it sends them,
+        waits for the batch and applies the answers. True when some came, or you asked the run for
+        something meanwhile, so there may be more to do; False when nothing waits, or no answer can
+        be had (a later run applies it then)."""
+        if not (self.ai and self.waiting):
+            return False
+        self.submit_batches()
+        waited, failures, announced = 0, 0, False
+        while True:
+            answered = [n for n in self.waiting if not self.state.is_pending(n)]
+            if answered:
+                break
+            if waited >= BATCH_WAIT or not any(self.quota(c)[1] for c in self.waiting.values()):
+                break   # too long, or you took their categories out of the run
+            if not announced:
+                announced = True
+                self.event(f"waiting for the second opinion on {len(self.waiting)} book(s)")
+            self.ctrl.set_activity(
+                f"Waiting for the second opinion on {len(self.waiting)} book(s), sent as one batch. It can take "
+                "up to 24 hours; if you stop the run, the next one applies the answers.", category="")
+            for _ in range(BATCH_POLL):
+                self.checkpoint()
+                self.harvest()   # a book you put back into the run downloads meanwhile
+                if self.ctrl.edited() or self.ctrl.retries_asked():
+                    return True
+                _pause(1)
+            waited += BATCH_POLL
+            before = len(self.sm.errors)
+            self.submit_batches()   # the entries that gave no answer go again
+            self.collect_batches(announce=False)
+            errors = self.sm.errors[before:]   # the same one at every look: said once, if it lasts
+            del self.sm.errors[before:]
+            failures = failures + 1 if errors else 0
+            if failures >= BATCH_FAILURES:
+                self.sm.errors.append(errors[-1])
+                break
+        if not answered:
+            self.harvest(wait=True)   # what was put back meanwhile is filed before the run ends
+            return False
+        for nid in answered:
+            self.answered(nid, self.waiting.pop(nid))
+        return True
+
+    def answered(self, nid: int, cat: str) -> None:
+        """A book that waited has its answer: an accepted one is downloaded, and a category that
+        lacks books again goes back to looking for them."""
+        self.sm.pending[cat] -= 1
+        if not self.sm.pending[cat]:
+            del self.sm.pending[cat]
+        row = self.state.get_novel(nid)
+        if row is None:
+            return
+        self.touched(nid)
+        self.event(f"\u201c{row['title']}\u201d: second opinion: {row['state']}"
+                   + (f" \u2014 {row['reason'][:160]}" if row["reason"] else ""))
+        if row["state"] == "rejected":
+            self.sm.rejections.setdefault(cat, Counter())[_reason_key(row)] += 1
+        elif row["state"] not in _DONE:   # approved: to download; not sent with the batch off: to review
+            self.attempted.discard(nid)
+            self.hold(row, cat)
+        if cat not in self.todo and self.wants_more(cat):
+            self.todo.append(cat)
 
     def err(self, nid, stage, e, *, permanent: bool = False):
         msg = f"#{nid} {stage}: {e}"
@@ -2324,6 +2400,8 @@ class Run:
                         and not _error_exhausted(self.state, r["id"])):
                     self.ctrl.request_download(r["id"])
             self.collect_batches()
+            if not self.cfg.review.use_batches:
+                self.submit_batches()   # sends nothing: frees what was left unsent, to be reviewed now
             while True:
                 self.take_edits()
                 while self.todo:
@@ -2334,7 +2412,8 @@ class Run:
                 self.drain_later()
                 self.harvest(wait=True, until_edit=True)   # the last downloads: the run is not over until they are filed
                 self.take_retries()
-                if not self.later and not self.ctrl.edited() and not self.pass_on_shares():   # ... and one that failed gets its second try
+                if (not self.later and not self.ctrl.edited() and not self.pass_on_shares()   # ... and one that failed gets its second try
+                        and not self.second_opinions()):
                     break
             self.settle_extras()
             self.checkpoint()

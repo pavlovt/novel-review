@@ -95,7 +95,8 @@ rating at all, is rejected at stage 1: the AI review never sees it.
   `originality`. Weights must not be negative, and must add up to more than 0.
 - `accept_at`, `reject_at`: on 0-10. `reject_at` must not exceed `accept_at`. Equal values mean no borderline band.
 - `screen_model` screens synopses and does the first review. `borderline_model` gives the second opinion.
-- `use_batches`: send the second opinions as one half-price batch at the end of the run.
+- `use_batches`: send the second opinions as one half-price batch at the end of the run, which then waits for the
+  answers (up to a day). `false` asks for each at once, at full price.
 - `free_screen_model`: an optional other model for the stage 2 screen of English runs, with its own API key. Leave
   it empty to use `screen_model`. The README describes it.
 

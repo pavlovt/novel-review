@@ -1,13 +1,13 @@
 """No test may reach a real site: `russian_sources._make_session` and `discovery.make_scraper`
 (curl_cffi sessions) are replaced by stubs that refuse every request, and `socket` outbound
-connections to non-loopback hosts are blocked. Pacing waits are off unless a test sets them."""
+connections to non-loopback hosts are blocked. Pacing waits and the wait for a batch are off unless a test sets them."""
 import ipaddress
 import socket
 import threading
 
 import pytest
 
-from novel_review import cycles, discovery, engine, russian_sources
+from novel_review import cycles, discovery, engine, runner, russian_sources
 
 
 class _NoNetworkSession:
@@ -48,6 +48,7 @@ def _no_real_http(monkeypatch):
     monkeypatch.setattr(russian_sources, "_make_session", _NoNetworkSession)
     monkeypatch.setattr(russian_sources, "_SESSION_LOCAL", threading.local())
     monkeypatch.setattr(russian_sources, "MIN_INTERVAL", 0.0)
+    monkeypatch.setattr(runner, "BATCH_WAIT", 0)   # a run ends without waiting (tests/test_batch_wait.py waits)
     monkeypatch.setattr(russian_sources, "_HOST_INTERVAL", {})
     monkeypatch.setattr(discovery, "make_scraper", _no_scraper)
     # no test writes into the real lncrawl data folder (tests/test_lixnov.py installs into its own)

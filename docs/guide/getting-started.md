@@ -80,7 +80,8 @@ candidates. It prints a summary such as `fantasy: got 2 of 2`, or `found 1 of 2`
 rejections. Without `--want` it fills `default_quota` from the config.
 
 With the default `review.use_batches: true`, a book whose score is borderline waits for a second opinion that
-comes in a batch. The next run applies the answers first. `novel-review status` shows how many are waiting.
+comes in a batch. The run waits for it before it ends, which can take up to a day. `novel-review status` shows how
+many are waiting.
 
 ## A first run from the web UI
 

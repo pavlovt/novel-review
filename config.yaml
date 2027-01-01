@@ -161,7 +161,7 @@ review:
   screen_model: claude-haiku-5-5
   borderline_model: claude-sonnet-5-5
   free_screen_model: ""                          # off. Was z-ai/glm-5.3:free: free but ~30 s a book and capped near 50 requests a day, while Haiku costs a fraction of a cent. Stage 2 synopsis screen on an OpenRouter free model (English only; needs OPENROUTER_API_KEY, falls back to screen_model); "" = off
-  use_batches: true                              # borderline novels go to the borderline model as a half-price batch; answers are applied by the next run
+  use_batches: true                              # borderline novels go to the borderline model as a half-price batch; the run waits for the answers
 
 sites:
   novelfull.com:      {adapter: novelfull,    preferred: 1}

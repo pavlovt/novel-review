@@ -6,7 +6,7 @@ A Python tool that runs unattended, finds novels on chosen sites that match chos
 rejects unwanted ones, judges quality with AI **before** downloading, and downloads only the
 ones that pass, as EPUB.
 
-**Status:** early development (0.46.10). All build phases from the plan are coded and tested
+**Status:** early development (0.47.0). All build phases from the plan are coded and tested
 offline. See [PLAN.md](https://github.com/pavlovt/novel-review/blob/main/PLAN.md).
 
 ## Install
@@ -66,8 +66,9 @@ default; set `ui.show_inbox: true` to show it, or visit `/inbox` directly).
 With `review.use_batches: true` (the default) a borderline novel is not sent to the borderline model at once. It
 is queued, and at the end of the run all queued novels go to the borderline model as one Message Batch (half
 price, answered within 24 hours). Books waiting for the batch count toward the run's quota, so a big
-job such as `--want fantasy=100` does not review more candidates than it needs. The next run applies
-the answers first, downloads the accepted books and carries on discovering for what is still missing.
+job such as `--want fantasy=100` does not review more candidates than it needs. The run waits for the
+answers, downloads the accepted books and carries on discovering for what is still missing, so it can take
+up to a day longer. If you stop it while it waits, the next run applies the answers first.
 `status` shows how many are waiting. Set it to `false` to review everything at once at full price.
 
 A daily run with Windows Task Scheduler is described in [docs/scheduling.md](docs/scheduling.md).
